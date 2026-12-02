@@ -92,7 +92,8 @@ class DeliveryReadinessDispatchService(
             val request = checkout?.requestPayload?.let { com.fasterxml.jackson.databind.ObjectMapper().readPendingRequest(it) }
             // Preserve the existing undiscounted delivery estimate for courier assignment;
             // customer benefits are borne by SEQUO, not deducted from independent courier pay.
-            val courierEstimate = checkout?.pricingPayload?.let { com.fasterxml.jackson.databind.ObjectMapper().readPricingSnapshot(it).delivery.baseFeeCfa }
+            val courierEstimate = request?.deliveryOption?.scheduledPricing?.distanceBaseFeeCfa
+                ?: checkout?.pricingPayload?.let { com.fasterxml.jackson.databind.ObjectMapper().readPricingSnapshot(it).delivery.baseFeeCfa }
                 ?: order.deliveryFeeCfa
             created += deliveryMissionService.create(
                 CreateDeliveryMissionCommand(

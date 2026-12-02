@@ -3,6 +3,9 @@ package dev.orestegabo.sequo_api.domain.subscription
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.auth.hasRole
+import dev.orestegabo.sequo_api.domain.loyalty.CustomerLoyaltyService
+import dev.orestegabo.sequo_api.domain.loyalty.LoyaltyRedemption
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.platform.CustomerSubscriptionRecord
 import dev.orestegabo.sequo_api.domain.platform.CustomerSubscriptionRepository
 import dev.orestegabo.sequo_api.domain.platform.CustomerSubscriptionStatus as StoredSubscriptionStatus
@@ -29,6 +32,7 @@ import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RestController
@@ -65,13 +69,35 @@ class DeliveryBenefitApplicationRecord(
     @Column(name = "created_at", nullable = false) val createdAt: Instant,
     @Column(name = "applied_at") var appliedAt: Instant? = null,
     @Column(name = "released_at") var releasedAt: Instant? = null,
+    @Column(name = "loyalty_points_applied", nullable = false) val loyaltyPointsApplied: Int = 0,
+    @Column(name = "loyalty_points_discount_cfa", nullable = false) val loyaltyPointsDiscountCfa: Int = 0,
 )
 
 interface DeliveryBenefitApplicationRepository : JpaRepository<DeliveryBenefitApplicationRecord, String> {
     fun findByCustomerId(customerId: String): List<DeliveryBenefitApplicationRecord>
+    fun existsByCreditIdInAndStatusNot(creditIds: Collection<String>, status: DeliveryBenefitApplicationStatus): Boolean
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from DeliveryBenefitApplicationRecord a where a.checkoutId = :checkoutId")
     fun lockForAction(checkoutId: String): DeliveryBenefitApplicationRecord?
+
+    @Query("""
+        select count(a) > 0 from DeliveryBenefitApplicationRecord a, ReferralDeliveryCreditRecord c
+        where a.checkoutId = :checkoutId and a.status = :applied and a.creditAppliedCfa > 0
+          and a.creditId = c.id and c.qualifyingOrderId is not null
+    """)
+    fun hasAppliedProgramReferralCredit(checkoutId: String, applied: DeliveryBenefitApplicationStatus): Boolean
+
+    @Query("""
+        select coalesce(sum(a.loyaltyPointsApplied), 0)
+        from DeliveryBenefitApplicationRecord a
+        where a.customerId = :customerId and a.status <> :released and a.loyaltyPointsApplied > 0
+        and not exists (
+            select o.id from CustomerOrderRecord o where o.checkoutId = a.checkoutId and o.orderStatus = :cancelled
+        )
+    """)
+    fun usedCustomerLoyaltyPoints(
+        customerId: String, released: DeliveryBenefitApplicationStatus, cancelled: CustomerOrderStatus,
+    ): Long
 }
 
 internal data class DeliveryBenefitReview(
@@ -80,6 +106,7 @@ internal data class DeliveryBenefitReview(
     val periodStartsAt: Instant?,
     val creditId: String?,
     val revisionContext: List<Any?>,
+    val points: LoyaltyRedemption = LoyaltyRedemption(),
 )
 
 data class CustomerDeliveryBenefits(
@@ -101,6 +128,7 @@ class DeliveryBenefitsService(
     private val credits: ReferralDeliveryCreditRepository,
     private val applications: DeliveryBenefitApplicationRepository,
     private val users: UserRepository,
+    private val customerLoyalty: CustomerLoyaltyService,
     @Qualifier("benefitsClock") private val clock: Clock,
 ) {
     private val benefits = SubscriptionBenefitsService()
@@ -135,7 +163,11 @@ class DeliveryBenefitsService(
     }
 
     @Transactional(readOnly = true)
-    internal fun review(customerId: String, base: DeliveryPricingBreakdown, mode: SubscriptionDeliveryMode): DeliveryBenefitReview {
+    internal fun review(
+        customerId: String, base: DeliveryPricingBreakdown, mode: SubscriptionDeliveryMode, redeemLoyaltyPoints: Boolean = false,
+        nonDiscountableFeeCfa: Int = 0,
+    ): DeliveryBenefitReview {
+        require(nonDiscountableFeeCfa in 0..base.baseFeeCfa)
         val now = clock.instant()
         val stored = subscriptions.findTopByUserIdOrderByCreatedAtDesc(customerId)
         val plan = stored?.let { plans.findById(it.planId).orElse(null) }
@@ -153,19 +185,23 @@ class DeliveryBenefitsService(
         } else null
         val loyalty = if (subscription != null && requireNotNull(stored).loyaltyTenureVerified && requireNotNull(plan).loyaltyMonthsThreshold > 0 && plan.loyaltyDiscountPercent > 0)
             listOf(LoyaltyMultiplierRule(plan.loyaltyMonthsThreshold, BigDecimal(100 - plan.loyaltyDiscountPercent).divide(BigDecimal(100)))) else emptyList()
-        val benefit = benefits.calculate(SubscriptionBenefitRequest(subscription, customerId, mode, base.baseFeeCfa, now, loyalty))
+        val benefit = benefits.calculate(SubscriptionBenefitRequest(subscription, customerId, mode, base.baseFeeCfa - nonDiscountableFeeCfa, now, loyalty))
         val credit = availableCredits(customerId, now, applicationRows.filter { it.status == DeliveryBenefitApplicationStatus.RESERVED }).firstOrNull()
         val applied = credit?.let { (record, available) ->
             val domain = ReferralDeliveryCredit(record.id, customerId, record.sourceCode, record.creditCfa, available,
                 ReferralDeliveryCreditStatus.Active, record.expiresAt, record.createdAt, record.createdAt)
             (referral.applyToDeliveryFee(ReferralCreditApplicationCommand(domain, customerId, benefit.feeAfterBenefitsCfa, ReferralCreditUse.DeliveryFee, now)) as ReferralCreditResult.Accepted).application.appliedAmountCfa
         } ?: 0
+        val feeAfterCredits = benefit.feeAfterBenefitsCfa - applied
+        val points = if (redeemLoyaltyPoints) customerLoyalty.redemption(customerId, feeAfterCredits, now) else LoyaltyRedemption()
         return DeliveryBenefitReview(base.copy(subscriptionDiscountCfa = benefit.subscriptionDiscountCfa,
             loyaltyDiscountCfa = benefit.loyaltyDiscountCfa, referralCreditAppliedCfa = applied,
-            finalDeliveryFeeCfa = benefit.feeAfterBenefitsCfa - applied), subscription?.subscriptionId,
+            finalDeliveryFeeCfa = feeAfterCredits - points.discountCfa + nonDiscountableFeeCfa), subscription?.subscriptionId,
             stored?.currentPeriodStartsAt.takeIf { subscription != null }, credit?.first?.id.takeIf { applied > 0 },
             listOf(subscription?.subscriptionId, stored?.activationReference, stored?.currentPeriodStartsAt?.toString(), stored?.currentPeriodEndsAt?.toString(),
-                plan?.approvalReference, stored?.loyaltyTenureVerified, benefit.remainingMonthlyDiscountCapCfa, credit?.first?.id, credit?.second))
+                plan?.approvalReference, stored?.loyaltyTenureVerified, benefit.remainingMonthlyDiscountCapCfa, credit?.first?.id, credit?.second),
+            points,
+        )
     }
 
     @Transactional
@@ -176,7 +212,8 @@ class DeliveryBenefitsService(
         val d = review.delivery
         applications.save(DeliveryBenefitApplicationRecord(checkoutId, customerId, review.subscriptionId, review.periodStartsAt,
             d.subscriptionDiscountCfa, d.loyaltyDiscountCfa, review.creditId, d.referralCreditAppliedCfa,
-            DeliveryBenefitApplicationStatus.RESERVED, clock.instant()))
+            DeliveryBenefitApplicationStatus.RESERVED, clock.instant(),
+            loyaltyPointsApplied = review.points.points, loyaltyPointsDiscountCfa = review.points.discountCfa))
     }
 
     @Transactional
@@ -209,6 +246,25 @@ class DeliveryBenefitsService(
         application.status = DeliveryBenefitApplicationStatus.RELEASED
         application.releasedAt = clock.instant()
         applications.save(application)
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun restoreReferralCreditAfterOrderCancellation(checkoutId: String, customerId: String, cancelledAt: Instant) {
+        if (!applications.hasAppliedProgramReferralCredit(checkoutId, DeliveryBenefitApplicationStatus.APPLIED)) return
+        require(users.lockCheckoutOwner(customerId) != null) { "Customer account is unavailable." }
+        val application = applications.lockForAction(checkoutId) ?: return
+        require(application.customerId == customerId) { "Benefit application owner mismatch." }
+        if (application.status != DeliveryBenefitApplicationStatus.APPLIED) return
+        val credit = requireNotNull(credits.lockForUpdate(requireNotNull(application.creditId)))
+        require(credit.referrerUserId == customerId && credit.qualifyingOrderId != null &&
+            (credit.status == ReferralCreditStatus.AVAILABLE || credit.status == ReferralCreditStatus.APPLIED) &&
+            application.creditAppliedCfa in 1..(credit.creditCfa - credit.remainingCfa)) {
+            "Applied referral credit requires reconciliation."
+        }
+        credit.remainingCfa += application.creditAppliedCfa
+        credit.status = ReferralCreditStatus.AVAILABLE
+        application.status = DeliveryBenefitApplicationStatus.RELEASED
+        application.releasedAt = cancelledAt
     }
 
     private fun usable(subscription: CustomerSubscriptionRecord?, plan: SubscriptionPlanRecord?, now: Instant): Boolean =

@@ -19,6 +19,7 @@ import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.platform.PlatformCommerceService
 import dev.orestegabo.sequo_api.domain.platform.ProductCustomizationGroupDto
+import dev.orestegabo.sequo_api.domain.platform.measuredDeliveryWeightGrams
 import dev.orestegabo.sequo_api.domain.platform.QuoteProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.platform.ReplaceProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
@@ -318,6 +319,8 @@ data class CatalogProductDto(
     val publicReference: String? = null,
     val merchantReference: String? = null,
     val productReference: dev.orestegabo.sequo_api.domain.catalog.ProductReferenceDto? = null,
+    val unitDeliveryWeightGrams: Int? = null,
+    val bulky: Boolean = false,
 )
 
 data class CatalogPromotionDto(
@@ -342,6 +345,7 @@ data class CommerceCartItemDto(
     val negotiatedUnitPriceCfa: Int? = null,
     val negotiatedPriceExpiresAt: Instant? = null,
     val unavailableReason: String? = null,
+    val unitDeliveryWeightGrams: Int? = product.unitDeliveryWeightGrams,
 )
 data class UpsertCartItemRequest(
     val productId: String,
@@ -368,6 +372,8 @@ data class ManageCatalogProductRequest(
     val sortOrder: Int? = null,
     val idempotencyKey: String? = null,
     val productReferenceId: String? = null,
+    val unitDeliveryWeightGrams: Int? = null,
+    val bulky: Boolean? = null,
 )
 
 data class PatchCatalogProductRequest(
@@ -385,6 +391,8 @@ data class PatchCatalogProductRequest(
     val capturedAtLabel: String? = null,
     val sortOrder: Int? = null,
     val productReferenceId: String? = null,
+    val unitDeliveryWeightGrams: Int? = null,
+    val bulky: Boolean? = null,
 )
 
 data class MerchantProductPhotoRequest(
@@ -592,6 +600,7 @@ class CommerceService(
         require(price == null || price >= 0) { "basePriceCfa must be non-negative." }
         request.originalPriceCfa?.let { require(it >= 0) { "originalPriceCfa must be non-negative." } }
         request.bargainFloorCfa?.let { require(it >= 0) { "bargainFloorCfa must be non-negative." } }
+        request.unitDeliveryWeightGrams?.let { require(it > 0) { "unitDeliveryWeightGrams must be positive." } }
 
         val now = Instant.now()
         val candidate = ProductRecord(
@@ -618,6 +627,8 @@ class CommerceService(
             createdAt = now,
             updatedAt = now,
             productReferenceId = productReferences?.resolve(request.productReferenceId, request.name, ApiInputPolicy.optionalIdentifier(request.category, "category")),
+            unitDeliveryWeightGrams = request.unitDeliveryWeightGrams,
+            bulky = request.bulky ?: false,
         )
         val existing = products.findById(productId).orElse(null)
         if (existing != null) {
@@ -663,6 +674,11 @@ class CommerceService(
             require(it >= 0) { "bargainFloorCfa must be non-negative." }
             product.bargainFloorCfa = it
         }
+        request.unitDeliveryWeightGrams?.let {
+            require(it > 0) { "unitDeliveryWeightGrams must be positive." }
+            product.unitDeliveryWeightGrams = it
+        }
+        request.bulky?.let { product.bulky = it }
         // Capture verification is written only by the validated upload path, never client metadata.
         request.sortOrder?.let { product.sortOrder = it }
         product.updatedAt = Instant.now()
@@ -897,6 +913,7 @@ class CommerceService(
                 negotiatedUnitPriceCfa = unitPrice.takeIf { negotiated != null && available },
                 negotiatedPriceExpiresAt = negotiated?.expiresAt,
                 unavailableReason = unavailableReason ?: "Product or selected options are unavailable.".takeUnless { available },
+                unitDeliveryWeightGrams = price?.measuredDeliveryWeightGrams() ?: product.unitDeliveryWeightGrams,
             )
         }
         val subtotal = items.sumOf { (it.lineTotalCfa ?: 0).toLong() }
@@ -1286,6 +1303,8 @@ private fun ProductRecord.toCatalogDto(showConfiguredBargaining: Boolean = true)
         capturedAtLabel = capturedAtLabel,
         photoRequired = photoRequired,
         imageUrl = imageUrl,
+        unitDeliveryWeightGrams = unitDeliveryWeightGrams,
+        bulky = bulky,
     )
 
 private fun CatalogPromotionRecord.toDto(): CatalogPromotionDto =

@@ -1,6 +1,7 @@
 package dev.orestegabo.sequo_api.domain.auth
 
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.domain.referral.CustomerCreditService
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
@@ -121,6 +122,7 @@ class AuthService(
     @Value("\${sequo.auth.passkey.relying-party-id:api.sequo.local}")
     private val relyingPartyId: String,
     private val entityManager: jakarta.persistence.EntityManager,
+    private val customerCredits: CustomerCreditService,
 ) {
     private val secureRandom = SecureRandom()
     private val codeRandom = SecureRandom()
@@ -143,7 +145,13 @@ class AuthService(
     }
 
     @Transactional
-    fun loginWithSocialToken(provider: AuthProvider, token: String, device: DeviceBinding, challengeId: String? = null): AuthTokens? {
+    fun loginWithSocialToken(
+        provider: AuthProvider,
+        token: String,
+        device: DeviceBinding,
+        challengeId: String? = null,
+        referralCode: String? = null,
+    ): AuthTokens? {
         val verifier = when (provider) {
             AuthProvider.GOOGLE -> googleVerifier
             AuthProvider.FACEBOOK -> facebookVerifier
@@ -181,6 +189,8 @@ class AuthService(
                     roles = mutableSetOf(RoleCode.CUSTOMER),
                 )
             )
+            if (existing == null && referralCode != null)
+                customerCredits.recordSignupReferral(requireNotNull(provisioned.id), referralCode)
             userIdentityRepository.save(
                 UserIdentity(
                     userId = requireNotNull(provisioned.id),
@@ -213,7 +223,7 @@ class AuthService(
     }
 
     @Transactional
-    fun verifyWhatsAppOtp(phoneNumber: String, code: String, device: DeviceBinding): AuthTokens? {
+    fun verifyWhatsAppOtp(phoneNumber: String, code: String, device: DeviceBinding, referralCode: String? = null): AuthTokens? {
         val normalizedPhone = normalizePhone(phoneNumber)
         val challenge = authChallengeRepository.findAll()
             .asSequence()
@@ -232,7 +242,7 @@ class AuthService(
                 provider = AuthProvider.EMAIL,
                 roles = mutableSetOf(RoleCode.CUSTOMER),
             )
-        )
+        ).also { if (referralCode != null) customerCredits.recordSignupReferral(requireNotNull(it.id), referralCode) }
         if (!user.canAuthenticate()) return null
         return issueTokensForUser(user, AuthProvider.EMAIL, device)
     }

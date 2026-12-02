@@ -35,6 +35,7 @@ class AuthController(
         val token: String,
         val device: DeviceRequest,
         val challengeId: String? = null,
+        val referralCode: String? = null,
     )
 
     data class WhatsAppOtpRequest(val phoneNumber: String)
@@ -43,6 +44,7 @@ class AuthController(
         val phoneNumber: String,
         val code: String,
         val device: DeviceRequest,
+        val referralCode: String? = null,
     )
 
     data class PasskeyRegistrationFinishRequest(
@@ -135,7 +137,7 @@ class AuthController(
         return try {
             val token = ApiInputPolicy.requiredToken(request.token, "token")
             authRateLimiter.checkSocialLogin(provider)
-            val tokens = authService.loginWithSocialToken(provider, token, request.device.toBinding(), request.challengeId)
+            val tokens = authService.loginWithSocialToken(provider, token, request.device.toBinding(), request.challengeId, request.referralCode)
             tokens?.let {
                 adminAuthAuditService.record(
                     AdminAuthAuditEvent(
@@ -204,7 +206,7 @@ class AuthController(
             val phone = authService.normalizePhone(request.phoneNumber)
             val code = ApiInputPolicy.requiredShortText(request.code, "code", 16)
             authRateLimiter.checkOtpVerify(phone)
-            val tokens = authService.verifyWhatsAppOtp(phone, code, request.device.toBinding())
+            val tokens = authService.verifyWhatsAppOtp(phone, code, request.device.toBinding(), request.referralCode)
             tokens?.let { ResponseEntity.ok(it) } ?: ResponseEntity.status(401).body(
                 AuthErrorResponse("invalid_otp", "The WhatsApp code is invalid or expired.")
             )

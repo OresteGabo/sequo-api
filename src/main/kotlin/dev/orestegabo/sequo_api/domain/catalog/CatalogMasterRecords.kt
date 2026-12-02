@@ -96,6 +96,12 @@ class ProductRecord(
 
     @Column(name = "product_reference_id", length = 128)
     var productReferenceId: String? = null,
+
+    @Column(name = "unit_delivery_weight_grams")
+    var unitDeliveryWeightGrams: Int? = null,
+
+    @Column(name = "bulky", nullable = false)
+    var bulky: Boolean = false,
 )
 
 @Entity

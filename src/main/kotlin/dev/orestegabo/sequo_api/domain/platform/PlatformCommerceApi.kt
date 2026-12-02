@@ -15,10 +15,13 @@ import jakarta.persistence.FetchType
 import jakarta.persistence.ForeignKey
 import jakarta.persistence.Id
 import jakarta.persistence.JoinColumn
+import jakarta.persistence.LockModeType
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
 import jakarta.persistence.Version
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Lock
+import org.springframework.data.jpa.repository.Query
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.security.core.Authentication
@@ -34,6 +37,7 @@ import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationOption
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationResult
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationService
+import dev.orestegabo.sequo_api.domain.referral.customerSignupReferralId
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.stereotype.Service
 import dev.orestegabo.sequo_api.domain.payment.PaymentConfigurationStatus
@@ -142,6 +146,7 @@ class ReferralDeliveryCreditRecord(
     @Column(name = "expires_at") val expiresAt: Instant? = null,
     @Column(name = "remaining_cfa", nullable = false) var remainingCfa: Int = creditCfa,
     @Column(name = "approval_reference") var approvalReference: String? = null,
+    @Column(name = "qualifying_order_id") var qualifyingOrderId: String? = null,
 )
 
 @Entity
@@ -244,6 +249,16 @@ interface CustomerSubscriptionRepository : JpaRepository<CustomerSubscriptionRec
 interface ReferralDeliveryCreditRepository : JpaRepository<ReferralDeliveryCreditRecord, String> {
     fun findByReferrerUserIdOrReferredUserIdOrderByCreatedAtDesc(referrerUserId: String, referredUserId: String): List<ReferralDeliveryCreditRecord>
     fun findFirstByReferrerUserIdAndReferredUserIdOrderByCreatedAtAsc(referrerUserId: String, referredUserId: String): ReferralDeliveryCreditRecord?
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from ReferralDeliveryCreditRecord c where c.referredUserId = :referredUserId and c.status not in :inactiveStatuses order by c.id")
+    fun lockCurrentForReferredCustomer(
+        referredUserId: String,
+        inactiveStatuses: Collection<ReferralCreditStatus>,
+    ): List<ReferralDeliveryCreditRecord>
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from ReferralDeliveryCreditRecord c where c.id = :id")
+    fun lockForUpdate(id: String): ReferralDeliveryCreditRecord?
 }
 
 interface PaymentProviderConfigurationRepository : JpaRepository<PaymentProviderConfigurationRecord, String> {
@@ -560,11 +575,14 @@ class PlatformCommerceService(
 
     @Transactional
     fun createReferralCredit(userId: String, request: CreateReferralCreditRequest): ReferralCreditDto {
-        requireCustomerAccount(userId)
         val referredUserId = ApiInputPolicy.requiredIdentifier(request.referredUserId, "referredUserId")
         require(referredUserId != userId) { "A user cannot refer themselves." }
-        require(users.findById(referredUserId).orElse(null)?.active == true) { "Referred account is unavailable." }
+        val accounts = listOf(userId, referredUserId).sorted().associateWith(users::lockCheckoutOwner)
+        val referrer = accounts[userId]
+        require(referrer?.active == true && RoleCode.CUSTOMER in referrer.roles) { "An active customer account is required." }
+        require(accounts[referredUserId]?.active == true) { "Referred account is unavailable." }
         referralCredits.findFirstByReferrerUserIdAndReferredUserIdOrderByCreatedAtAsc(userId, referredUserId)?.let { return it.toDto() }
+        require(!referralCredits.existsById(customerSignupReferralId(referredUserId))) { "The referred account already has an attributed referral." }
         require(referralAwardPolicy.enabled) { "Referral awards are awaiting an approved SEQUO policy." }
         val now = benefitsClock.instant()
         return referralCredits.save(

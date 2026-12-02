@@ -115,6 +115,7 @@ data class OrderPricingSnapshot(
     val itemSubtotalCfa: Int,
     val delivery: DeliveryPricingBreakdown,
     val totalCfa: Int,
+    val welcomeCreditAppliedCfa: Int = 0,
 )
 
 data class OrderFlowEvent(

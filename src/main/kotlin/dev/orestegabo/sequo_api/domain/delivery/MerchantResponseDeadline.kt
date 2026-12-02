@@ -6,6 +6,7 @@ import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.notification.*
 import dev.orestegabo.sequo_api.domain.order.*
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
+import dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitsService
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.core.env.Environment
@@ -54,6 +55,7 @@ class MerchantResponseDeadlineService(
     private val events: CustomerOrderEventRecordRepository,
     private val publisher: ApplicationEventPublisher,
     private val recipients: MerchantOrderNotificationRecipients,
+    private val benefits: DeliveryBenefitsService,
     transactions: PlatformTransactionManager,
 ) {
     private val json = ObjectMapper()
@@ -144,6 +146,8 @@ class MerchantResponseDeadlineService(
         }
         order.updatedAt = at
         orders.save(order)
+        if (disposition == ORDER_CANCELLED && order.paymentStatus == PaymentValidationStatus.Validated && order.deliveredAt == null)
+            benefits.restoreReferralCreditAfterOrderCancellation(order.checkoutId, order.customerId, at)
         val eventId = "$id:merchant-response-${if (expired) "expired" else "rejected"}"
         if (!events.existsById(eventId)) events.save(CustomerOrderEventRecord(
             id = eventId, orderId = order.id,

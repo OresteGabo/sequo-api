@@ -18,6 +18,7 @@ import jakarta.persistence.JoinColumn
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
 import java.time.Instant
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -112,6 +113,7 @@ class CustomerPickupConfirmationService(
     private val merchantSubOrders: MerchantSubOrderRepository,
     private val confirmations: CustomerPickupConfirmationRepository,
     private val settlements: SettlementPersistenceService,
+    private val publisher: ApplicationEventPublisher,
     @org.springframework.beans.factory.annotation.Value("\${sequo.returns.window-hours:72}") private val returnWindowHours: Long = 72,
 ) {
     @Transactional
@@ -195,6 +197,7 @@ class CustomerPickupConfirmationService(
             )
         )
         accrueMerchantPayouts(savedOrder, command.confirmedAt)
+        publisher.publishEvent(savedOrder.deliveryCompletedEvent(command.confirmedAt, returnWindowEndsAt))
         return CustomerPickupConfirmationResult.Success(confirmation.toSnapshot(savedOrder))
     }
 

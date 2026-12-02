@@ -221,7 +221,7 @@ class ReturnPersistenceService(
         val order = orders.lockForCompletion(orderId) ?: return rejected("order_not_found", "Order was not found.")
         if (order.customerId != customerId) return rejected("customer_not_order_owner", "Only the order owner can request a return.")
         return requestReturn(PersistedReturnRequestCommand(returnId, orderId, customerId, reason,
-            order.itemSubtotalCfa, policy.credential(customerId, orderId, returnId), clock.instant(),
+            order.paidItemSubtotalCfa(), policy.credential(customerId, orderId, returnId), clock.instant(),
             customerCredentialVersion = 1, customerSubmission = true))
     }
 
@@ -230,7 +230,7 @@ class ReturnPersistenceService(
         requestedRefundCfa: Int?, rawReturnPin: String?, adminOverride: Boolean): PersistedReturnResult {
         val order = orders.lockForCompletion(orderId) ?: return rejected("order_not_found", "Order was not found.")
         return requestReturn(PersistedReturnRequestCommand(returnId, orderId, customerId, reason,
-            requestedRefundCfa ?: order.itemSubtotalCfa, rawReturnPin ?: policy.credential(customerId, orderId, returnId),
+            requestedRefundCfa ?: order.paidItemSubtotalCfa(), rawReturnPin ?: policy.credential(customerId, orderId, returnId),
             clock.instant(), adminOverride = adminOverride,
             customerCredentialVersion = 1.takeIf { rawReturnPin == null }, customerSubmission = true))
     }
@@ -369,8 +369,8 @@ class ReturnPersistenceService(
             ?: return rejected("order_not_delivered", "Only delivered orders can be returned.")
         if (!productPolicyAllows(order) && !command.adminOverride)
             return rejected("item_not_returnable", "The configured return policy excludes an item in this order. Contact SEQUO for review.")
-        if (command.requestedRefundCfa > order.itemSubtotalCfa) {
-            return rejected("refund_amount_too_high", "Requested refund amount cannot exceed order item subtotal.")
+        if (command.requestedRefundCfa > order.paidItemSubtotalCfa()) {
+            return rejected("refund_amount_too_high", "Requested refund amount cannot exceed the paid item subtotal.")
         }
 
         val result = domain.requestReturn(
@@ -519,7 +519,7 @@ class ReturnPersistenceService(
             if (command.operatorId.isBlank()) return@withExisting rejected("missing_operator", "Refund authorizing operator is required.")
             if (record.inspectionDecision == ReturnInspectionDecision.ACCEPTED && (record.inspectedAt == null || record.inspectingOperatorId.isNullOrBlank()))
                 return@withExisting rejected("inspection_required", "Recorded inspection evidence requires operator review.")
-            if (command.amountCfa > order.itemSubtotalCfa)
+            if (command.amountCfa > order.paidItemSubtotalCfa())
                 return@withExisting rejected("refund_amount_too_high", "Refund instruction cannot exceed the paid item subtotal.")
             val now = clock.instant()
             if (record.inspectedAt?.let { now.isBefore(it) } == true)

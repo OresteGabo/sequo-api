@@ -32,7 +32,15 @@ import org.springframework.web.bind.annotation.RestController
 
 internal const val CART_CHECKOUT_PREFIX = "cart-"
 
-data class SubmitCartCheckoutRequest(val addressId: String, val quoteRevision: String, val paymentProvider: String, val relayPointId: String? = null, val deliveryMode: String? = null, val testOrder: Boolean? = null)
+data class SubmitCartCheckoutRequest(
+    val addressId: String,
+    val quoteRevision: String,
+    val paymentProvider: String,
+    val relayPointId: String? = null,
+    val deliveryMode: String? = null,
+    val testOrder: Boolean? = null,
+    val redeemLoyaltyPoints: Boolean? = null,
+)
 
 data class CustomerCheckoutSummary(
     val checkoutId: String,
@@ -47,6 +55,7 @@ data class CustomerCheckoutSummary(
     val orderReference: String? = null,
     val testOrder: Boolean = false,
     val paymentSandbox: Boolean = false,
+    val welcomeCreditAppliedCfa: Int = 0,
 )
 
 data class CheckoutLineSummary(val productName: String, val quantity: Int, val optionLabel: String? = null)
@@ -108,11 +117,12 @@ class CustomerCartCheckoutService(
 
         val reviewed = try {
             merchantStores.lockForNewCheckout(commerce.cart(customerId).items.mapNotNull { it.product.merchantId })
-            quotes.review(customerId, addressId, request.relayPointId, request.deliveryMode)
+            quotes.review(customerId, addressId, request.relayPointId, request.deliveryMode, request.redeemLoyaltyPoints == true)
         } catch (_: IllegalArgumentException) {
             throw CheckoutQuoteChanged()
         }
         if (reviewed.quote.revision != request.quoteRevision) throw CheckoutQuoteChanged()
+        require(reviewed.welcomeCredit.pendingCheckoutId == null) { "Resolve the pending welcome credit checkout before placing this order." }
         val testCart = testOrders?.enabled == true && reviewed.cart.items.all { testOrders.testProduct(it.product.id,it.product.merchantId) }
         require(!isTestOrder || testCart) { "Test confirmation requires only seeded test products." }
         if(testOrders?.enabled==true && reviewed.cart.items.any { testOrders.testProduct(it.product.id,it.product.merchantId) }) {
@@ -189,6 +199,7 @@ class CustomerCartCheckoutService(
         publicReference = references.referenceOrNull(PublicReferenceKind.CHECKOUT, checkoutId),
         testOrder = dev.orestegabo.sequo_api.domain.testaccess.isNoFundsTestOrder(paymentReference),
         paymentSandbox = paymentReference.startsWith(dev.orestegabo.sequo_api.domain.payment.KKIAPAY_SANDBOX_REFERENCE),
+        welcomeCreditAppliedCfa = welcomeCreditAppliedCfa,
         orderReference = if (status == PendingPaymentCheckoutStatus.COMPLETED) references.referenceOrNull(PublicReferenceKind.ORDER, checkoutId.toOrderId()) else null,
     )
 }

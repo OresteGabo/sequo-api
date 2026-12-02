@@ -143,7 +143,7 @@ class HandoffReplayIntegrityTest {
         val missions = Mockito.mock(DeliveryMissionRepository::class.java)
         val publisher = Mockito.mock(ApplicationEventPublisher::class.java)
         val records = mutableListOf<CustomerPickupConfirmationRecord>()
-        val pickup = CustomerPickupConfirmationService(orders, events, subOrders, confirmations, settlements)
+        val pickup = CustomerPickupConfirmationService(orders, events, subOrders, confirmations, settlements, publisher)
         val lifecycle = OrderDeliveryLifecycleService(orders, lines, events, subOrders, settlements, publisher, missions)
 
         init {

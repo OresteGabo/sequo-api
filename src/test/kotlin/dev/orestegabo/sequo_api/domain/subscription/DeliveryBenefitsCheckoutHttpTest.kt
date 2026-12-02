@@ -12,6 +12,8 @@ import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRepository
 import dev.orestegabo.sequo_api.domain.delivery.MerchantFulfillmentService
 import dev.orestegabo.sequo_api.domain.delivery.MerchantFulfillmentServiceResult
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderDelivered
 import dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutRepository
 import dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutStatus
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
@@ -33,7 +35,9 @@ import org.mockito.Mockito
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.test.context.bean.override.mockito.MockitoBean
+import org.springframework.transaction.support.TransactionTemplate
 import dev.orestegabo.sequo_api.domain.platform.CustomerSubscriptionStatus as StoredSubscriptionStatus
 
 @org.springframework.context.annotation.Import(dev.orestegabo.sequo_api.domain.payment.PaymentWebhookFixtureConfiguration::class)
@@ -50,6 +54,7 @@ import dev.orestegabo.sequo_api.domain.platform.CustomerSubscriptionStatus as St
         "sequo.referrals.credit-cfa=500",
         "sequo.referrals.approval-reference=LOCAL_FIXTURE_ONLY",
         "sequo.referrals.expiry-days=30",
+        "sequo.customer-benefits.enabled=true",
     ],
 )
 class DeliveryBenefitsCheckoutHttpTest @Autowired constructor(
@@ -69,6 +74,9 @@ class DeliveryBenefitsCheckoutHttpTest @Autowired constructor(
     private val dispatch: DeliveryReadinessDispatchService,
     private val missions: DeliveryMissionRepository,
     private val rateLimiter: InMemoryRateLimiter,
+    private val publisher: ApplicationEventPublisher,
+    private val transaction: TransactionTemplate,
+    private val auth: AuthService,
 ) {
     companion object {
         @JvmStatic @org.springframework.test.context.DynamicPropertySource
@@ -88,6 +96,7 @@ class DeliveryBenefitsCheckoutHttpTest @Autowired constructor(
     }
 
     @MockitoBean(name = "benefitsClock") private lateinit var clock: Clock
+    @MockitoBean private lateinit var googleVerifier: GoogleTokenVerifier
     @LocalServerPort private var port = 0
     private val json = ObjectMapper()
     private val client = HttpClient.newHttpClient()
@@ -174,6 +183,107 @@ class DeliveryBenefitsCheckoutHttpTest @Autowired constructor(
         assertEquals(320, frozen["delivery"]["referralCreditAppliedCfa"].asInt())
         assertEquals(80, frozen["delivery"]["subscriptionDiscountCfa"].asInt())
         assertEquals(2, applications.findByCustomerId(fixture.actor.id).size)
+    }
+
+    @Test
+    fun welcomeCreditSurvivesFailedPaymentAndCodeAwardsSponsorExactlyOnceOnDelivery() {
+        val sponsor = fixture(unitPriceCfa = 2_500)
+        val newCustomer = fixture(unitPriceCfa = 2_500)
+        val otherSponsor = actor()
+        val code = read("/api/referrals/code", sponsor.actor.token)["code"].asText()
+        assertEquals(code, read("/api/referrals/code", sponsor.actor.token)["code"].asText())
+        val otherCode = read("/api/referrals/code", otherSponsor.token)["code"].asText()
+        val claim = "/api/referrals/claim"
+        fun claimCode(actor: Actor, code: String) = call("POST", claim, actor.token, json.writeValueAsString(mapOf("code" to code)))
+        assertEquals(400, claimCode(sponsor.actor, code).statusCode())
+        val unsolicited = call("POST", "/api/referrals", otherSponsor.token,
+            json.writeValueAsString(mapOf("referredUserId" to newCustomer.actor.id)))
+        assertEquals(200, unsolicited.statusCode(), unsolicited.body())
+        val unsolicitedId = json.readTree(unsolicited.body())["id"].asText()
+        assertEquals(ReferralCreditStatus.RESERVED, credits.findById(unsolicitedId).orElseThrow().status)
+        assertEquals(200, claimCode(newCustomer.actor, code).statusCode())
+        assertEquals(ReferralCreditStatus.CANCELLED, credits.findById(unsolicitedId).orElseThrow().status)
+        assertEquals(200, claimCode(newCustomer.actor, code).statusCode())
+        assertEquals(400, claimCode(newCustomer.actor, otherCode).statusCode())
+        val reserved = requireNotNull(credits.findFirstByReferrerUserIdAndReferredUserIdOrderByCreatedAtAsc(sponsor.actor.id, newCustomer.actor.id))
+        assertEquals(200, reserved.creditCfa)
+        assertEquals(ReferralCreditStatus.RESERVED, reserved.status)
+        assertEquals(0, quote(fixture(unitPriceCfa = 2_499))["welcomeCreditAppliedCfa"].asInt())
+        assertEquals(500, quote(sponsor)["welcomeCreditAppliedCfa"].asInt())
+
+        val reviewed = quote(newCustomer)
+        assertEquals(500, reviewed["welcomeCreditAppliedCfa"].asInt())
+        assertEquals(4_900, reviewed["totalCfa"].asInt())
+        val first = submit(newCustomer, reviewed, mapOf("welcomeCreditAppliedCfa" to 10_000))
+        assertEquals(500, pending.findById(first).orElseThrow().welcomeCreditAppliedCfa)
+        assertEquals(first, submit(newCustomer, reviewed))
+        putCart(newCustomer)
+        val held = quote(newCustomer)
+        assertTrue(held["welcomeCreditPending"].asBoolean())
+        assertEquals(400, call("POST", "/api/orders/checkouts", newCustomer.actor.token, checkoutBody(newCustomer, held)).statusCode())
+        assertEquals(202, webhook(first, "FAILED").statusCode())
+
+        val retry = quote(newCustomer)
+        assertEquals(500, retry["welcomeCreditAppliedCfa"].asInt())
+        val second = submit(newCustomer, retry)
+        assertNotEquals(first, second)
+        assertEquals(202, webhook(second, "VALIDATED").statusCode())
+        val paid = requireNotNull(orders.findByCheckoutId(second))
+        assertEquals(5_000, paid.itemSubtotalCfa)
+        assertEquals(4_500, paid.paidItemSubtotalCfa())
+        assertEquals(4_900, paid.totalCfa)
+        val detail = read("/api/orders/${paid.id}", newCustomer.actor.token)
+        assertEquals(500, detail["pricingSnapshot"]["welcomeCreditAppliedCfa"].asInt())
+        assertEquals(ReferralCreditStatus.RESERVED, credits.findById(reserved.id).orElseThrow().status)
+        putCart(newCustomer)
+        assertEquals(0, quote(newCustomer)["welcomeCreditAppliedCfa"].asInt())
+
+        val delivery = CustomerOrderDelivered(paid.id, paid.checkoutId, paid.customerId, paid.itemSubtotalCfa,
+            paid.paymentReference, now, now.plusSeconds(72 * 3_600))
+        repeat(2) { transaction.executeWithoutResult { publisher.publishEvent(delivery) } }
+        val awarded = credits.findById(reserved.id).orElseThrow()
+        assertEquals(ReferralCreditStatus.AVAILABLE, awarded.status)
+        assertEquals(paid.id, awarded.qualifyingOrderId)
+        assertEquals(200, quote(sponsor)["referralCreditAppliedCfa"].asInt())
+        assertEquals(200, read("/api/subscriptions/benefits", sponsor.actor.token)["availableReferralCreditCfa"].asInt())
+
+        val sponsorCheckout = submit(sponsor, quote(sponsor))
+        assertEquals(202, webhook(sponsorCheckout, "VALIDATED").statusCode())
+        assertEquals(ReferralCreditStatus.APPLIED, credits.findById(reserved.id).orElseThrow().status)
+        val sponsorOrder = requireNotNull(orders.findByCheckoutId(sponsorCheckout))
+        val part = merchantFulfillment.listForOrder(sponsorOrder.id).single()
+        val refusalAt = requireNotNull(part.responseDeadlineAt).minusSeconds(1)
+        repeat(2) {
+            assertIs<MerchantFulfillmentServiceResult.Success>(merchantFulfillment.reject(part.id, sponsor.merchantId, "Unavailable", refusalAt))
+        }
+        assertEquals(CustomerOrderStatus.CANCELLED, orders.findById(sponsorOrder.id).orElseThrow().orderStatus)
+        assertEquals(DeliveryBenefitApplicationStatus.RELEASED, applications.findById(sponsorCheckout).orElseThrow().status)
+        assertEquals(200, credits.findById(reserved.id).orElseThrow().remainingCfa)
+        assertEquals(200, read("/api/subscriptions/benefits", sponsor.actor.token)["availableReferralCreditCfa"].asInt())
+    }
+
+    @Test
+    fun signupWithInvalidReferralRollsBackAndAnExistingAccountKeepsItsOriginalReferral() {
+        val sponsor = actor()
+        val competingSponsor = actor()
+        val code = read("/api/referrals/code", sponsor.token)["code"].asText()
+        val competingCode = read("/api/referrals/code", competingSponsor.token)["code"].asText()
+        val signupEmail = "new-${UUID.randomUUID()}@fixture.invalid"
+        val socialToken = "fixture-referral-signup"
+        val device = DeviceBinding("referral-${UUID.randomUUID()}", AppSource.SEQUO_APP, null)
+        Mockito.`when`(googleVerifier.verify(socialToken)).thenReturn(
+            SocialUser("referral-${UUID.randomUUID()}", AuthProvider.GOOGLE, signupEmail, "Fixture customer", null, emailVerified = true),
+        )
+        assertFailsWith<IllegalArgumentException> {
+            auth.loginWithSocialToken(AuthProvider.GOOGLE, socialToken, device, referralCode = "unavailable")
+        }
+        assertNull(users.findByEmail(signupEmail))
+        assertNotNull(auth.loginWithSocialToken(AuthProvider.GOOGLE, socialToken, device, referralCode = code))
+        assertNotNull(auth.loginWithSocialToken(AuthProvider.GOOGLE, socialToken, device, referralCode = competingCode))
+        val userId = requireNotNull(users.findByEmail(signupEmail)?.id)
+        val referral = credits.findByReferrerUserIdOrReferredUserIdOrderByCreatedAtDesc(userId, userId).single()
+        assertEquals(sponsor.id, referral.referrerUserId)
+        assertEquals(ReferralCreditStatus.RESERVED, referral.status)
     }
 
     @Test
@@ -265,11 +375,11 @@ class DeliveryBenefitsCheckoutHttpTest @Autowired constructor(
         merchantId?.let { memberships.save(MerchantMembership(userId = id, merchantId = it, role = role)) }
         return Actor(id, jwt.generateAccessToken(UserSession(id, user.email, user.provider, setOf(role), setOfNotNull(merchantId))))
     }
-    private fun fixture(): Fixture {
+    private fun fixture(unitPriceCfa: Int = 2_000): Fixture {
         val actor = actor(); val merchant = "benefit-merchant-${UUID.randomUUID()}"
         merchants.save(MerchantRecord(id = merchant, name = "Fixture benefit merchant"))
         val product = products.save(ProductRecord("benefit-product-${UUID.randomUUID()}", merchantId = merchant, name = "Fixture sealed product",
-            kind = CatalogProductKind.GenericSealedItem, basePriceCfa = 2000, imageUrl = "https://fixture.invalid/image.jpg"))
+            kind = CatalogProductKind.GenericSealedItem, basePriceCfa = unitPriceCfa, imageUrl = "https://fixture.invalid/image.jpg"))
         val address = addresses.save(CustomerAddressRecord("benefit-address-${UUID.randomUUID()}", actor.id, CustomerAddressKind.HOME,
             "Home", "Fixture recipient", "+22890000000", "Lomé", latitude = 0.0, longitude = 0.01))
         return Fixture(actor, merchant, product.id, address.id).also(::putCart)

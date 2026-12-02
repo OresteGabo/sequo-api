@@ -92,6 +92,8 @@ class CustomerOrderRecord(
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant,
     @Version @Column(nullable = false) var version: Long = 0,
 ) {
+    fun paidItemSubtotalCfa(): Int = (totalCfa - deliveryFeeCfa).coerceIn(0, itemSubtotalCfa)
+
     fun effectiveCustomerFacingStatus(): String = when (orderStatus) {
         CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT -> customerFacingStatus
         CustomerOrderStatus.DELIVERED -> "Delivered"
@@ -189,6 +191,7 @@ class OrderPricingSnapshotRecord(
     @Column(name = "bargaining_lock_ids", length = 2000) val bargainingLockIds: String?,
     @Column(name = "total_cfa", nullable = false) val totalCfa: Int,
     @Column(name = "created_at", nullable = false) val createdAt: Instant,
+    @Column(name = "welcome_credit_applied_cfa", nullable = false) val welcomeCreditAppliedCfa: Int = 0,
 )
 
 interface CustomerOrderRecordRepository : JpaRepository<CustomerOrderRecord, String> {
@@ -198,6 +201,21 @@ interface CustomerOrderRecordRepository : JpaRepository<CustomerOrderRecord, Str
 
     fun findByCheckoutId(checkoutId: String): CustomerOrderRecord?
     fun findByCustomerIdOrderByCreatedAtDesc(customerId: String): List<CustomerOrderRecord>
+    @org.springframework.data.jpa.repository.Query("""
+        select count(o) > 0 from CustomerOrderRecord o
+        where o.customerId = :customerId and o.itemSubtotalCfa >= :minimumSubtotalCfa
+          and o.orderStatus <> :cancelledStatus and o.paymentStatus = :validatedStatus
+          and substring(o.paymentReference, 1, length(:testPaymentPrefix)) <> :testPaymentPrefix
+          and substring(o.paymentReference, 1, length(:sandboxPaymentPrefix)) <> :sandboxPaymentPrefix
+    """)
+    fun hasQualifyingPaidOrder(
+        customerId: String,
+        minimumSubtotalCfa: Int,
+        cancelledStatus: CustomerOrderStatus,
+        validatedStatus: PaymentValidationStatus,
+        testPaymentPrefix: String,
+        sandboxPaymentPrefix: String,
+    ): Boolean
 }
 
 interface CustomerOrderLineRecordRepository : JpaRepository<CustomerOrderLineRecord, String> {
@@ -312,6 +330,7 @@ data class OrderPricingAuditSnapshot(
     val bargainingLockIds: List<String>,
     val totalCfa: Int,
     val createdAt: Instant,
+    val welcomeCreditAppliedCfa: Int = 0,
 )
 
 data class CustomerOrderDetails(
@@ -500,6 +519,7 @@ class OrderDeliveryLifecycleService(
             )
         )
         accrueMerchantPayouts(saved, deliveredAt)
+        publisher.publishEvent(saved.deliveryCompletedEvent(deliveredAt, returnWindowEndsAt))
         publisher.publishEvent(saved.deliveryNotificationEvent(mission, lines.findByOrderIdOrderByLineIndexAsc(order.id)))
         return saved.toSnapshot(references)
     }
@@ -619,6 +639,7 @@ private fun OrderProcessingResult.AcceptedForFulfillment.toPricingSnapshotRecord
     }.joinToString(",").ifBlank { null },
     totalCfa = order.pricing.totalCfa,
     createdAt = createdAt,
+    welcomeCreditAppliedCfa = order.pricing.welcomeCreditAppliedCfa,
 )
 
 private fun OrderLineRequest.toLineRecord(orderId: String, index: Int, createdAt: Instant): CustomerOrderLineRecord {
@@ -751,6 +772,7 @@ private fun OrderPricingSnapshotRecord.toSnapshot() = OrderPricingAuditSnapshot(
     bargainingLockIds = bargainingLockIds?.splitCsv() ?: emptyList(),
     totalCfa = totalCfa,
     createdAt = createdAt,
+    welcomeCreditAppliedCfa = welcomeCreditAppliedCfa,
 )
 
 private fun CustomerOrderEventRecord.toSnapshot(references: PublicReferenceRegistry? = null) = CustomerOrderEventSnapshot(

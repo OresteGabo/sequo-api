@@ -62,12 +62,35 @@ class PendingPaymentCheckoutRecord(
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant,
     @Column(name = "completed_at") var completedAt: Instant? = null,
     @Column(name = "provider_reference") var providerReference: String? = null,
+    @Column(name = "welcome_credit_applied_cfa", nullable = false) val welcomeCreditAppliedCfa: Int = 0,
 )
 
 interface PendingPaymentCheckoutRepository : JpaRepository<PendingPaymentCheckoutRecord, String> {
     fun findByStatus(status: PendingPaymentCheckoutStatus): List<PendingPaymentCheckoutRecord>
     fun findByCheckoutIdAndCustomerId(checkoutId: String, customerId: String): PendingPaymentCheckoutRecord?
     fun findByCustomerIdOrderByCreatedAtDesc(customerId: String): List<PendingPaymentCheckoutRecord>
+    fun findFirstByCustomerIdAndWelcomeCreditAppliedCfaGreaterThanAndStatusOrderByCreatedAtDesc(
+        customerId: String,
+        welcomeCreditAppliedCfa: Int,
+        status: PendingPaymentCheckoutStatus,
+    ): PendingPaymentCheckoutRecord?
+    fun findFirstByCustomerIdAndWelcomeCreditAppliedCfaGreaterThanAndStatusInOrderByCreatedAtDesc(
+        customerId: String,
+        welcomeCreditAppliedCfa: Int,
+        statuses: Collection<PendingPaymentCheckoutStatus>,
+    ): PendingPaymentCheckoutRecord?
+    @Query("""
+        select count(p) > 0 from PendingPaymentCheckoutRecord p
+        where p.customerId = :customerId and p.status = :status
+          and substring(p.paymentReference, 1, length(:testPaymentPrefix)) <> :testPaymentPrefix
+          and substring(p.paymentReference, 1, length(:sandboxPaymentPrefix)) <> :sandboxPaymentPrefix
+    """)
+    fun hasPendingRealPayment(
+        customerId: String,
+        status: PendingPaymentCheckoutStatus,
+        testPaymentPrefix: String,
+        sandboxPaymentPrefix: String,
+    ): Boolean
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from PendingPaymentCheckoutRecord p where p.checkoutId = :checkoutId")
@@ -128,6 +151,7 @@ class PendingPaymentCheckoutService(
             createdAt = now,
             updatedAt = now,
             completedAt = now.takeUnless { status == PendingPaymentCheckoutStatus.AWAITING_WEBHOOK },
+            welcomeCreditAppliedCfa = pricing.welcomeCreditAppliedCfa,
         ))
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = [Exception::class])
@@ -434,6 +458,7 @@ internal fun ObjectMapper.readPricingSnapshot(payload: String): OrderPricingSnap
             loyaltyDiscountCfa = delivery.path("loyaltyDiscountCfa").asInt(0),
         ),
         totalCfa = root.requiredInt("totalCfa"),
+        welcomeCreditAppliedCfa = root.optionalInt("welcomeCreditAppliedCfa") ?: 0,
     )
 }
 
