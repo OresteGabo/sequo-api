@@ -1,0 +1,1810 @@
+{
+  "products": [
+    {
+      "id": "demo-v1-bistro-01",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Riz accompagné de poulet. Choisissez la taille de la portion et le niveau de piment selon votre goût."
+    },
+    {
+      "id": "demo-v1-saveurs-01",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Akoumé servi avec sa sauce. Choisissez la taille de la portion et le niveau de piment."
+    },
+    {
+      "id": "demo-v1-grains-01",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Riz blanc à servir avec une sauce ou à utiliser comme base d’un riz sauté."
+    },
+    {
+      "id": "demo-v1-marche-01",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Tomates à couper en salade ou à faire mijoter dans une sauce."
+    },
+    {
+      "id": "demo-v1-boissons-01",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Jus de mangue à servir frais au goûter ou avec un repas."
+    },
+    {
+      "id": "demo-v1-mode-01",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un t-shirt simple à porter avec un jean, un short ou sous une veste. Choisissez parmi les coloris indigo, sable et corail."
+    },
+    {
+      "id": "demo-v1-petits-01",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un t-shirt pour les journées d’école et les jeux, à associer à un short ou un pantalon selon la saison."
+    },
+    {
+      "id": "demo-v1-pas-01",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Des baskets pour les déplacements en ville, à porter avec un jean ou un chino, du matin au soir."
+    },
+    {
+      "id": "demo-v1-tech-01",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Chargeur secteur au format compact, doté d’un port USB-C pour brancher un câble de recharge compatible."
+    },
+    {
+      "id": "demo-v1-maison-01",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Mug en céramique pour servir le café, le thé ou une infusion."
+    },
+    {
+      "id": "demo-v1-tissus-01",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Le coloris indigo se marie avec des tons clairs pour coudre une chemise, une jupe ou une housse de coussin."
+    },
+    {
+      "id": "attieke-poisson-braise",
+      "merchantId": "merchant-chez-ramatou",
+      "before": "Choose fish size, piment, onion, alloco Image d’illustration.",
+      "after": "Choose fish size, piment, onion, alloco"
+    },
+    {
+      "id": "pagne-wax-6-yards",
+      "merchantId": "merchant-grand-marche-assigame",
+      "before": "Pattern preview, bargain available Image d’illustration.",
+      "after": "Pattern preview, bargain available"
+    },
+    {
+      "id": "lait-frais-1l",
+      "merchantId": "merchant-ablogame-grocery",
+      "before": "Fresh milk bottle Image d’illustration.",
+      "after": "Fresh milk bottle"
+    },
+    {
+      "id": "iphone-15-rose",
+      "merchantId": "merchant-hedzranawoe-electronics",
+      "before": "128 GB, clean finish Image d’illustration.",
+      "after": "128 GB, clean finish"
+    },
+    {
+      "id": "hydrafizz-fraise",
+      "merchantId": "merchant-pharmacie-du-golfe",
+      "before": "Effervescent hydration tube Image d’illustration.",
+      "after": "Effervescent hydration tube"
+    },
+    {
+      "id": "graphic-black-tee",
+      "merchantId": "merchant-tokoin-urban-wear",
+      "before": "Printed cotton shirt Image d’illustration.",
+      "after": "Printed cotton shirt"
+    },
+    {
+      "id": "demo-v1-essentiels-01",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.01 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Carnet ligné pour noter les listes, les idées et les rendez-vous."
+    },
+    {
+      "id": "demo-v1-bistro-02",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Attiéké de manioc servi avec du poisson, en portion normale ou grande."
+    },
+    {
+      "id": "demo-v1-saveurs-02",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Fufu accompagné de poulet, en portion normale ou grande."
+    },
+    {
+      "id": "demo-v1-grains-02",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Riz parfumé à servir avec du poisson, de la viande ou des légumes."
+    },
+    {
+      "id": "demo-v1-marche-02",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Oignons à émincer pour une salade ou à faire revenir en début de cuisson."
+    },
+    {
+      "id": "demo-v1-boissons-02",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Jus d’ananas à servir bien frais, seul ou avec quelques glaçons."
+    },
+    {
+      "id": "demo-v1-mode-02",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Une chemise en coton à porter avec un pantalon pour le bureau ou ouverte sur un haut uni le week-end."
+    },
+    {
+      "id": "demo-v1-petits-02",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Une robe enfant à porter avec des sandales pour une sortie ou avec un cardigan quand il fait plus frais."
+    },
+    {
+      "id": "demo-v1-pas-02",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Des sandales pour les journées chaudes et les petites sorties, à associer à une robe ou à un pantalon léger."
+    },
+    {
+      "id": "demo-v1-tech-02",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Câble gris à gaine tressée pour relier deux appareils équipés de prises adaptées. Il s’enroule pour se glisser dans une pochette."
+    },
+    {
+      "id": "blue-office-shirt",
+      "merchantId": "merchant-tokoin-urban-wear",
+      "before": "Long-sleeve shirt Image d’illustration.",
+      "after": "Long-sleeve shirt"
+    },
+    {
+      "id": "tomato-onion-basket",
+      "merchantId": "merchant-grand-marche-assigame",
+      "before": "Fresh produce inspected at pickup Image d’illustration.",
+      "after": "Fresh produce inspected at pickup"
+    },
+    {
+      "id": "riz-gras-poulet",
+      "merchantId": "merchant-chez-ramatou",
+      "before": "Sauce tomate, fried plantain, cold bissap Image d’illustration.",
+      "after": "Sauce tomate, fried plantain, cold bissap"
+    },
+    {
+      "id": "paracetamol-500-mg",
+      "merchantId": "merchant-pharmacie-du-golfe",
+      "before": "Pain and fever box Image d’illustration.",
+      "after": "Pain and fever box"
+    },
+    {
+      "id": "noix-de-coco",
+      "merchantId": "merchant-ablogame-grocery",
+      "before": "Fresh coconut Image d’illustration.",
+      "after": "Fresh coconut"
+    },
+    {
+      "id": "hp-laptop-15",
+      "merchantId": "merchant-hedzranawoe-electronics",
+      "before": "Everyday Windows laptop Image d’illustration.",
+      "after": "Everyday Windows laptop"
+    },
+    {
+      "id": "demo-v1-maison-02",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Assiette creuse pour les soupes, les plats en sauce et les pâtes."
+    },
+    {
+      "id": "demo-v1-tissus-02",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Le tissu Soleil apporte une note lumineuse à une pièce. À utiliser pour un bandeau, une jupe ou des accessoires assortis."
+    },
+    {
+      "id": "demo-v1-essentiels-02",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.02 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Stylos de couleur pour distinguer les notes, annoter un document ou écrire une carte."
+    },
+    {
+      "id": "demo-v1-bistro-03",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Pâtes à la sauce tomate. Vous pouvez ajuster le niveau de piment à la commande."
+    },
+    {
+      "id": "demo-v1-saveurs-03",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Riz servi avec une sauce à l’arachide. Le niveau de piment se choisit à la commande."
+    },
+    {
+      "id": "demo-v1-grains-03",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Haricots rouges à cuisiner en sauce, en ragoût ou avec du riz."
+    },
+    {
+      "id": "demo-v1-marche-03",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Pommes de terre à rôtir, à réduire en purée ou à ajouter à un ragoût."
+    },
+    {
+      "id": "demo-v1-boissons-03",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Jus d’orange à servir au petit-déjeuner ou à boire frais pendant la journée."
+    },
+    {
+      "id": "demo-v1-mode-03",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Une robe à la coupe fluide, à associer à des sandales pour une sortie ou à une veste pour le soir."
+    },
+    {
+      "id": "demo-v1-petits-03",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un pantalon enfant à associer à un sweat pour l’école ou à un polo pour une tenue plus habillée."
+    },
+    {
+      "id": "demo-v1-pas-03",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Des chaussures de ville à porter avec un pantalon droit pour le bureau, un rendez-vous ou un repas habillé."
+    },
+    {
+      "id": "demo-v1-tech-03",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Écouteurs filaires blancs avec prise jack, à brancher sur un téléphone, une tablette ou un lecteur équipé de la prise adaptée."
+    },
+    {
+      "id": "demo-v1-maison-03",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Boîte pour emporter un déjeuner ou une collation."
+    },
+    {
+      "id": "demo-v1-tissus-03",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Le tissu Forêt peut servir à réaliser un sac, une veste ou un coussin, seul ou associé à un tissu clair."
+    },
+    {
+      "id": "demo-v1-essentiels-03",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.03 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Trousse à fermeture zippée pour réunir stylos, crayons et petites fournitures."
+    },
+    {
+      "id": "demo-v1-bistro-04",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Poulet grillé à déguster seul ou avec l’accompagnement de votre choix. Deux tailles de portion sont proposées."
+    },
+    {
+      "id": "demo-v1-saveurs-04",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Poisson braisé en portion normale ou grande, avec trois niveaux de piment au choix."
+    },
+    {
+      "id": "demo-v1-grains-04",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Haricots blancs à préparer en soupe, en ragoût ou avec une sauce tomate."
+    },
+    {
+      "id": "demo-v1-marche-04",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Carottes à râper pour une salade ou à couper en rondelles pour une soupe."
+    },
+    {
+      "id": "demo-v1-boissons-04",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Boisson de bissap à base d’hibiscus, à déguster fraîche."
+    },
+    {
+      "id": "demo-v1-mode-04",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Ce pantalon à la coupe droite se porte aussi bien avec un polo au quotidien qu’avec une chemise pour une tenue plus habillée."
+    },
+    {
+      "id": "demo-v1-petits-04",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un short enfant pour les journées chaudes et les jeux dehors. À porter avec un débardeur et des sandales."
+    },
+    {
+      "id": "demo-v1-pas-04",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Des baskets au style sportif qui se portent avec un jogging ou un jean pour les activités du quotidien."
+    },
+    {
+      "id": "demo-v1-tech-04",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Batterie externe noire pour recharger un appareil compatible en déplacement. Des voyants sur le boîtier indiquent le niveau de charge."
+    },
+    {
+      "id": "demo-v1-maison-04",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Gourde en inox pour emporter de l’eau au bureau ou en déplacement."
+    },
+    {
+      "id": "demo-v1-tissus-04",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Le tissu Océan se prête à un foulard, un haut ou des accessoires dans une palette de bleus."
+    },
+    {
+      "id": "demo-v1-essentiels-04",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.04 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Sac de courses pour transporter les achats du marché ou de l’épicerie."
+    },
+    {
+      "id": "demo-v1-bistro-05",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Brochettes de bœuf en portion normale ou grande. Choisissez le niveau de piment qui vous convient."
+    },
+    {
+      "id": "demo-v1-saveurs-05",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Haricots cuisinés à déguster seuls ou avec du riz. Deux tailles de portion sont proposées."
+    },
+    {
+      "id": "demo-v1-grains-05",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Lentilles vertes à mijoter ou à servir en salade après cuisson."
+    },
+    {
+      "id": "demo-v1-marche-05",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Bananes à déguster au goûter ou à couper dans un bol de fruits."
+    },
+    {
+      "id": "demo-v1-boissons-05",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Boisson au gingembre à servir fraîche, seule ou avec un trait de citron vert."
+    },
+    {
+      "id": "demo-v1-mode-05",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un polo classique à associer à un chino pour un déjeuner ou à un short pour une tenue décontractée."
+    },
+    {
+      "id": "demo-v1-petits-05",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un pyjama enfant pour la nuit et les matins tranquilles à la maison, proposé en plusieurs tailles selon l’âge."
+    },
+    {
+      "id": "demo-v1-pas-05",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Des mocassins souples à associer à un pantalon droit ou à un chino pour une tenue de ville."
+    },
+    {
+      "id": "demo-v1-tech-05",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Support de table gris pour poser son téléphone à portée de vue pendant un appel vidéo ou en suivant une recette."
+    },
+    {
+      "id": "demo-v1-maison-05",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Torchons en coton pour essuyer la vaisselle ou les mains en cuisine."
+    },
+    {
+      "id": "demo-v1-tissus-05",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Le corail donne du contraste à un sac, une housse de coussin ou un vêtement à porter avec des tons unis."
+    },
+    {
+      "id": "demo-v1-essentiels-05",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.05 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Parapluie compact à garder dans un sac pour les trajets sous la pluie."
+    },
+    {
+      "id": "demo-v1-bistro-06",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Plat de riz aux légumes, proposé en deux tailles de portion."
+    },
+    {
+      "id": "demo-v1-saveurs-06",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Bananes plantains frites servies avec du poulet. Choisissez votre portion et le niveau de piment."
+    },
+    {
+      "id": "demo-v1-grains-06",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Grains de maïs secs pour les recettes à base de maïs entier ou à moudre en farine."
+    },
+    {
+      "id": "demo-v1-marche-06",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Oranges à déguster en quartiers ou à presser pour préparer un jus."
+    },
+    {
+      "id": "demo-v1-boissons-06",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Huile d’arachide pour faire revenir des légumes ou préparer une friture."
+    },
+    {
+      "id": "demo-v1-mode-06",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Une veste légère à enfiler par-dessus un haut léger lors des matinées fraîches. Elle se porte aussi sur une robe."
+    },
+    {
+      "id": "demo-v1-petits-06",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un sweat enfant à enfiler sur un haut léger pour la récréation, une promenade ou les trajets du matin."
+    },
+    {
+      "id": "demo-v1-pas-06",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Des tennis en toile à porter avec un short ou un jean retroussé pour les sorties décontractées."
+    },
+    {
+      "id": "demo-v1-tech-06",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Petite lampe à brancher sur un port USB, avec un col souple pour diriger la lumière vers le clavier ou le plan de travail."
+    },
+    {
+      "id": "demo-v1-maison-06",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Bol en bambou pour servir une salade, un encas ou un accompagnement."
+    },
+    {
+      "id": "demo-v1-tissus-06",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Le coloris sable s’associe facilement aux motifs et aux couleurs vives. Il peut servir à coudre une jupe ou un tote bag."
+    },
+    {
+      "id": "demo-v1-essentiels-06",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.06 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Serviette en coton pour la salle de bain."
+    },
+    {
+      "id": "demo-v1-bistro-07",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Sandwich à l’œuf pour un déjeuner sur le pouce. Choisissez votre portion à la commande."
+    },
+    {
+      "id": "demo-v1-saveurs-07",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Omelette servie avec du pain, pour le petit-déjeuner ou un repas sur le pouce."
+    },
+    {
+      "id": "demo-v1-grains-07",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Mil doré à cuisiner en bouillie ou à utiliser dans les préparations à base de céréales."
+    },
+    {
+      "id": "demo-v1-marche-07",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Pommes à croquer ou à cuire pour préparer une compote."
+    },
+    {
+      "id": "demo-v1-boissons-07",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Huile de tournesol pour assaisonner une salade ou cuisiner au quotidien."
+    },
+    {
+      "id": "demo-v1-mode-07",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Cette jupe longue se combine avec un débardeur et des sandales ou avec une blouse pour une sortie."
+    },
+    {
+      "id": "demo-v1-petits-07",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Ce polo pour enfant se porte avec un short ou un pantalon lors d’un repas de famille ou pour aller à l’école."
+    },
+    {
+      "id": "demo-v1-pas-07",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Des sandales en cuir à associer à une robe légère ou à un pantalon pour les journées chaudes."
+    },
+    {
+      "id": "demo-v1-tech-07",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Souris sans fil noire au profil arrondi, avec molette centrale. Elle libère le bureau du câble d’une souris filaire."
+    },
+    {
+      "id": "demo-v1-maison-07",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Spatule en bois pour remuer les préparations à la poêle ou à la casserole."
+    },
+    {
+      "id": "demo-v1-tissus-07",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un tissu violet pour réaliser une pochette, un bandeau ou une pièce à assortir à du gris ou du blanc."
+    },
+    {
+      "id": "demo-v1-essentiels-07",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.07 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Brosse de ménage pour frotter les surfaces lavables."
+    },
+    {
+      "id": "demo-v1-bistro-08",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Burger maison en portion normale ou grande, avec le niveau de piment de votre choix."
+    },
+    {
+      "id": "demo-v1-saveurs-08",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Couscous aux légumes en portion normale ou grande. Ajustez le piment selon votre goût."
+    },
+    {
+      "id": "demo-v1-grains-08",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Sorgho rouge en grains, à cuire pour accompagner un plat ou à moudre pour vos recettes."
+    },
+    {
+      "id": "demo-v1-marche-08",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Mangues à déguster en tranches, à ajouter à une salade de fruits ou à mixer."
+    },
+    {
+      "id": "demo-v1-boissons-08",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Sirop de citron à diluer dans de l’eau plate ou pétillante, selon votre goût."
+    },
+    {
+      "id": "demo-v1-mode-08",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un sweat doux à porter avec un jogging à la maison ou avec un jean pour sortir."
+    },
+    {
+      "id": "demo-v1-petits-08",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Une jupe enfant à porter avec un haut uni et des tennis au quotidien, ou avec un cardigan pour une sortie."
+    },
+    {
+      "id": "demo-v1-pas-08",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Des bottines légères à porter avec un jean ou une jupe midi, notamment quand les soirées se rafraîchissent."
+    },
+    {
+      "id": "demo-v1-tech-08",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Clavier blanc au format compact pour dégager de la place sur un petit bureau et garder la souris à proximité."
+    },
+    {
+      "id": "demo-v1-maison-08",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Plateau pour porter un repas, un service de thé ou de petites assiettes."
+    },
+    {
+      "id": "demo-v1-tissus-08",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Le coloris ciel convient à un projet de chemise, de foulard ou de décoration, en association avec d’autres tons clairs."
+    },
+    {
+      "id": "demo-v1-essentiels-08",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.08 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Panier pour rassembler les objets éparpillés sur une étagère ou dans un placard."
+    },
+    {
+      "id": "demo-v1-bistro-09",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Frites en portion normale ou grande, à prendre en accompagnement ou à partager."
+    },
+    {
+      "id": "demo-v1-saveurs-09",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Patate douce à déguster seule ou en accompagnement, en portion normale ou grande."
+    },
+    {
+      "id": "demo-v1-grains-09",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Pois chiches pour un ragoût, une salade ou un houmous."
+    },
+    {
+      "id": "demo-v1-marche-09",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Avocats à servir en tranches, à écraser sur une tartine ou à ajouter à une salade."
+    },
+    {
+      "id": "demo-v1-boissons-09",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Jus de tamarin à servir frais, avec une note acidulée."
+    },
+    {
+      "id": "demo-v1-mode-09",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un short pour les journées chaudes, à porter avec un débardeur et des tennis pour les sorties du quotidien."
+    },
+    {
+      "id": "demo-v1-petits-09",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Une veste enfant à passer sur un pull ou un polo pour les sorties et les trajets scolaires."
+    },
+    {
+      "id": "demo-v1-pas-09",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Des claquettes ouvertes pour la plage et les moments de détente, à porter avec un short ou une tenue de bain."
+    },
+    {
+      "id": "demo-v1-tech-09",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Hub compact pour regrouper les branchements d’un poste de travail lorsque ses ports sont difficiles d’accès."
+    },
+    {
+      "id": "demo-v1-maison-09",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Pot de rangement pour regrouper les petits objets du quotidien."
+    },
+    {
+      "id": "demo-v1-tissus-09",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Le terracotta se combine avec des tons crème ou olive pour un coussin, une jupe ou un sac en tissu."
+    },
+    {
+      "id": "demo-v1-essentiels-09",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.09 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Bouteille isotherme pour emporter une boisson chaude ou fraîche."
+    },
+    {
+      "id": "demo-v1-bistro-10",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif 01.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Une salade à prendre en entrée ou en accompagnement, selon la taille de portion choisie."
+    },
+    {
+      "id": "demo-v1-saveurs-10",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif 02.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Soupe de légumes à prendre en entrée ou en repas, selon la portion choisie."
+    },
+    {
+      "id": "demo-v1-grains-10",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif 03.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Farine de maïs pour préparer de l’akoumé, des galettes ou une bouillie."
+    },
+    {
+      "id": "demo-v1-marche-10",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif 04.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Aubergines à rôtir, à saisir à la poêle ou à faire mijoter dans une sauce."
+    },
+    {
+      "id": "demo-v1-boissons-10",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif 05.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Eau citronnée à servir fraîche pour accompagner un repas."
+    },
+    {
+      "id": "demo-v1-mode-10",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif 06.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Une blouse à associer à une jupe ou à un pantalon droit pour le bureau, un rendez-vous ou un dîner."
+    },
+    {
+      "id": "demo-v1-petits-10",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif 07.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Un ensemble enfant pour composer rapidement une tenue, que ce soit pour une sortie ou une journée ordinaire."
+    },
+    {
+      "id": "demo-v1-pas-10",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif 08.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Ces baskets montantes se portent avec un jean légèrement retroussé ou un jogging resserré à la cheville."
+    },
+    {
+      "id": "demo-v1-tech-10",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif 09.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Enceinte noire au format cylindrique, facile à déplacer d’une pièce à l’autre pour écouter de la musique ou un podcast."
+    },
+    {
+      "id": "demo-v1-maison-10",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif 10.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Coussin doux à poser sur le canapé, un fauteuil ou le lit."
+    },
+    {
+      "id": "demo-v1-tissus-10",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif 11.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Le coloris ivoire offre une base claire pour une housse, une pochette ou un vêtement à coordonner avec un motif."
+    },
+    {
+      "id": "demo-v1-essentiels-10",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif 12.10 pour essayer commande, preparation et livraison. Illustration, pas une photo verifiee. Aucun achat reel.",
+      "after": "Pochette pour classer et transporter des documents."
+    },
+    {
+      "id": "demo-v1-bistro-11",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Spaghetti à la sauce bolognaise. Choisissez une portion normale ou grande selon votre appétit."
+    },
+    {
+      "id": "demo-v1-saveurs-11",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Ayimolou, un plat de riz et de haricots. Choisissez la taille de la portion et le niveau de piment."
+    },
+    {
+      "id": "demo-v1-grains-11",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Gari blanc de manioc à servir avec une sauce ou à préparer en collation."
+    },
+    {
+      "id": "demo-v1-marche-11",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Ananas de variété pain de sucre, à servir en tranches ou en dés dans une salade de fruits."
+    },
+    {
+      "id": "demo-v1-boissons-11",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Jus de baobab à servir frais au goûter ou avec le déjeuner."
+    },
+    {
+      "id": "demo-v1-mode-11",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Une tunique en pagne wax à porter avec un pantalon uni pour mettre son motif en valeur."
+    },
+    {
+      "id": "demo-v1-petits-11",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "La salopette en jean se porte sur un haut léger ou un sweat. Une tenue pour l’école, les jeux ou le week-end."
+    },
+    {
+      "id": "demo-v1-pas-11",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des ballerines plates qui se portent avec une jupe, une robe ou un pantalon ajusté pour les sorties en ville."
+    },
+    {
+      "id": "demo-v1-tech-11",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Câble HDMI de 1,5 m pour relier un écran ou un vidéoprojecteur à une source équipée d’une sortie HDMI."
+    },
+    {
+      "id": "demo-v1-maison-11",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Passoire en inox de 20 cm pour rincer les légumes ou égoutter les pâtes."
+    },
+    {
+      "id": "demo-v1-tissus-11",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Cette popeline de coton à rayures se prête à la confection de chemises, de blouses ou d’accessoires assortis."
+    },
+    {
+      "id": "demo-v1-essentiels-11",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Mini-agrafeuse fournie avec des agrafes pour assembler quelques feuilles."
+    },
+    {
+      "id": "demo-v1-bistro-12",
+      "merchantId": "demo-v1-shop-bistro",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Crêpe salée garnie de jambon et de fromage, proposée en deux tailles de portion."
+    },
+    {
+      "id": "demo-v1-saveurs-12",
+      "merchantId": "demo-v1-shop-saveurs",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Djèkoumé accompagné de poulet, en portion normale ou grande. Le niveau de piment est au choix."
+    },
+    {
+      "id": "demo-v1-grains-12",
+      "merchantId": "demo-v1-shop-grains",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Arachides sans coque à torréfier, à concasser ou à utiliser dans une sauce."
+    },
+    {
+      "id": "demo-v1-marche-12",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Gombo à couper en rondelles et à faire mijoter dans une sauce ou un ragoût."
+    },
+    {
+      "id": "demo-v1-boissons-12",
+      "merchantId": "demo-v1-shop-boissons",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Huile de soja pour faire revenir des aliments ou préparer une vinaigrette."
+    },
+    {
+      "id": "demo-v1-mode-12",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un débardeur côtelé à porter seul avec un short ou sous une chemise laissée ouverte."
+    },
+    {
+      "id": "demo-v1-petits-12",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un body en coton à porter sous une tenue ou avec un pantalon de bébé pour la journée."
+    },
+    {
+      "id": "demo-v1-pas-12",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des chaussons en tissu pour la maison, à enfiler au réveil ou après avoir rangé ses chaussures de ville."
+    },
+    {
+      "id": "demo-v1-tech-12",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Carte microSD de 32 Go pour conserver des fichiers ou des images sur un appareil disposant d’un lecteur microSD compatible."
+    },
+    {
+      "id": "demo-v1-maison-12",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Louche en inox pour servir la soupe, le bouillon et les plats en sauce."
+    },
+    {
+      "id": "demo-v1-tissus-12",
+      "merchantId": "demo-v1-shop-tissus",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Les motifs géométriques de ce wax peuvent habiller une tunique, un sac ou des coussins. À associer à un tissu uni pour souligner le dessin."
+    },
+    {
+      "id": "demo-v1-essentiels-12",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Cinq enveloppes kraft au format A4 pour ranger ou envoyer des documents."
+    },
+    {
+      "id": "demo-v1-marche-13",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Papaye de variété Solo, à couper en quartiers ou en dés pour le petit-déjeuner."
+    },
+    {
+      "id": "demo-v1-marche-14",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Goyaves roses à déguster en quartiers ou à mixer pour préparer un jus."
+    },
+    {
+      "id": "demo-v1-marche-15",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Pastèque à servir en tranches ou à couper en cubes pour un dessert frais."
+    },
+    {
+      "id": "demo-v1-marche-16",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Fruits de la passion dont la pulpe peut se déguster à la cuillère ou parfumer un dessert."
+    },
+    {
+      "id": "demo-v1-marche-17",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Citrons verts à presser dans une boisson, une marinade ou un assaisonnement."
+    },
+    {
+      "id": "demo-v1-marche-18",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Mandarines à partager en quartiers ou à emporter pour le goûter."
+    },
+    {
+      "id": "demo-v1-marche-19",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Pamplemousses roses à déguster en quartiers ou à presser pour un jus."
+    },
+    {
+      "id": "demo-v1-marche-20",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Raisins rouges à servir au goûter ou à ajouter à un plateau de fruits."
+    },
+    {
+      "id": "demo-v1-marche-21",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Corossol dont la pulpe peut servir à préparer un jus ou un sorbet."
+    },
+    {
+      "id": "demo-v1-marche-22",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Pommes cannelle à ouvrir pour déguster leur chair à la cuillère."
+    },
+    {
+      "id": "demo-v1-marche-23",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Grenades à égrener pour garnir une salade ou un dessert."
+    },
+    {
+      "id": "demo-v1-marche-24",
+      "merchantId": "demo-v1-shop-marche",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Tamarin frais dont la pulpe acidulée peut servir à préparer une boisson ou une sauce."
+    },
+    {
+      "id": "demo-v1-tech-13",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Chargeur secteur 30 W doté de deux ports USB-C. Un format compact pour regrouper deux câbles de recharge à la même prise."
+    },
+    {
+      "id": "demo-v1-tech-14",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Écouteurs Bluetooth noirs pour écouter sa musique sans câble. L’étui permet de ranger les deux écouteurs ensemble entre deux utilisations."
+    },
+    {
+      "id": "demo-v1-tech-15",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Socle rond de 15 W pour poser un téléphone compatible avec la charge sans fil sur le bureau ou la table de nuit."
+    },
+    {
+      "id": "demo-v1-tech-16",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Écran de 24 pouces sur pied, pour travailler sur un affichage séparé ou disposer d’un deuxième écran sur le bureau."
+    },
+    {
+      "id": "demo-v1-tech-17",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Webcam USB 1080p avec support de fixation sur écran, pour les réunions et appels vidéo depuis un poste de travail."
+    },
+    {
+      "id": "demo-v1-tech-18",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Microphone USB sur petit trépied pour enregistrer une voix ou participer à un appel depuis son bureau."
+    },
+    {
+      "id": "demo-v1-tech-19",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Télécommande universelle noire avec pavé de navigation et touches de commande. À utiliser avec les appareils compatibles."
+    },
+    {
+      "id": "demo-v1-tech-20",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Adaptateur compact pour relier une sortie vidéo USB-C compatible à un écran ou à un vidéoprojecteur équipé d’une entrée HDMI."
+    },
+    {
+      "id": "demo-v1-tech-21",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Multiprise blanche qui réunit des prises secteur et des ports USB pour organiser les branchements au même endroit."
+    },
+    {
+      "id": "demo-v1-tech-22",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Câble USB-C de 2 m, avec assez de longueur pour relier un appareil compatible à une prise éloignée du bureau ou du canapé."
+    },
+    {
+      "id": "demo-v1-tech-23",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Routeur Wi-Fi double bande en boîtier blanc à deux antennes pour installer un réseau à la maison ou dans un petit bureau."
+    },
+    {
+      "id": "demo-v1-tech-24",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Lampe LED sur pied rond avec bras réglable pour orienter la lumière vers un cahier, un clavier ou un livre."
+    },
+    {
+      "id": "demo-v1-tech-25",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Réveil de chevet à affichage numérique, avec un boîtier compact et un écran frontal lisible depuis le lit."
+    },
+    {
+      "id": "demo-v1-tech-26",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Lampe de lecture rechargeable avec pince et col orientable pour éclairer la page ou une petite zone de travail."
+    },
+    {
+      "id": "demo-v1-tech-27",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Bracelet d’activité noir avec un écran allongé et un bracelet ajouré. Il se porte au poignet pour suivre son activité au quotidien."
+    },
+    {
+      "id": "demo-v1-tech-28",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Mini ventilateur rechargeable avec poignée, à emporter pour créer un courant d’air à proximité."
+    },
+    {
+      "id": "demo-v1-tech-29",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Balance de cuisine numérique avec plateau plat et affichage frontal, pour peser les ingrédients avant de préparer une recette."
+    },
+    {
+      "id": "demo-v1-tech-30",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Diffuseur d’arôme alimenté par USB, dans un petit boîtier arrondi à poser sur un meuble ou un bureau."
+    },
+    {
+      "id": "demo-v1-tech-31",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Cadre photo numérique à poser sur une étagère ou un bureau pour y afficher des photos sans les imprimer."
+    },
+    {
+      "id": "demo-v1-tech-32",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Veilleuse tactile en forme de dôme, à poser près du lit comme éclairage d’appoint."
+    },
+    {
+      "id": "demo-v1-tech-33",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Projecteur compact à poser sur une table pour projeter une image sur un mur clair ou un écran de projection."
+    },
+    {
+      "id": "demo-v1-tech-34",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Mini imprimante thermique au format compact pour imprimer de petites images sur le papier adapté."
+    },
+    {
+      "id": "demo-v1-tech-35",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Radio FM portable avec antenne et bouton de réglage, pour écouter ses stations d’une pièce à l’autre."
+    },
+    {
+      "id": "demo-v1-tech-36",
+      "merchantId": "demo-v1-shop-tech",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Thermomètre numérique à poser sur un meuble pour lire la température de la pièce sur son écran."
+    },
+    {
+      "id": "demo-v1-mode-13",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Le motif wax et la coupe portefeuille donnent le ton de cette robe. Des sandales unies complètent la tenue."
+    },
+    {
+      "id": "demo-v1-mode-14",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un ensemble en lin avec pantalon palazzo. Portez les pièces ensemble pour une sortie ou associez le pantalon à un autre haut."
+    },
+    {
+      "id": "demo-v1-mode-15",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Avec son col carré, ce top se marie bien avec un pantalon taille haute ou une jupe midi."
+    },
+    {
+      "id": "demo-v1-mode-16",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Une chemise à col mao à porter avec un chino pour un repas entre amis ou une occasion où l’on souhaite s’habiller sans cravate."
+    },
+    {
+      "id": "demo-v1-mode-17",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Ce chino sable va avec une chemise claire et des chaussures de ville ou avec des baskets pour une tenue de tous les jours."
+    },
+    {
+      "id": "demo-v1-mode-18",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un boubou court brodé à porter avec un pantalon uni pour une fête, une réunion de famille ou une sortie."
+    },
+    {
+      "id": "demo-v1-mode-19",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Une veste unisexe en jean brut à porter sur un haut uni ou une chemise. Elle s’associe à un pantalon clair pour jouer sur le contraste."
+    },
+    {
+      "id": "demo-v1-mode-20",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un cargo olive unisexe qui se porte avec un haut clair et des baskets pour une tenue décontractée."
+    },
+    {
+      "id": "demo-v1-mode-21",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Cette tunique à la coupe ample se porte sur un pantalon droit ou un legging. Plusieurs grandes tailles sont proposées."
+    },
+    {
+      "id": "demo-v1-mode-22",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Une robe midi proposée en grandes tailles, à porter avec des sandales en journée ou des escarpins pour une occasion."
+    },
+    {
+      "id": "demo-v1-mode-23",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "La fermeture à pressions permet d’ouvrir cette chemise sur le devant. Portez-la seule ou en surchemise."
+    },
+    {
+      "id": "demo-v1-mode-24",
+      "merchantId": "demo-v1-shop-mode",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Avec sa taille élastique, ce pantalon s’enfile facilement. Il se porte avec un polo ou une tunique."
+    },
+    {
+      "id": "demo-v1-petits-13",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un sweat à capuche pour ado à porter avec un jean ou un jogging, en allant en cours ou le week-end."
+    },
+    {
+      "id": "demo-v1-petits-14",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un pantalon de jogging pour ado à associer à un haut de sport pour bouger ou à un sweat pour les journées tranquilles."
+    },
+    {
+      "id": "demo-v1-petits-15",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Une surchemise à carreaux pour ado. Portez-la ouverte sur un haut uni avec un jean et des baskets."
+    },
+    {
+      "id": "demo-v1-petits-16",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Une combinaison de pluie pour les trajets d’école ou les jeux dehors quand il pleut, à enfiler sur la tenue du jour."
+    },
+    {
+      "id": "demo-v1-petits-17",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un bermuda en toile pour les journées ensoleillées. Il va avec un polo pour une sortie ou un débardeur pour jouer."
+    },
+    {
+      "id": "demo-v1-petits-18",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un cardigan léger à enfiler sur une robe ou un haut léger quand la température baisse en fin de journée."
+    },
+    {
+      "id": "demo-v1-petits-19",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un coupe-vent pour les sorties en plein air par temps venteux. À porter sur un haut léger ou un sweat suivant la température."
+    },
+    {
+      "id": "demo-v1-petits-20",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Cette combinaison pour bébé s’ouvre par pressions. Un vêtement d’un seul tenant pour habiller bébé au quotidien."
+    },
+    {
+      "id": "demo-v1-petits-21",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un bavoir en coton à prévoir pour les repas de bébé ou à glisser dans le sac de sortie."
+    },
+    {
+      "id": "demo-v1-petits-22",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Un pyjama dont les pieds sont intégrés, pour le coucher et les siestes de bébé. Les tailles sont indiquées en mois."
+    },
+    {
+      "id": "demo-v1-petits-23",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Trois langes en mousseline à garder près de la table à langer ou à glisser dans le sac pour les sorties avec bébé."
+    },
+    {
+      "id": "demo-v1-petits-24",
+      "merchantId": "demo-v1-shop-petits",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Deux paires de chaussettes pour nouveau-né, à porter avec un body ou sous un pantalon lors des sorties."
+    },
+    {
+      "id": "demo-v1-pas-13",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des sandales à brides fines à porter avec une robe ou une jupe pour un déjeuner en terrasse ou une sortie."
+    },
+    {
+      "id": "demo-v1-pas-14",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des escarpins à talon bloc à associer à une robe midi ou à un pantalon habillé pour une réception ou un dîner."
+    },
+    {
+      "id": "demo-v1-pas-15",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des derbies noires à porter avec un costume ou un pantalon de ville pour le bureau et les rendez-vous."
+    },
+    {
+      "id": "demo-v1-pas-16",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des sandales de marche à fermeture scratch pour les promenades par temps chaud. La fermeture permet d’ajuster les brides."
+    },
+    {
+      "id": "demo-v1-pas-17",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des sabots unisexes en mousse à enfiler pour les petites sorties ou les moments de détente à la maison."
+    },
+    {
+      "id": "demo-v1-pas-18",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des baskets unisexes en toile écrue qui se marient avec un jean brut, un short ou un pantalon clair."
+    },
+    {
+      "id": "demo-v1-pas-19",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des chaussures légères pour les sorties de course et le footing. Les différentes vues montrent le profil et le dessous de la semelle."
+    },
+    {
+      "id": "demo-v1-pas-20",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des chaussures basses de randonnée pour les promenades sur les sentiers. La galerie montre le profil de la semelle et le talon."
+    },
+    {
+      "id": "demo-v1-pas-21",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des sandales enfant à scratch pour les jeux et les sorties par temps chaud. L’enfant peut les ouvrir sans défaire de lacets."
+    },
+    {
+      "id": "demo-v1-pas-22",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Ces baskets enfant se ferment avec deux brides. À porter avec un jean ou un short pour l’école et les jeux dehors."
+    },
+    {
+      "id": "demo-v1-pas-23",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des chaussons souples pour habiller les pieds de bébé à la maison. Les tailles sont indiquées en mois."
+    },
+    {
+      "id": "demo-v1-pas-24",
+      "merchantId": "demo-v1-shop-pas",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Des chaussures en toile pour bébé à porter avec une tenue de sortie. Les tailles sont indiquées en mois."
+    },
+    {
+      "id": "demo-v1-essentiels-13",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Créoles en acier doré au profil rond, faciles à porter seules ou avec d’autres bijoux fins."
+    },
+    {
+      "id": "demo-v1-essentiels-14",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Bracelet composé de perles rondes en bois. Les nuances des perles s’accordent avec les tons naturels et les tenues décontractées."
+    },
+    {
+      "id": "demo-v1-essentiels-15",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Lunettes de soleil avec verres teintés et monture ronde à motif écaille, pour les sorties en ville ou en vacances."
+    },
+    {
+      "id": "demo-v1-essentiels-16",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Lunettes de soleil à monture noire rectangulaire et verres foncés, avec des lignes droites qui structurent la silhouette."
+    },
+    {
+      "id": "demo-v1-essentiels-17",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Sac en raphia tressé avec rabat arrondi et longue bandoulière, pour emporter l’essentiel en gardant les mains libres."
+    },
+    {
+      "id": "demo-v1-essentiels-18",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Étui pour lunettes avec fermeture zippée sur le pourtour. Son format allongé se glisse dans un sac à côté des autres accessoires."
+    },
+    {
+      "id": "demo-v1-essentiels-19",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Bonnet gris en maille côtelée à revers, à porter avec une veste ou un manteau quand il fait frais."
+    },
+    {
+      "id": "demo-v1-essentiels-20",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Bonnet léger en coton, à bord simple. Il se glisse dans un sac entre deux sorties."
+    },
+    {
+      "id": "demo-v1-essentiels-21",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Casquette en coton à visière courbe, pour les sorties et les tenues décontractées."
+    },
+    {
+      "id": "demo-v1-essentiels-22",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Chapeau de paille tressée à large bord, à emporter au marché, à la plage ou en promenade."
+    },
+    {
+      "id": "demo-v1-essentiels-23",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Gants en coton fin à doigts longs, légers à porter quand on souhaite couvrir les mains."
+    },
+    {
+      "id": "demo-v1-essentiels-24",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Gants de vélo noirs à doigts courts, avec une fermeture au poignet. Les bouts des doigts restent libres pour manipuler les commandes."
+    },
+    {
+      "id": "demo-v1-essentiels-25",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Montre analogique à cadran clair et bracelet de cuir brun, avec des repères simples pour lire l’heure d’un coup d’œil."
+    },
+    {
+      "id": "demo-v1-essentiels-26",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Montre numérique au cadran rectangulaire et au bracelet souple, avec un affichage direct de l’heure."
+    },
+    {
+      "id": "demo-v1-essentiels-27",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Ceinture brune à sangle tressée et boucle rectangulaire, à porter avec un jean ou un pantalon décontracté."
+    },
+    {
+      "id": "demo-v1-essentiels-28",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Ceinture fine en cuir noir avec boucle métallique, prévue pour se glisser dans des passants étroits."
+    },
+    {
+      "id": "demo-v1-essentiels-29",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Portefeuille brun à deux volets, de format compact pour regrouper cartes et billets dans une poche ou un petit sac."
+    },
+    {
+      "id": "demo-v1-essentiels-30",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Porte-cartes noir et plat à quatre fentes, pour emporter les cartes utilisées le plus souvent."
+    },
+    {
+      "id": "demo-v1-essentiels-31",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Monture ronde à motif écaille avec verres filtrant la lumière bleue, à porter devant un écran ou avec une tenue de tous les jours."
+    },
+    {
+      "id": "demo-v1-essentiels-32",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Lunettes à filtre bleu avec une monture transparente. Le contour clair reste discret sur le visage."
+    },
+    {
+      "id": "demo-v1-essentiels-33",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Cravate unie bleu marine, facile à assortir à une chemise blanche ou claire pour le bureau ou une cérémonie."
+    },
+    {
+      "id": "demo-v1-essentiels-34",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Nœud papillon et pochette assortis dans un ton bordeaux, à porter ensemble avec une veste habillée."
+    },
+    {
+      "id": "demo-v1-essentiels-35",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Parapluie pliant à ouverture automatique, avec une dragonne pour le porter à la main. Le format replié se glisse dans un sac."
+    },
+    {
+      "id": "demo-v1-essentiels-36",
+      "merchantId": "demo-v1-shop-essentiels",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Parapluie long à poignée courbe, facile à tenir pendant la marche ou à accrocher près de l’entrée après usage."
+    },
+    {
+      "id": "demo-v1-maison-13",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Nettoyant doux pour le visage, à utiliser lors de la toilette quotidienne."
+    },
+    {
+      "id": "demo-v1-maison-14",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Crème hydratante à appliquer sur le visage, après le nettoyage."
+    },
+    {
+      "id": "demo-v1-maison-15",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Eau micellaire pour nettoyer le visage au coton. Flacon de 200 ml."
+    },
+    {
+      "id": "demo-v1-maison-16",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Gel doux à étaler sur la zone à raser avant le passage du rasoir."
+    },
+    {
+      "id": "demo-v1-maison-17",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Blaireau pour faire mousser le savon de rasage et répartir la mousse."
+    },
+    {
+      "id": "demo-v1-maison-18",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Baume pour le visage et le cou, à appliquer après le rasage."
+    },
+    {
+      "id": "demo-v1-maison-19",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Eau parfumée sans alcool aux notes de fleur d’oranger."
+    },
+    {
+      "id": "demo-v1-maison-20",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Brume à vaporiser pour se parfumer à la vanille."
+    },
+    {
+      "id": "demo-v1-maison-21",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Parfum au musc en roll-on, à appliquer directement sur la peau."
+    },
+    {
+      "id": "demo-v1-maison-22",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Beurre de karité pour les soins du corps. Format de 150 g."
+    },
+    {
+      "id": "demo-v1-maison-23",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Lait pour le corps à l’aloé, à appliquer après la douche ou le bain."
+    },
+    {
+      "id": "demo-v1-maison-24",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Crème à appliquer sur les mains, notamment après le lavage."
+    },
+    {
+      "id": "demo-v1-maison-25",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Crème solaire destinée au visage avant de sortir au soleil."
+    },
+    {
+      "id": "demo-v1-maison-26",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Gel hydratant pour la peau après une exposition au soleil."
+    },
+    {
+      "id": "demo-v1-maison-27",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Lait autobronzant pour donner progressivement un hâle à la peau."
+    },
+    {
+      "id": "demo-v1-maison-28",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Shampoing doux à appliquer sur les cheveux mouillés puis à rincer. Flacon de 250 ml."
+    },
+    {
+      "id": "demo-v1-maison-29",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Après-shampoing démêlant à répartir sur les longueurs après le lavage."
+    },
+    {
+      "id": "demo-v1-maison-30",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Sérum à l’argan à déposer sur les longueurs et les pointes des cheveux."
+    },
+    {
+      "id": "demo-v1-maison-31",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Brosse à dents à brins souples pour le brossage quotidien."
+    },
+    {
+      "id": "demo-v1-maison-32",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Déodorant doux à appliquer sous les bras avec son embout à bille."
+    },
+    {
+      "id": "demo-v1-maison-33",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Lot de trois cotons lavables pour les soins du visage."
+    },
+    {
+      "id": "demo-v1-maison-34",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Savon solide au karité pour la toilette. Pain de 100 g."
+    },
+    {
+      "id": "demo-v1-maison-35",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Gel douche à l’aloé pour laver le corps. Flacon de 250 ml."
+    },
+    {
+      "id": "demo-v1-maison-36",
+      "merchantId": "demo-v1-shop-maison",
+      "before": "Produit fictif de démonstration. Visuel d’illustration. Aucun achat réel.",
+      "after": "Gant exfoliant doux à utiliser sur la peau humide sous la douche."
+    }
+  ],
+  "storefronts": [
+    {
+      "id": "demo-v1-shop-bistro",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-saveurs",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-grains",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-marche",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-boissons",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-mode",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-petits",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-pas",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-tech",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-maison",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-tissus",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    },
+    {
+      "id": "demo-v1-shop-essentiels",
+      "before": {
+        "eta": "Demo",
+        "photoStatus": "Illustrations de demonstration"
+      },
+      "after": {
+        "eta": null,
+        "photoStatus": null
+      }
+    }
+  ],
+  "promotions": [
+    {
+      "id": "promo-fresh-grocery",
+      "productId": "lait-frais-1l",
+      "before": {
+        "headline": "Illustration",
+        "title": "Lait frais 1L",
+        "subtitle": "Visuel d’illustration du lait frais."
+      },
+      "after": {
+        "headline": "Épicerie",
+        "title": "Lait frais 1L",
+        "subtitle": "Lait frais en bouteille d’un litre."
+      }
+    }
+  ]
+}
