@@ -1,0 +1,397 @@
+{
+  "products": [
+    {
+      "productId": "demo-v1-pas-19",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-19-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-19-detail-20261208.jpg",
+          "sha256": "07b6a02dd05679f7b3658325be8b92c7e76ea8a979529a8ab4b1e048efdb2e9a"
+        },
+        {
+          "file": "demo-v1-pas-19-outsole-detail-20261208.jpg",
+          "sha256": "36447aab135725feda28f31f01aa51a6a7450e5444d3cef0cbfdb07b2e223cbc"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-14",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-14-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-14-detail-20261208.jpg",
+          "sha256": "93cb8b2e75fa5bf86484809b86cfccd9c2891eaf056fac5ec8c6d566bff54c2f"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-14",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-14-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-14-detail-20261208.jpg",
+          "sha256": "bc0c29f20632f60d70c7aeab70eafd93ebf092bd21b6a53a70591c01ade61c74"
+        },
+        {
+          "file": "demo-v1-tech-14-hinge-detail-20261208.jpg",
+          "sha256": "7849c4ba0636f9130f141bedd84e1658a2ae0b31ce50383f29207b764191a8ee"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-33",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-33-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-33-detail-20261208.jpg",
+          "sha256": "fe4a18ed8e9d58bfc39e4483a4ad904fe84e8dc85892cb0b8284b988a5d51737"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-17",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-17-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-17-detail-20261208.jpg",
+          "sha256": "5da6fd5a8c3e2d17b644d5047f0c270bda3c86891b0815dfcf041ab8a0af8a8f"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-29",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-29-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-29-detail-20261208.jpg",
+          "sha256": "09f874b58764e6328b36df97d83fea44eac55dfb45cbb213c18bdf45a1cbc3f5"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-25",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-25-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-25-detail-20261208.jpg",
+          "sha256": "b44d26a2d8d5be1ffbd898a4d3558dc6296e5c56618219609dee8261b75f0264"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-15",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-15-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-15-detail-20261208.jpg",
+          "sha256": "f35c8daadb9808eadc5e3cc46786b96a4a37ab64804ec246dd336358deaeaf0e"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-13",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-13-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-13-detail-20261208.jpg",
+          "sha256": "dd1ee4c18a2e7c238053da74437bc46584ec874122f7ed9500d761fabc9e67e9"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-15",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-15-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-15-detail-20261208.jpg",
+          "sha256": "883ca239f03def02a6bf066bd4a91e299a01a49264ba09b4967fde6d8d65dd2e"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-16",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-16-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-16-detail-20261208.jpg",
+          "sha256": "8390f6d1764040518fc3a8d7ceec770c64b5d27100b379df8ed1db5123c75b5d"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-17",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-17-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-17-detail-20261208.jpg",
+          "sha256": "3766c9049a1ace4c687355bcdf39c15dcdba20da60c6132eadf91a70958c7655"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-18",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-18-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-18-detail-20261208.jpg",
+          "sha256": "5a79a06104acbeaa2b9380cd667eff8dd17533adbc76911a23a4372a4016eaae"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-20",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-20-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-20-detail-20261208.jpg",
+          "sha256": "f6b0723f0dfda8547328ce9cee5a3f7f4128416c40a2fc41928a791d24b23e38"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-21",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-21-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-21-detail-20261208.jpg",
+          "sha256": "386635097b4497d5d6cb46f47b5c96281a84972117d76a6ff53f1e396d0b4d18"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-22",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-22-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-22-detail-20261208.jpg",
+          "sha256": "e6811078a100f3f6f7866c1bd99dd18ae0ebcd3bf0ff529eed347423efc06b02"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-23",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-23-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-23-detail-20261208.jpg",
+          "sha256": "a5cee7f491553f74475e9f40dc2db75a6340d374363430c7653d37a8fb5baf0c"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-24",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-24-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-24-detail-20261208.jpg",
+          "sha256": "6e2d3fe68f9148154faadc2bb803df32e7df0309e34b355372cd45bd3f4febc7"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-13",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-13-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-13-detail-20261208.jpg",
+          "sha256": "f05cd6eeda9f6e840ba544d5b7a053f674cf45cdfc8e5717f1ddf8ff65f9aee3"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-16",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-16-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-16-detail-20261208.jpg",
+          "sha256": "186342774753f6c529d5a92e20af03c9c850c1c9607b850d25487437f447c0c9"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-17",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-17-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-17-detail-20261208.jpg",
+          "sha256": "391aca97002638f818df50b811ed2f1959a46284d46792d19ddf1c9d9ead2436"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-20",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-20-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-20-detail-20261208.jpg",
+          "sha256": "2318101279bb762eb100137133ec9172ec25c21d441084ef6f12eac2e068826f"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-21",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-21-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-21-detail-20261208.jpg",
+          "sha256": "3ef370fce036684d22d9f922846981fca80ac6a2900039c7ee9b9f760acc2c16"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-23",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-23-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-23-detail-20261208.jpg",
+          "sha256": "0a02bae1bc178cbe97e3eaf994ce94f218775dfa7eb8244f93ce0dcfb7923193"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-24",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-24-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-24-detail-20261208.jpg",
+          "sha256": "d3b7b945eeaa9777b1dba546ab45e3f7b9116839741ceec4b0eb4e26c1060d4d"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-27",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-27-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-27-detail-20261208.jpg",
+          "sha256": "49df9137aab3a9c4992c7f87b77ec175faab790fa95963405c4c8e889036b379"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-tech-34",
+      "merchantId": "demo-v1-shop-tech",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-tech-34-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-tech-34-detail-20261208.jpg",
+          "sha256": "7c7b06eb09eb0a7b09d4cf55f04c503f8313f517066f207870349b71ac08f80d"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-18",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-18-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-18-detail-20261208.jpg",
+          "sha256": "16f1a94e3c0cb1d2c41bfac470bccc29fc5de521c03b9126518af092e561bcdd"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-24",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-24-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-24-detail-20261208.jpg",
+          "sha256": "2604d6cca0895a48a488a015761c8855403b1b8700d54be1a6e2cffc1b025bee"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-26",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-26-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-26-detail-20261208.jpg",
+          "sha256": "0fe2d1bcfec10abafa82f9cb199b62abc2881c51be2c0e65709846a2cb4f0f41"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-30",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-30-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-30-detail-20261208.jpg",
+          "sha256": "7095637103b869892fec959b37886fd7669b3b8d4676ecfe6779d97367bf439f"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-31",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-31-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-31-detail-20261208.jpg",
+          "sha256": "80ef00c8f2f6df43691fda42f556914ec516755bbf9948a96736959caf639021"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-essentiels-35",
+      "merchantId": "demo-v1-shop-essentiels",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-essentiels-35-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-essentiels-35-detail-20261208.jpg",
+          "sha256": "6dbaa88de1c7fef1236ec2382e5643a044081bbc0791a0bf1fe1edaaa1b6ab6a"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-13",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-13-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-mode-13-detail-20261208.jpg",
+          "sha256": "89af9f576edee611c774a51cd47344569b74e56240dfeba90b124b6466bded8c"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-19",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-19-expanded-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-mode-19-detail-20261208.jpg",
+          "sha256": "8a0736f0e8ba862a0be55ba459ebfb941755897f7be302393a82d2de6f6e3988"
+        }
+      ]
+    }
+  ]
+}
