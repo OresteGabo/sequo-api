@@ -1,0 +1,59 @@
+{
+  "kits": [
+    {
+      "id": "demo-v1-tech-37",
+      "name": "Kit recharge USB-C, chargeur 30 W et câble 2 m",
+      "category": "electronics",
+      "subcategory": "Charge et alimentation",
+      "detail": "Un chargeur secteur de 30 W à deux ports USB-C et un câble USB-C de 2 m, réunis pour recharger un appareil compatible même quand la prise est éloignée.",
+      "cover": {
+        "file": "tech-37.jpg",
+        "sha256": "95da8e2be434984fb4761e3350da538d56310721a11f0f6fdf19a61d28aff882"
+      }
+    },
+    {
+      "id": "demo-v1-tech-38",
+      "name": "Kit visio, webcam 1080p et micro USB",
+      "category": "electronics",
+      "subcategory": "Périphériques",
+      "detail": "Une webcam USB 1080p avec pince pour écran et un microphone USB de bureau sur trépied pour équiper un poste de visioconférence.",
+      "cover": {
+        "file": "tech-38.jpg",
+        "sha256": "d7f638f292caa780d69c6736685628b61d00d09cd9838763ce4643ad492871a8"
+      }
+    },
+    {
+      "id": "demo-v1-maison-37",
+      "name": "Kit déjeuner, boîte repas et gourde inox",
+      "category": "home",
+      "subcategory": "Maison et cuisine",
+      "detail": "Une boîte repas et une gourde en inox pour emporter le déjeuner et sa boisson au bureau ou en sortie.",
+      "cover": {
+        "file": "maison-37.jpg",
+        "sha256": "346f54e3aa6134a527d9a7cb7049de17c1dbee80bc2fd3349bf322604c798a8a"
+      }
+    },
+    {
+      "id": "demo-v1-essentiels-37",
+      "name": "Kit prise de notes, carnet, stylos et trousse",
+      "category": "home",
+      "subcategory": "Quotidien et bureau",
+      "detail": "Un carnet ligné, un lot de stylos de couleur et une trousse zippée pour prendre des notes et ranger les fournitures au même endroit.",
+      "cover": {
+        "file": "essentiels-37.jpg",
+        "sha256": "1860f432600c349f3e53250947f76a523f30f9e650c7b1b3019bbf33542cbc1e"
+      }
+    },
+    {
+      "id": "demo-v1-petits-25",
+      "name": "Kit repas de bébé, bavoir et 3 langes",
+      "category": "fashion",
+      "subcategory": "Bébés",
+      "detail": "Un bavoir en coton et un lot de trois langes en mousseline à garder à portée de main pendant les repas de bébé, à la maison comme en sortie.",
+      "cover": {
+        "file": "petits-25.jpg",
+        "sha256": "1a4b30a132a6d2258f919fd68a827e908082b43631e3cc21aa4bbd112528417c"
+      }
+    }
+  ]
+}
