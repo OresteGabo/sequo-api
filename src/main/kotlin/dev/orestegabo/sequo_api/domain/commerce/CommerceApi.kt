@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.commerce
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
@@ -11,6 +12,7 @@ import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.auth.merchantScopeIds
 import dev.orestegabo.sequo_api.domain.catalog.CatalogCameraMedia
+import dev.orestegabo.sequo_api.domain.catalog.CatalogGallery
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductMediaModerationStatus
@@ -321,6 +323,8 @@ data class CatalogProductDto(
     val productReference: dev.orestegabo.sequo_api.domain.catalog.ProductReferenceDto? = null,
     val unitDeliveryWeightGrams: Int? = null,
     val bulky: Boolean = false,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val imageUrls: List<String> = emptyList(),
 )
 
 data class CatalogPromotionDto(
@@ -472,6 +476,7 @@ class CommerceService(
     private val bargainingOffers: BargainingOfferRepository,
     private val bargaining: PersistedBargainingService,
     private val cameraMedia: CatalogCameraMedia,
+    private val catalogGallery: CatalogGallery,
     private val platformCommerce: PlatformCommerceService,
     private val merchantStores: dev.orestegabo.sequo_api.domain.store.MerchantStoreService,
     @Value("\${sequo.catalog.approved-generic-image-url:}") private val approvedGenericImageUrl: String,
@@ -570,11 +575,16 @@ class CommerceService(
 
     private fun catalogDtos(records: List<ProductRecord>, showConfiguredBargaining: Boolean): List<CatalogProductDto> {
         val sharedReferences = productReferences?.byIds(records.mapNotNull { it.productReferenceId }).orEmpty()
-        val menus = platformCommerce.customizationsByProduct(records.map { it.id })
+        val productIds = records.map { it.id }
+        val menus = platformCommerce.customizationsByProduct(productIds)
+        val galleryImages = catalogGallery.approvedImages(productIds)
         return records.map { record ->
             val groups = menus[record.id].orEmpty()
+            val cover = record.imageUrl?.takeIf { it.isNotBlank() }
+            val additionalImages = galleryImages[record.id].orEmpty().filterNot { it == cover }
             record.toDto(showConfiguredBargaining, sharedReferences[record.productReferenceId]).copy(
-                customizations = if (showConfiguredBargaining) groups else groups.filter { it.active }
+                customizations = if (showConfiguredBargaining) groups else groups.filter { it.active },
+                imageUrls = if (additionalImages.isEmpty()) emptyList() else listOfNotNull(cover) + additionalImages,
             )
         }
     }
