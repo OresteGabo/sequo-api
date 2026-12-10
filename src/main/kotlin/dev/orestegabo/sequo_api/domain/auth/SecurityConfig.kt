@@ -71,6 +71,7 @@ class SecurityConfig(
                     .requestMatchers(
                         HttpMethod.GET,
                         "/api/catalog/home",
+                        "/api/catalog/weekly-ranking",
                         "/api/catalog/product-references",
                         "/api/catalog/product-references/essentials",
                         "/api/catalog/categories",
