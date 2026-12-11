@@ -96,7 +96,7 @@ class CartRelayController(private val commerce: CommerceService, private val ava
     @GetMapping("/api/cart/relay-points")
     fun points(@AuthenticationPrincipal userId: String?): List<RelayDestination> {
         requireNotNull(userId) { "Authentication is required." }
-        val cart = commerce.cart(userId)
+        val cart = commerce.cart(userId, includeSaved = false)
         return if (cart.items.all { it.available } && relayCategoriesAllowed(cart.items.map { catalogRelayCategory(it.product.category) }))
             availability.available().filter { point ->
                 val testCart = testOrders?.enabled == true && cart.items.isNotEmpty() && cart.items.all { testOrders.testProduct(it.product.id,it.product.merchantId) }

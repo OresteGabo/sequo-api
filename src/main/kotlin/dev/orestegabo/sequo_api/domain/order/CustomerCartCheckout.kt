@@ -116,7 +116,7 @@ class CustomerCartCheckoutService(
         }
 
         val reviewed = try {
-            merchantStores.lockForNewCheckout(commerce.cart(customerId).items.mapNotNull { it.product.merchantId })
+            merchantStores.lockForNewCheckout(commerce.cart(customerId, includeSaved = false).items.mapNotNull { it.product.merchantId })
             quotes.review(customerId, addressId, request.relayPointId, request.deliveryMode, request.redeemLoyaltyPoints == true)
         } catch (_: IllegalArgumentException) {
             throw CheckoutQuoteChanged()
@@ -178,7 +178,9 @@ class CustomerCartCheckoutService(
             if(!isTestOrder) benefits.complete(checkoutId, customerId)
             fulfillment.persistAcceptedOrder(order, result)
         }
-        if (status != PendingPaymentCheckoutStatus.FAILED) commerce.clearCart(customerId)
+        if (status != PendingPaymentCheckoutStatus.FAILED) {
+            commerce.removeCheckedOutItems(customerId, reviewed.cart.items.map { it.id })
+        }
         return saved.summary(order)
     }
 
