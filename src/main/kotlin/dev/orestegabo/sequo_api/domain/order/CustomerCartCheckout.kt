@@ -32,7 +32,14 @@ import org.springframework.web.bind.annotation.RestController
 
 internal const val CART_CHECKOUT_PREFIX = "cart-"
 
-data class SubmitCartCheckoutRequest(val addressId: String, val quoteRevision: String, val paymentProvider: String, val relayPointId: String? = null, val deliveryMode: String? = null, val testOrder: Boolean? = null)
+data class SubmitCartCheckoutRequest(
+    val addressId: String? = null,
+    val quoteRevision: String,
+    val paymentProvider: String,
+    val relayPointId: String? = null,
+    val deliveryMode: String? = null,
+    val testOrder: Boolean? = null,
+)
 
 data class CustomerCheckoutSummary(
     val checkoutId: String,
@@ -81,7 +88,9 @@ class CustomerCartCheckoutService(
     fun submit(customerId: String, request: SubmitCartCheckoutRequest): CustomerCheckoutSummary {
         val isTestOrder = request.testOrder == true
         require(request.quoteRevision.matches(Regex("[a-f0-9]{64}"))) { "A reviewed quote is required." }
-        val addressId = ApiInputPolicy.requiredIdentifier(request.addressId, "addressId")
+        val addressId = request.addressId?.let { ApiInputPolicy.requiredIdentifier(it, "addressId") }
+        val relayPointId = request.relayPointId?.let { ApiInputPolicy.requiredIdentifier(it, "relayPointId") }
+        require(addressId != null || relayPointId != null) { "addressId is required for home delivery." }
         val provider = when (request.paymentProvider) {
             SequoPaymentProviders.Kkiapay.value -> SequoPaymentProviders.Kkiapay
             SequoPaymentProviders.YasTogo.value -> SequoPaymentProviders.YasTogo
@@ -100,15 +109,16 @@ class CustomerCartCheckoutService(
         val checkoutId = "$CART_CHECKOUT_PREFIX$digest"
         checkouts.findByCheckoutIdAndCustomerId(checkoutId, customerId)?.let {
             val existing = mapper.readPendingRequest(it.requestPayload)
-            require(existing.homeDestination?.addressId == addressId && existing.relayDestination?.id == request.relayPointId && (request.deliveryMode == null || existing.deliveryOption?.id?.name == request.deliveryMode) && it.paymentProvider == provider.value) {
-                "Checkout retry must use the original address and payment provider."
+            require(existing.homeDestination?.addressId == addressId && existing.relayDestination?.id == relayPointId &&
+                (request.deliveryMode == null || existing.deliveryOption?.id?.name == request.deliveryMode) && it.paymentProvider == provider.value) {
+                "Checkout retry must use the original destination and payment provider."
             }
             return it.summary(existing)
         }
 
         val reviewed = try {
             merchantStores.lockForNewCheckout(commerce.cart(customerId).items.mapNotNull { it.product.merchantId })
-            quotes.review(customerId, addressId, request.relayPointId, request.deliveryMode)
+            quotes.review(customerId, addressId, relayPointId, request.deliveryMode)
         } catch (_: IllegalArgumentException) {
             throw CheckoutQuoteChanged()
         }
@@ -118,8 +128,8 @@ class CustomerCartCheckoutService(
         if(testOrders?.enabled==true && reviewed.cart.items.any { testOrders.testProduct(it.product.id,it.product.merchantId) }) {
             require(isTestOrder && testCart) { "Keep test products in a separate basket and use test checkout." }
         }
-        if(request.relayPointId?.startsWith("live-test-v1-hub-")==true) require(isTestOrder) { "Test hubs require test checkout." }
-        if(isTestOrder) require(request.relayPointId==null || request.relayPointId.startsWith("live-test-v1-hub-")) { "Choose a test hub." }
+        if (relayPointId?.startsWith("live-test-v1-hub-") == true) require(isTestOrder) { "Test hubs require test checkout." }
+        if (isTestOrder) require(relayPointId == null || relayPointId.startsWith("live-test-v1-hub-")) { "Choose a test hub." }
         val sellers = merchants.findAllById(reviewed.cart.items.mapNotNull { it.product.merchantId }.distinct()).associateBy { it.id }
         val lines = reviewed.cart.items.map { item ->
             val product = item.product

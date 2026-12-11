@@ -22,7 +22,7 @@ import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 
 data class CartDeliveryQuote(
-    val addressId: String,
+    val addressId: String?,
     val revision: String,
     val distanceMeters: Int,
     val distanceSource: String,
@@ -47,7 +47,7 @@ data class CartDeliveryQuote(
 internal data class ReviewedCart(
     val cart: CommerceCartDto,
     val quote: CartDeliveryQuote,
-    val destination: HomeDeliveryDestination,
+    val destination: HomeDeliveryDestination?,
     val pricing: OrderPricingSnapshot,
     val relayDestination: dev.orestegabo.sequo_api.domain.relay.RelayDestination? = null,
     val benefits: dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitReview,
@@ -73,16 +73,24 @@ class CartDeliveryQuoteService(
     private val distanceProvider = StraightLineRoutingDistanceProvider()
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    fun quote(userId: String, addressId: String, relayPointId: String? = null, deliveryMode: String? = null): CartDeliveryQuote = review(userId, addressId, relayPointId, deliveryMode).quote
+    fun quote(userId: String, addressId: String? = null, relayPointId: String? = null, deliveryMode: String? = null): CartDeliveryQuote =
+        review(userId, addressId, relayPointId, deliveryMode).quote
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    internal fun review(userId: String, addressId: String, relayPointId: String? = null, deliveryMode: String? = null): ReviewedCart {
-        val address = requireNotNull(
-            addresses.findByIdAndUserId(ApiInputPolicy.requiredIdentifier(addressId, "addressId"), userId)
-                ?.takeIf { it.active && it.kind != CustomerAddressKind.RELAY },
-        ) { "Delivery address is unavailable." }
-        val latitude = requireNotNull(address.latitude) { "Delivery address requires coordinates." }
-        val longitude = requireNotNull(address.longitude) { "Delivery address requires coordinates." }
+    internal fun review(userId: String, addressId: String?, relayPointId: String? = null, deliveryMode: String? = null): ReviewedCart {
+        require(addressId != null || relayPointId != null) { "addressId is required for home delivery." }
+        val destination = addressId?.let {
+            val address = requireNotNull(
+                addresses.findByIdAndUserId(ApiInputPolicy.requiredIdentifier(it, "addressId"), userId)
+                    ?.takeIf { it.active && it.kind != CustomerAddressKind.RELAY },
+            ) { "Delivery address is unavailable." }
+            HomeDeliveryDestination(
+                address.id, address.label, address.recipientName, address.phoneNumber,
+                address.city, address.area, address.streetHint,
+                requireNotNull(address.latitude) { "Delivery address requires coordinates." },
+                requireNotNull(address.longitude) { "Delivery address requires coordinates." },
+            )
+        }
         val cart = commerce.cart(userId)
         val testCart = testOrders?.enabled == true && cart.items.isNotEmpty() && cart.items.all { testOrders.testProduct(it.product.id,it.product.merchantId) }
         val dispatchOrigin = requireNotNull(testOrders?.quoteOrigin(origin,testCart) ?: origin) { "Delivery estimates are unavailable." }
@@ -95,7 +103,13 @@ class CartDeliveryQuoteService(
             })) { "This basket is not eligible for relay delivery." }
             relays.requireAvailable(ApiInputPolicy.requiredIdentifier(it, "relayPointId"))
         }
-        val meters = distanceProvider.estimate(RoutingDistanceRequest(dispatchOrigin, GeoPoint(relay?.latitude ?: latitude, relay?.longitude ?: longitude)))
+        val deliveryPoint = if (relay != null) {
+            GeoPoint(relay.latitude, relay.longitude)
+        } else {
+            val home = requireNotNull(destination)
+            GeoPoint(home.latitude, home.longitude)
+        }
+        val meters = distanceProvider.estimate(RoutingDistanceRequest(dispatchOrigin, deliveryPoint))
         val baseDelivery = pricing.calculate(DeliveryPricingInput(distanceKm = meters / 1000.0))
         val benefitReview = if(testCart) dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitReview(baseDelivery,null,null,null,listOf("TEST_NO_FUNDS"))
             else benefits.review(userId, baseDelivery,
@@ -106,10 +120,6 @@ class CartDeliveryQuoteService(
         val selectedOption = options.select(deliveryMode, offers)
         val total = cart.subtotalCfa.toLong() + delivery.finalDeliveryFeeCfa
         require(total <= Int.MAX_VALUE) { "Cart quote is too large." }
-        val destination = HomeDeliveryDestination(
-            address.id, address.label, address.recipientName, address.phoneNumber,
-            address.city, address.area, address.streetHint, latitude, longitude,
-        )
         val orderPricing = OrderPricingSnapshot(cart.subtotalCfa, delivery, total.toInt())
         val snapshot = listOf(
             destination, relay, selectedOption, orderPricing, meters, benefitReview.revisionContext, storeRevisions,
@@ -120,7 +130,7 @@ class CartDeliveryQuoteService(
         )
         val revision = MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(snapshot)).toHexString()
         val quote = CartDeliveryQuote(
-            addressId = address.id,
+            addressId = destination?.addressId,
             revision = revision,
             distanceMeters = meters,
             distanceSource = distanceProvider.name,
@@ -149,6 +159,10 @@ class CartDeliveryQuoteService(
 @RestController
 class CartDeliveryQuoteController(private val quotes: CartDeliveryQuoteService) {
     @GetMapping("/api/cart/quote")
-    fun quote(@AuthenticationPrincipal userId: String?, @RequestParam addressId: String, @RequestParam(required = false) relayPointId: String?, @RequestParam(required = false) deliveryMode: String?) =
-        authenticated(userId) { quotes.quote(it, addressId, relayPointId, deliveryMode) }
+    fun quote(
+        @AuthenticationPrincipal userId: String?,
+        @RequestParam(required = false) addressId: String?,
+        @RequestParam(required = false) relayPointId: String?,
+        @RequestParam(required = false) deliveryMode: String?,
+    ) = authenticated(userId) { quotes.quote(it, addressId, relayPointId, deliveryMode) }
 }

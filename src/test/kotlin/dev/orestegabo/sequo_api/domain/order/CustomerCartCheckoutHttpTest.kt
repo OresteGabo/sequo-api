@@ -1087,14 +1087,32 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         val hub=jwt.generateAccessToken(UserSession(requireNotNull(operator.id),operator.email,AuthProvider.EMAIL,setOf(RoleCode.RELAY_PARTNER)))
         val visibleRelay = read("GET", "/api/cart/relay-points", f.token).single { it["id"].asText() == site }
         assertEquals("Hub", visibleRelay["name"].asText())
-        val q=read("GET","/api/cart/quote?addressId=${f.addressId}&relayPointId=$site",f.token)
-        assertTrue(q["testOrderAvailable"].asBoolean());assertEquals(0,q["referralCreditAppliedCfa"].asInt())
-        val body="""{"addressId":"${f.addressId}","quoteRevision":"${q["revision"].asText()}","paymentProvider":"yas_togo","relayPointId":"$site","testOrder":true}"""
-        val submitted=call("POST","/api/orders/checkouts",f.token,body);assertEquals(202,submitted.statusCode(),submitted.body())
+        addresses.deleteById(f.addressId)
+        assertEquals(400, call("GET", "/api/cart/quote", f.token).statusCode())
+
+        val q = read("GET", "/api/cart/quote?relayPointId=$site", f.token)
+        assertTrue(q.path("addressId").isNull || q.path("addressId").isMissingNode)
+        assertEquals("RELAY", q["fulfillmentMode"].asText())
+        assertEquals(site, q["relayPointId"].asText())
+        assertTrue(q["testOrderAvailable"].asBoolean())
+        assertEquals(0, q["referralCreditAppliedCfa"].asInt())
+        val body = """{"quoteRevision":"${q["revision"].asText()}","paymentProvider":"yas_togo","relayPointId":"$site","testOrder":true}"""
+        val withoutDestination = """{"quoteRevision":"${q["revision"].asText()}","paymentProvider":"yas_togo"}"""
+        assertEquals(400, call("POST", "/api/orders/checkouts", f.token, withoutDestination).statusCode())
+
+        val submitted = call("POST", "/api/orders/checkouts", f.token, body)
+        assertEquals(202, submitted.statusCode(), submitted.body())
         val checkout = json.readTree(submitted.body())
         val cid = checkout["checkoutId"].asText()
         assertTrue(checkout["testOrder"].asBoolean())
         assertEquals("Hub", checkout["destinationLabel"].asText())
+        val destination = json.readPendingRequest(pending.findById(cid).orElseThrow().requestPayload)
+        assertNull(destination.homeDestination)
+        assertEquals(site, destination.relayDestination?.id)
+
+        val retry = call("POST", "/api/orders/checkouts", f.token, body.dropLast(1) + ",\"addressId\":null}")
+        assertEquals(202, retry.statusCode(), retry.body())
+        assertEquals(cid, json.readTree(retry.body())["checkoutId"].asText())
         val other=fixture()
         assertEquals(404,call("POST","/api/orders/checkouts/$cid/test-payment",other.token).statusCode())
         repeat(2){assertEquals(200,call("POST","/api/orders/checkouts/$cid/test-payment",f.token).statusCode())}
