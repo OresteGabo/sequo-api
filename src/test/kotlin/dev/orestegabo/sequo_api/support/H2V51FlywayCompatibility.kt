@@ -17,8 +17,14 @@ import org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomiz
 import org.springframework.context.annotation.Bean
 
 private const val V51 = "V51__durable_payment_reconciliation.sql"
-private val h2CompatibilityScripts = setOf(V51, "V64__persistent_activity_journal.sql",
-    "V65__owner_directory_operations.sql", "V66__partner_applications_and_onboarding.sql")
+private const val V70 = "V70__shared_product_references.sql"
+private const val V71 = "V71__essential_product_catalog.sql"
+private const val V72 = "V72__link_existing_offers_to_shared_essentials.sql"
+private const val V73 = "V73__kkiapay_checkout_sessions.sql"
+private val h2CompatibilityScripts = setOf(
+    V51, "V64__persistent_activity_journal.sql", "V65__owner_directory_operations.sql",
+    "V66__partner_applications_and_onboarding.sql", V70, V71, V72, V73,
+)
 
 /** Test classpath only: adapt PostgreSQL syntax while retaining original migration checksums.
  * H2 has no TRUNCATE trigger; production append-only enforcement remains in PostgreSQL.
@@ -45,17 +51,13 @@ class H2V51FlywayCompatibility {
                     return@mapNotNull null
                 }
                 val sql = source.read().use { it.readText() }
-                val h2Sql = if (filename == V51) {
-                    val additions = Regex(",\\s*add column\\s+", RegexOption.IGNORE_CASE)
-                    check(additions.findAll(sql).count() == 2) { "V51 H2 compatibility expects the original three-column ALTER." }
-                    sql.replace(additions, ";\nalter table payment_webhook_events add column ")
-                } else {
-                    val function = Regex("create function reject_activity_journal_mutation\\(\\).*?\\$\\$;", RegexOption.DOT_MATCHES_ALL)
-                    val trigger = Regex("create trigger (\\w+) before update or delete or truncate on (\\w+)\\s+for each statement execute function reject_activity_journal_mutation\\(\\);", RegexOption.IGNORE_CASE)
-                    check(trigger.findAll(sql).count() == 1) { "Expected one append-only PostgreSQL trigger in $filename." }
-                    sql.replace(function, "").replace(trigger) { match ->
-                        "create trigger ${match.groupValues[1]} before update, delete on ${match.groupValues[2]} for each statement call \"dev.orestegabo.sequo_api.support.H2AppendOnlyTrigger\";"
-                    }
+                val h2Sql = when (filename) {
+                    V70 -> adaptH2V70(sql)
+                    V71 -> adaptH2V71(sql)
+                    V72 -> adaptH2V72(sql)
+                    V73 -> adaptH2V73(sql)
+                    V51 -> adaptH2V51(sql)
+                    else -> adaptH2AppendOnlyJournal(filename, sql)
                 }
                 val executable = object : LoadableResource() {
                     override fun read() = StringReader(h2Sql)
@@ -71,5 +73,20 @@ class H2V51FlywayCompatibility {
                     SqlMigrationExecutor(context.sqlScriptExecutorFactory, script, false, context.configuration.isBatch))
             }
         })
+    }
+}
+
+private fun adaptH2V51(sql: String): String {
+    val additions = Regex(",\\s*add column\\s+", RegexOption.IGNORE_CASE)
+    check(additions.findAll(sql).count() == 2) { "V51 H2 compatibility expects the original three-column ALTER." }
+    return sql.replace(additions, ";\nalter table payment_webhook_events add column ")
+}
+
+private fun adaptH2AppendOnlyJournal(filename: String, sql: String): String {
+    val function = Regex("create function reject_activity_journal_mutation\\(\\).*?\\$\\$;", RegexOption.DOT_MATCHES_ALL)
+    val trigger = Regex("create trigger (\\w+) before update or delete or truncate on (\\w+)\\s+for each statement execute function reject_activity_journal_mutation\\(\\);", RegexOption.IGNORE_CASE)
+    check(trigger.findAll(sql).count() == 1) { "Expected one append-only PostgreSQL trigger in $filename." }
+    return sql.replace(function, "").replace(trigger) { match ->
+        "create trigger ${match.groupValues[1]} before update, delete on ${match.groupValues[2]} for each statement call \"dev.orestegabo.sequo_api.support.H2AppendOnlyTrigger\";"
     }
 }
