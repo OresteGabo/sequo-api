@@ -65,8 +65,14 @@ class RelayParcelPolicy(
     fun reviewDue(depositedAt: Instant, evaluatedAt: Instant): Boolean =
         !evaluatedAt.isBefore(depositedAt.plus(config.returnToSellerReviewAfter))
 
-    fun relayPickupAllowed(category: RelayParcelCategory): Boolean =
-        category == RelayParcelCategory.GeneralGoods
+    fun relayPickupAllowed(category: RelayParcelCategory): Boolean = relayPickupRestriction(category) == null
+
+    internal fun relayPickupRestriction(category: RelayParcelCategory): String? = when (category) {
+        RelayParcelCategory.Food -> "FOOD_OR_GROCERY"
+        RelayParcelCategory.Perishable -> "PERISHABLE"
+        RelayParcelCategory.Sensitive -> "SENSITIVE"
+        RelayParcelCategory.GeneralGoods -> null
+    }
 
     fun evaluateCustody(input: RelayParcelCustodyInput): RelayParcelCustodyDecision {
         val pickupAllowed = relayPickupAllowed(input.category)
