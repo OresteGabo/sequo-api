@@ -72,7 +72,7 @@ class AccountDataExportService(private val jdbc: JdbcTemplate, private val users
         add("Notification preferences", "notification_preferences", "app_family,event_type,push_enabled,in_app_enabled,sms_enabled,quiet_hours_start,quiet_hours_end,created_at,updated_at")
         add("Sign-in providers", "user_identities", "provider,provider_user_id,created_at,last_login_at")
         add("Devices", "user_devices", "device_id,app_source,created_at,last_active_at,expires_at,revoked_at")
-        add("Cart", "customer_cart_items", "id,product_id,quantity,selections_json,bargaining_thread_id,created_at,updated_at")
+        add("Cart", "customer_cart_items", "id,product_id,quantity,selections_json,bargaining_thread_id,saved_for_later,created_at,updated_at")
         add("Checkouts", "pending_payment_checkouts", "checkout_id,payment_provider,payment_reference,amount_cfa,status,request_payload,created_at,updated_at,completed_at", "customer_id=?")
         add("Payment sessions", "kkiapay_checkout_sessions", "checkout_id,sandbox,created_at,expires_at,transaction_id", "checkout_id in (select checkout_id from pending_payment_checkouts where customer_id=?)")
         add("Orders", "customer_orders", "id,checkout_id,service_level,route,customer_facing_status,order_status,item_subtotal_cfa,delivery_fee_cfa,total_cfa,payment_provider,payment_status,payment_reference,created_at,updated_at,delivered_at,return_window_ends_at", "customer_id=?")

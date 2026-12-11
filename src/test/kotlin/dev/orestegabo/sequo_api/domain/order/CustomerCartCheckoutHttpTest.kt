@@ -1192,6 +1192,86 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         assertEquals(1, read("GET", "/api/cart", f.token)["items"].size())
     }
 
+    @Test
+    fun savedConfiguredLineStaysOutOfCheckoutAndCanBeRestored() {
+        val customer = fixture()
+        val secondProductOwner = fixture()
+        val secondProduct = products.findById(secondProductOwner.productId).orElseThrow()
+        val secondMerchantId = requireNotNull(secondProduct.merchantId)
+        val seller = jwt.generateAccessToken(UserSession(
+            "saved-cart-seller-${customer.userId}", null, AuthProvider.EMAIL,
+            setOf(RoleCode.MERCHANT_OWNER), setOf(secondMerchantId),
+        ))
+        val customizations = call(
+            "PUT", "/api/merchant/catalog/products/${secondProduct.id}/customizations?merchantId=$secondMerchantId", seller,
+            """{"groups":[{"name":"Size","type":"SIZE","minChoices":1,"maxChoices":1,"options":[{"name":"M","priceDeltaCfa":500}]}]}""",
+        )
+        assertEquals(200, customizations.statusCode(), customizations.body())
+        val group = json.readTree(customizations.body()).single()
+        val selections = """[{"groupId":"${group["id"].asText()}","optionIds":["${group["options"].single()["id"].asText()}"]}]"""
+        val added = call(
+            "PUT", "/api/cart/items", customer.token,
+            """{"productId":"${secondProduct.id}","quantity":3,"selections":$selections}""",
+        )
+        assertEquals(200, added.statusCode(), added.body())
+        val addedCart = json.readTree(added.body())
+        assertEquals(5, addedCart["totalItems"].asInt())
+        assertEquals(11500, addedCart["subtotalCfa"].asInt())
+        val savedLineId = addedCart["items"].single { it["product"]["id"].asText() == secondProduct.id }["id"].asText()
+        val bothLinesQuote = quote(customer)
+        val savePath = "/api/cart/items/$savedLineId/saved-for-later"
+
+        val foreignSave = call("PUT", savePath, secondProductOwner.token, """{"savedForLater":true}""")
+        assertEquals(400, foreignSave.statusCode(), foreignSave.body())
+        val saved = call("PUT", savePath, customer.token, """{"savedForLater":true}""")
+        assertEquals(200, saved.statusCode(), saved.body())
+        val activeCart = json.readTree(saved.body())
+        assertEquals(customer.productId, activeCart["items"].single()["product"]["id"].asText())
+        assertEquals(2, activeCart["totalItems"].asInt())
+        assertEquals(4000, activeCart["subtotalCfa"].asInt())
+        val savedLine = activeCart["savedItems"].single()
+        assertEquals(savedLineId, savedLine["id"].asText())
+        assertEquals(3, savedLine["quantity"].asInt())
+        assertEquals(7500, savedLine["lineTotalCfa"].asInt())
+        assertEquals(json.readTree(selections), savedLine["selections"])
+
+        val stale = call("POST", "/api/orders/checkouts", customer.token, submitBody(customer, bothLinesQuote))
+        assertEquals(409, stale.statusCode(), stale.body())
+        assertEquals("quote_changed", json.readTree(stale.body())["code"].asText())
+        assertTrue(pending.findByCustomerIdOrderByCreatedAtDesc(customer.userId).isEmpty())
+
+        val activeQuote = quote(customer)
+        assertEquals(4000, activeQuote["productTotalCfa"].asInt())
+        assertEquals(0, activeQuote["optionTotalCfa"].asInt())
+        val checkoutBody = submitBody(customer, activeQuote)
+        val submitted = call("POST", "/api/orders/checkouts", customer.token, checkoutBody)
+        assertEquals(202, submitted.statusCode(), submitted.body())
+        val checkoutId = json.readTree(submitted.body())["checkoutId"].asText()
+        val request = json.readPendingRequest(pending.findById(checkoutId).orElseThrow().requestPayload)
+        assertEquals(customer.productId, request.lines.single().productId)
+        assertEquals(2, request.lines.single().quantity)
+        val afterCheckout = read("GET", "/api/cart", customer.token)
+        assertEquals(0, afterCheckout["items"].size())
+        assertEquals(0, afterCheckout["totalItems"].asInt())
+        assertEquals(0, afterCheckout["subtotalCfa"].asInt())
+        assertEquals(savedLine, afterCheckout["savedItems"].single())
+
+        val restored = call("PUT", savePath, customer.token, """{"savedForLater":false}""")
+        assertEquals(200, restored.statusCode(), restored.body())
+        val restoredCart = json.readTree(restored.body())
+        val restoredLine = restoredCart["items"].single()
+        assertEquals(savedLineId, restoredLine["id"].asText())
+        assertEquals(3, restoredCart["totalItems"].asInt())
+        assertEquals(7500, restoredCart["subtotalCfa"].asInt())
+        assertEquals(json.readTree(selections), restoredLine["selections"])
+        assertEquals(0, restoredCart.path("savedItems").size())
+
+        val replay = call("POST", "/api/orders/checkouts", customer.token, checkoutBody)
+        assertEquals(202, replay.statusCode(), replay.body())
+        assertEquals(checkoutId, json.readTree(replay.body())["checkoutId"].asText())
+        assertEquals(savedLineId, read("GET", "/api/cart", customer.token)["items"].single()["id"].asText())
+    }
+
     private data class Fixture(val userId: String, val token: String, val productId: String, val addressId: String)
 
     private fun fixture(): Fixture {

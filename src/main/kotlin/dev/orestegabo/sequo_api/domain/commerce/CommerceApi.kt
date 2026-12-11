@@ -133,6 +133,7 @@ class CustomerCartItemRecord(
     @Column(name = "configuration_key", nullable = false, length = 64) val configurationKey: String = "",
     @Column(name = "selections_json", nullable = false, columnDefinition = "text") val selectionsJson: String = "[]",
     @Column(name = "bargaining_thread_id") var bargainingThreadId: String? = null,
+    @Column(name = "saved_for_later", nullable = false) var savedForLater: Boolean = false,
     @Column(name = "created_at", nullable = false) val createdAt: Instant = Instant.now(),
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant = Instant.now(),
     @Column(nullable = false) var version: Long = 0,
@@ -244,11 +245,13 @@ interface CatalogPromotionRepository : JpaRepository<CatalogPromotionRecord, Str
 interface CustomerCartItemRepository : JpaRepository<CustomerCartItemRecord, String> {
     fun findByUserIdOrderByUpdatedAtDesc(userId: String): List<CustomerCartItemRecord>
     fun findByUserIdOrderByCreatedAtDescIdAsc(userId: String): List<CustomerCartItemRecord>
+    fun findByUserIdAndSavedForLaterFalseOrderByCreatedAtDescIdAsc(userId: String): List<CustomerCartItemRecord>
     fun findByIdAndUserId(id: String, userId: String): CustomerCartItemRecord?
     fun findByUserIdAndProductIdAndConfigurationKey(
         userId: String, productId: String, configurationKey: String,
     ): CustomerCartItemRecord?
-    fun deleteByUserId(userId: String): Long
+    fun deleteByUserIdAndSavedForLaterFalse(userId: String): Long
+    fun deleteByUserIdAndIdInAndSavedForLaterFalse(userId: String, itemIds: Collection<String>): Long
 }
 
 interface BargainingThreadRepository : JpaRepository<BargainingThreadRecord, String> {
@@ -328,7 +331,12 @@ data class CatalogPromotionDto(
     val productId: String,
 )
 
-data class CommerceCartDto(val items: List<CommerceCartItemDto>, val totalItems: Int, val subtotalCfa: Int)
+data class CommerceCartDto(
+    val items: List<CommerceCartItemDto>,
+    val totalItems: Int,
+    val subtotalCfa: Int,
+    val savedItems: List<CommerceCartItemDto> = emptyList(),
+)
 data class CommerceCartItemDto(
     val id: String,
     val product: CatalogProductDto,
@@ -858,11 +866,13 @@ class CommerceService(
     private val cartSelectionsMapper = ObjectMapper()
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    fun cart(userId: String): CommerceCartDto {
-        val records = cartItems.findByUserIdOrderByCreatedAtDescIdAsc(userId)
+    fun cart(userId: String, includeSaved: Boolean = true): CommerceCartDto {
+        val records = if (includeSaved) cartItems.findByUserIdOrderByCreatedAtDescIdAsc(userId)
+            else cartItems.findByUserIdAndSavedForLaterFalseOrderByCreatedAtDescIdAsc(userId)
         val menus = platformCommerce.customizationsByProduct(records.map { it.productId }.distinct())
-        val items = records.mapNotNull { item ->
-            val product = item.product ?: products.findById(item.productId).orElse(null) ?: return@mapNotNull null
+
+        fun describe(item: CustomerCartItemRecord): CommerceCartItemDto? {
+            val product = item.product ?: products.findById(item.productId).orElse(null) ?: return null
             val selections = cartSelectionsMapper.readTree(item.selectionsJson).map { selection ->
                 FoodCustomizationSelection(selection["groupId"].asText(), selection["optionIds"].map { it.asText() }.toSet())
             }
@@ -883,7 +893,7 @@ class CommerceService(
                 dev.orestegabo.sequo_api.domain.platform.priceForProductMeasure(negotiated.unitPriceCfa, price.measurementAmount)
                 else price?.basePriceCfa
             val unitPrice = price?.let { requireNotNull(basePrice) + it.optionPriceCfa }
-            CommerceCartItemDto(
+            return CommerceCartItemDto(
                 id = item.id,
                 product = product.toDto(showConfiguredBargaining = false)
                     .copy(customizations = menus[product.id].orEmpty().filter { it.active }),
@@ -899,9 +909,11 @@ class CommerceService(
                 unavailableReason = unavailableReason ?: "Product or selected options are unavailable.".takeUnless { available },
             )
         }
+        val (savedRecords, activeRecords) = records.partition { it.savedForLater }
+        val items = activeRecords.mapNotNull(::describe)
         val subtotal = items.sumOf { (it.lineTotalCfa ?: 0).toLong() }
         require(subtotal <= Int.MAX_VALUE) { "Cart subtotal is too large." }
-        return CommerceCartDto(items, items.sumOf { it.quantity }, subtotal.toInt())
+        return CommerceCartDto(items, items.sumOf { it.quantity }, subtotal.toInt(), savedRecords.mapNotNull(::describe))
     }
 
     @Transactional
@@ -923,6 +935,7 @@ class CommerceService(
         cartItems.findByUserIdAndProductIdAndConfigurationKey(userId, productId, configurationKey)?.also {
             it.quantity = request.quantity
             it.bargainingThreadId = request.bargainingThreadId
+            it.savedForLater = false
             it.updatedAt = Instant.now()
         } ?: cartItems.save(
             CustomerCartItemRecord(
@@ -958,6 +971,18 @@ class CommerceService(
     }
 
     @Transactional
+    fun setCartItemSavedForLater(userId: String, itemId: String, savedForLater: Boolean): CommerceCartDto {
+        require(users.lockCheckoutOwner(userId)?.active == true) { "Customer account is unavailable." }
+        val safeItemId = ApiInputPolicy.requiredIdentifier(itemId, "itemId")
+        val item = requireNotNull(cartItems.findByIdAndUserId(safeItemId, userId)) { "Cart item is unavailable." }
+        if (item.savedForLater != savedForLater) {
+            item.savedForLater = savedForLater
+            item.updatedAt = Instant.now()
+        }
+        return cart(userId)
+    }
+
+    @Transactional
     fun removeCartItem(userId: String, itemId: String): CommerceCartDto {
         require(users.lockCheckoutOwner(userId)?.active == true) { "Customer account is unavailable." }
         val safeItemId = ApiInputPolicy.requiredIdentifier(itemId, "itemId")
@@ -968,8 +993,14 @@ class CommerceService(
     @Transactional
     fun clearCart(userId: String): CommerceCartDto {
         require(users.lockCheckoutOwner(userId)?.active == true) { "Customer account is unavailable." }
-        cartItems.deleteByUserId(userId)
+        cartItems.deleteByUserIdAndSavedForLaterFalse(userId)
         return cart(userId)
+    }
+
+    @Transactional
+    fun removeCheckedOutItems(userId: String, itemIds: Collection<String>) {
+        require(users.lockCheckoutOwner(userId)?.active == true) { "Customer account is unavailable." }
+        cartItems.deleteByUserIdAndIdInAndSavedForLaterFalse(userId, itemIds)
     }
 
     @Transactional
@@ -1167,6 +1198,15 @@ class CommerceCartController(private val commerce: CommerceService) {
     fun setQuantity(@AuthenticationPrincipal userId: String?, @PathVariable itemId: String,
         @RequestBody request: QuantityRequest): ResponseEntity<Any> =
         authenticated(userId) { commerce.setCartItemQuantity(it, itemId, request.quantity) }
+
+    data class SavedForLaterRequest(val savedForLater: Boolean?)
+
+    @PutMapping("/items/{itemId}/saved-for-later")
+    fun setSavedForLater(@AuthenticationPrincipal userId: String?, @PathVariable itemId: String,
+        @RequestBody request: SavedForLaterRequest): ResponseEntity<Any> =
+        authenticated(userId) {
+            commerce.setCartItemSavedForLater(it, itemId, requireNotNull(request.savedForLater) { "savedForLater is required." })
+        }
 
     @DeleteMapping("/items/{itemId}")
     fun removeItem(@AuthenticationPrincipal userId: String?, @PathVariable itemId: String): ResponseEntity<Any> =

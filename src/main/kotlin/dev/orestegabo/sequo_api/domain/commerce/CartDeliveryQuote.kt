@@ -91,7 +91,7 @@ class CartDeliveryQuoteService(
                 requireNotNull(address.longitude) { "Delivery address requires coordinates." },
             )
         }
-        val cart = commerce.cart(userId)
+        val cart = commerce.cart(userId, includeSaved = false)
         val testCart = testOrders?.enabled == true && cart.items.isNotEmpty() && cart.items.all { testOrders.testProduct(it.product.id,it.product.merchantId) }
         val dispatchOrigin = requireNotNull(testOrders?.quoteOrigin(origin,testCart) ?: origin) { "Delivery estimates are unavailable." }
         require(cart.items.isNotEmpty()) { "Cart is empty." }
