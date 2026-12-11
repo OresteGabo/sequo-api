@@ -25,6 +25,8 @@ import dev.orestegabo.sequo_api.domain.platform.measuredDeliveryWeightGrams
 import dev.orestegabo.sequo_api.domain.platform.QuoteProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.platform.ReplaceProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import dev.orestegabo.sequo_api.domain.relay.RelayParcelPolicy
+import dev.orestegabo.sequo_api.domain.relay.catalogRelayCategory
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.EnumType
@@ -250,6 +252,7 @@ interface CustomerCartItemRepository : JpaRepository<CustomerCartItemRecord, Str
     fun findByUserIdOrderByCreatedAtDescIdAsc(userId: String): List<CustomerCartItemRecord>
     fun findByUserIdAndSavedForLaterFalseOrderByCreatedAtDescIdAsc(userId: String): List<CustomerCartItemRecord>
     fun findByIdAndUserId(id: String, userId: String): CustomerCartItemRecord?
+    fun findByUserIdAndIdIn(userId: String, itemIds: Collection<String>): List<CustomerCartItemRecord>
     fun findByUserIdAndProductIdAndConfigurationKey(
         userId: String, productId: String, configurationKey: String,
     ): CustomerCartItemRecord?
@@ -358,6 +361,7 @@ data class CommerceCartItemDto(
     val negotiatedPriceExpiresAt: Instant? = null,
     val unavailableReason: String? = null,
     val unitDeliveryWeightGrams: Int? = product.unitDeliveryWeightGrams,
+    val relayRestriction: String? = null,
 )
 data class UpsertCartItemRequest(
     val productId: String,
@@ -890,6 +894,7 @@ class CommerceService(
     }
 
     private val cartSelectionsMapper = ObjectMapper()
+    private val relayPolicy = RelayParcelPolicy()
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun cart(userId: String, includeSaved: Boolean = true): CommerceCartDto {
@@ -934,6 +939,7 @@ class CommerceService(
                 negotiatedPriceExpiresAt = negotiated?.expiresAt,
                 unavailableReason = unavailableReason ?: "Product or selected options are unavailable.".takeUnless { available },
                 unitDeliveryWeightGrams = price?.measuredDeliveryWeightGrams() ?: product.unitDeliveryWeightGrams,
+                relayRestriction = relayPolicy.relayPickupRestriction(catalogRelayCategory(product.category)),
             )
         }
         val (savedRecords, activeRecords) = records.partition { it.savedForLater }
@@ -998,13 +1004,19 @@ class CommerceService(
     }
 
     @Transactional
-    fun setCartItemSavedForLater(userId: String, itemId: String, savedForLater: Boolean): CommerceCartDto {
+    fun setCartItemsSavedForLater(userId: String, itemIds: List<String?>, savedForLater: Boolean): CommerceCartDto {
+        require(itemIds.isNotEmpty()) { "At least one cart item is required." }
+        val safeItemIds = itemIds.map { ApiInputPolicy.requiredIdentifier(it.orEmpty(), "itemId") }.toSet()
         require(users.lockCheckoutOwner(userId)?.active == true) { "Customer account is unavailable." }
-        val safeItemId = ApiInputPolicy.requiredIdentifier(itemId, "itemId")
-        val item = requireNotNull(cartItems.findByIdAndUserId(safeItemId, userId)) { "Cart item is unavailable." }
-        if (item.savedForLater != savedForLater) {
-            item.savedForLater = savedForLater
-            item.updatedAt = Instant.now()
+        val items = cartItems.findByUserIdAndIdIn(userId, safeItemIds)
+        require(items.size == safeItemIds.size) { "Cart item is unavailable." }
+
+        val now = Instant.now()
+        for (item in items) {
+            if (item.savedForLater != savedForLater) {
+                item.savedForLater = savedForLater
+                item.updatedAt = now
+            }
         }
         return cart(userId)
     }
@@ -1232,7 +1244,18 @@ class CommerceCartController(private val commerce: CommerceService) {
     fun setSavedForLater(@AuthenticationPrincipal userId: String?, @PathVariable itemId: String,
         @RequestBody request: SavedForLaterRequest): ResponseEntity<Any> =
         authenticated(userId) {
-            commerce.setCartItemSavedForLater(it, itemId, requireNotNull(request.savedForLater) { "savedForLater is required." })
+            commerce.setCartItemsSavedForLater(it, listOf(itemId),
+                requireNotNull(request.savedForLater) { "savedForLater is required." })
+        }
+
+    data class CartItemsSavedForLaterRequest(val itemIds: List<String?>?, val savedForLater: Boolean?)
+
+    @PutMapping("/items/saved-for-later")
+    fun setItemsSavedForLater(@AuthenticationPrincipal userId: String?, @RequestBody request: CartItemsSavedForLaterRequest): ResponseEntity<Any> =
+        authenticated(userId) {
+            commerce.setCartItemsSavedForLater(it,
+                requireNotNull(request.itemIds) { "itemIds is required." },
+                requireNotNull(request.savedForLater) { "savedForLater is required." })
         }
 
     @DeleteMapping("/items/{itemId}")

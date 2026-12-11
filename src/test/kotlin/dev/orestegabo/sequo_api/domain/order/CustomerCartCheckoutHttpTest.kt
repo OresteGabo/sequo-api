@@ -1191,6 +1191,70 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
     }
 
     @Test
+    fun mixedCartExplainsRestrictionsAndCanStageEitherDeliveryAtomically() {
+        val customer = fixture()
+        val site = relayFixture()
+        val restrictions = mapOf(
+            "grocery" to "FOOD_OR_GROCERY",
+            "perishable" to "PERISHABLE",
+            "pharmacy" to "SENSITIVE",
+        )
+        val homeProducts = restrictions.map { (category, reason) ->
+            val owner = fixture()
+            val product = products.findById(owner.productId).orElseThrow().also { it.category = category }
+            products.saveAndFlush(product)
+            val added = call(
+                "PUT", "/api/cart/items", customer.token,
+                """{"productId":"${product.id}","quantity":1}""",
+            )
+            assertEquals(200, added.statusCode(), added.body())
+            val line = json.readTree(added.body())["items"].single { it["product"]["id"].asText() == product.id }
+            assertTrue(line["available"].asBoolean())
+            assertEquals(reason, line["relayRestriction"].asText())
+            owner to line["id"].asText()
+        }
+        val homeLineIds = homeProducts.map { it.second }
+        val cartPath = "/api/cart"
+        val batchPath = "$cartPath/items/saved-for-later"
+        val relayQuotePath = "$cartPath/quote?relayPointId=${site.id}"
+        val mixed = read("GET", cartPath, customer.token)
+        val eligible = mixed["items"].single { it["product"]["id"].asText() == customer.productId }
+        val eligibleId = eligible["id"].asText()
+        assertNull(eligible.get("relayRestriction")?.takeUnless { it.isNull })
+        assertEquals(10000, quote(customer)["productTotalCfa"].asInt())
+        assertEquals(400, call("GET", relayQuotePath, customer.token).statusCode())
+
+        fun batch(ids: List<String>, saved: Boolean) = call(
+            "PUT", batchPath, customer.token,
+            json.writeValueAsString(mapOf("itemIds" to ids, "savedForLater" to saved)),
+        )
+
+        val otherCustomer = homeProducts.first().first
+        val foreignId = read("GET", cartPath, otherCustomer.token)["items"].single()["id"].asText()
+        assertEquals(400, batch(listOf(homeLineIds.first(), foreignId), true).statusCode())
+        assertEquals(mixed, read("GET", cartPath, customer.token))
+
+        val relayFirst = batch(homeLineIds, true)
+        assertEquals(200, relayFirst.statusCode(), relayFirst.body())
+        val split = json.readTree(relayFirst.body())
+        assertEquals(eligibleId, split["items"].single()["id"].asText())
+        assertEquals(homeLineIds.toSet(), split["savedItems"].map { it["id"].asText() }.toSet())
+        assertEquals(split, json.readTree(batch(homeLineIds, true).body()))
+        assertEquals(site.id, read("GET", relayQuotePath, customer.token)["relayPointId"].asText())
+        assertEquals(4000, read("GET", relayQuotePath, customer.token)["productTotalCfa"].asInt())
+
+        val undone = batch(homeLineIds, false)
+        assertEquals(200, undone.statusCode(), undone.body())
+        assertEquals(mixed, json.readTree(undone.body()))
+
+        val homeFirst = batch(listOf(eligibleId), true)
+        assertEquals(200, homeFirst.statusCode(), homeFirst.body())
+        assertEquals(eligibleId, json.readTree(homeFirst.body())["savedItems"].single()["id"].asText())
+        assertEquals(6000, quote(customer)["productTotalCfa"].asInt())
+        assertTrue(read("GET", "$cartPath/relay-points", customer.token).isEmpty)
+    }
+
+    @Test
     fun savedConfiguredLineStaysOutOfCheckoutAndCanBeRestored() {
         val customer = fixture()
         val secondProductOwner = fixture()
