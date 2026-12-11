@@ -1,7 +1,12 @@
 package dev.orestegabo.sequo_api.domain.notification
 
+import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
+import dev.orestegabo.sequo_api.domain.auth.UserRepository
+import jakarta.persistence.EntityManager
+import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.web.server.ResponseStatusException
 import java.time.Instant
 import java.time.ZoneId
 
@@ -67,12 +72,18 @@ data class DeviceFcmTokenSnapshot(
 class DeviceTokenService(
     private val repository: DeviceFcmTokenRepository,
     private val tokenProtector: FcmTokenProtector,
+    private val users: UserRepository,
+    private val accountAccess: AccountAccessPolicy,
+    private val entityManager: EntityManager,
 ) {
     @Transactional
     fun registerOrRotate(
         command: RegisterFcmTokenCommand,
         occurredAt: Instant = Instant.now(),
     ): DeviceFcmTokenSnapshot {
+        val user = users.lockCheckoutOwner(command.userId) ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
+        entityManager.refresh(user)
+        if (!accountAccess.canAuthenticate(user)) throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
         val tokenHash = NotificationTokenHashing.sha256Base64Url(command.fcmToken)
         val existingByHash = repository.findByFcmTokenHash(tokenHash)
         if (existingByHash != null) {
@@ -133,6 +144,11 @@ class DeviceTokenService(
     }
 
     @Transactional
+    fun revokeAllForUser(userId: String, at: Instant) {
+        repository.revokeAllForUser(userId, at, DeviceFcmTokenStatus.ACTIVE, DeviceFcmTokenStatus.REVOKED)
+    }
+
+    @Transactional
     fun revokeDevice(
         userId: String,
         deviceId: String,
@@ -177,6 +193,7 @@ class DeviceTokenService(
         appFamily: NotificationAppFamily,
     ): List<DeviceFcmTokenSnapshot> {
         require(userId.isNotBlank()) { "userId cannot be blank." }
+        if (!accountAccess.canAuthenticate(userId)) return emptyList()
         return repository.findByUserIdAndAppFamilyAndStatus(userId, appFamily, DeviceFcmTokenStatus.ACTIVE)
             .map { it.toSnapshot() }
     }

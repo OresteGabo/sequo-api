@@ -55,6 +55,7 @@ class AdminAuthService(
     private val userRepository: UserRepository,
     private val authService: AuthService,
     private val auditService: AdminAuthAuditService,
+    private val accountAccess: AccountAccessPolicy,
 ) {
     @Transactional
     fun requestEmailCode(email: String, now: Instant = Instant.now()): AdminEmailCodeRequestResult {
@@ -229,7 +230,7 @@ class AdminAuthService(
     @Transactional(readOnly = true)
     fun pendingMobileLoginRequests(userId: String, now: Instant = Instant.now()): List<MobileAdminLoginRequestSummary>? {
         val user = userRepository.findById(userId).orElse(null) ?: return null
-        if (!user.active || !user.status.canAuthenticate()) return null
+        if (!accountAccess.canAuthenticate(user)) return null
         if (user.roles.none { it in AdminApproverRoles }) return null
         val email = user.email ?: return emptyList()
         val normalizedEmail = ApiInputPolicy.normalizedIdentityEmail(email)
@@ -322,14 +323,14 @@ class AdminAuthService(
 
     private fun eligibleApprover(userId: String): User? {
         val user = userRepository.findById(userId).orElse(null) ?: return null
-        if (!user.active || !user.status.canAuthenticate()) return null
+        if (!accountAccess.canAuthenticate(user)) return null
         if (user.roles.none { it in AdminApproverRoles }) return null
         return user
     }
 
     private fun eligibleAdminByEmail(email: String): User? {
         val user = userRepository.findByEmail(email) ?: return null
-        if (!user.active || !user.status.canAuthenticate()) return null
+        if (!accountAccess.canAuthenticate(user)) return null
         if (user.roles.none { it in AdminApproverRoles }) return null
         return user
     }

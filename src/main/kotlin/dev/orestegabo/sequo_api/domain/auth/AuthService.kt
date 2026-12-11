@@ -123,6 +123,7 @@ class AuthService(
     private val relyingPartyId: String,
     private val entityManager: jakarta.persistence.EntityManager,
     private val customerCredits: CustomerCreditService,
+    private val accountAccess: AccountAccessPolicy,
 ) {
     private val secureRandom = SecureRandom()
     private val codeRandom = SecureRandom()
@@ -179,8 +180,12 @@ class AuthService(
         } else {
             val normalizedEmail = socialUser.email?.let(::normalizeEmail)
             val existing = normalizedEmail?.let { userRepository.findByEmail(it) }
-            if (provider == AuthProvider.APPLE && existing != null) throw AccountLinkRequiredException(existing.provider, provider)
-            val provisioned = existing ?: userRepository.save(
+            val provisioned = if (existing != null) {
+                val current = lockAuthenticationUser(requireNotNull(existing.id)) ?: return null
+                if (!current.canAuthenticate()) return null
+                if (provider == AuthProvider.APPLE) throw AccountLinkRequiredException(current.provider, provider)
+                current
+            } else userRepository.save(
                 User(
                     email = normalizedEmail,
                     name = socialUser.name,
@@ -271,6 +276,8 @@ class AuthService(
 
     @Transactional
     fun finishPasskeyRegistration(userId: String, challengeId: String, credentialId: String, credentialPublicKey: String): Boolean {
+        val user = lockAuthenticationUser(userId) ?: return false
+        if (!user.canAuthenticate()) return false
         val challenge = authChallengeRepository.findByIdAndPurpose(challengeId, AuthChallengePurpose.PASSKEY_REGISTRATION)
             ?: return false
         if (challenge.subject != userId || challenge.consumedAt != null || challenge.expiresAt.isBefore(Instant.now())) return false
@@ -501,7 +508,7 @@ class AuthService(
         )
     }
 
-    private fun User.canAuthenticate(): Boolean = active && status.canAuthenticate()
+    private fun User.canAuthenticate(): Boolean = accountAccess.canAuthenticate(this)
 
     private fun normalizeEmail(email: String): String =
         ApiInputPolicy.normalizedIdentityEmail(email)

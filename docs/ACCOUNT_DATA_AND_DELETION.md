@@ -20,19 +20,27 @@ Authentication credentials, refresh/push token material, PIN/pickup secrets, int
 
 Interactive archives are capped at 10,000 records per section and 48 MiB of expanded content. Limits fail explicitly with 413 rather than silently producing an incomplete ZIP. Large accounts need an assisted, ownership-checked export; the app does not claim that an assisted-export request has been submitted. Downloads are limited to three per user per hour per API instance. The snapshot uses a read-only repeatable-read transaction. No export blob is retained by the server. iOS uses the Files document exporter and Android uses the existing system document saver; success is shown after native save completion, not merely after opening a chooser. Temporary iOS files are removed on completion/cancellation.
 
-## Deletion: existing review workflow, not immediate erasure
+## Requesting deletion
 
-`POST /api/account/deletion-requests` is the existing persisted initiation endpoint. It requires the exact server confirmation `DELETE_MY_ACCOUNT`; the app additionally asks the person to type `DELETE` in a confirmation dialog. Downloading first is offered, not required. Active requests are reused by the existing service.
+Sequo and Sequo Hub ask for one explicit confirmation. Customers can download a copy of their data first. The authenticated request is `POST /api/account/deletion-requests` with confirmation `DELETE_MY_ACCOUNT`. The user ID comes from the authenticated session.
 
-New authenticated `GET /api/account/deletion-requests` returns only that person's request metadata, most recent first, with no-store. The app distinguishes REQUESTED, UNDER_REVIEW, APPROVED, COMPLETED, REJECTED and CANCELLED. A request is never described as completed erasure, and does not log the person out or block their subsequent download.
+The API records or reuses the active request and disables access in the same transaction. It revokes Sequo sessions and notification-device tokens. Requests made with previously issued credentials, token refresh, and sign-in for the affected account are blocked. Existing requests in `REQUESTED`, `UNDER_REVIEW`, `APPROVED` or `COMPLETED` also block access without a batch update of user records. The submitting app clears its session and shows a receipt. Before confirming, people can cancel and continue using their account.
 
-**Operational limitation:** the existing backend has no automated erasure executor. This change adds the in-app initiation/download/status experience; it does not invent a completion deadline or mark records erased. Operations must process requests, review open orders/disputes/records requiring retention, arrange the appropriate personal-data deletion/anonymization, revoke sessions/devices and linked identity grants, and record actual completion. Approving a request or changing its status alone does not erase data. Do not claim production-complete erasure until that processing/retention policy is implemented and verified.
+The request remains in the admin queue. A receipt confirms submission and access removal. Permanent erasure requires separate processing, including review of open orders, disputes and any records that must be kept.
 
-For Sign in with Apple, token revocation must be included in permanent erasure. Current native Apple login supplies identity tokens, not an authorization-code exchange/refresh token suitable for revocation; that integration is a remaining operations/authentication dependency. See [Apple's account-deletion guidance](https://developer.apple.com/support/offering-account-deletion-in-your-app/). No live account is deleted while testing this feature.
+## Processing after sign-out
+
+1. Assign an authorized person to monitor the restricted admin deletion queue. Record when a request was received and provide a way to follow up through verified support after sign-out.
+2. Review obligations for open orders, payouts, disputes, audit and financial records. Erase or anonymize personal data with no remaining retention basis. Keep only the necessary fields for a documented purpose and period. Account status changes alone leave the data in place.
+3. Include linked identity providers in the review. Native Sign in with Apple currently supplies an identity token. Implement Apple’s authorization-code exchange and token revocation with the authorized Apple credentials for the production flow. [Apple token revocation guidance](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple)
+4. Track the applicable response deadline, verify erasure and send completion confirmation through the verified contact channel. Publish the approved processing time before production rollout. Apple permits manual processing and asks for an estimated time and a confirmation on completion. Togo’s Law 2019-014 sets out the rights and timing obligations in Articles 46–49. [Apple account deletion guidance](https://developer.apple.com/support/offering-account-deletion-in-your-app/) · [Togo’s official text](https://numerique.gouv.tg/wp-content/uploads/2020/01/Loi-n-2019-014-du-29-octobre-2019-relative-a-la-protection-des-donnees-a-caractere-personnel-in-JO29102019.pdf#page=11)
+5. Publish the SEQUO website's `/confidentialite#account-deletion` and `/en/privacy#account-deletion` sections and use the public URL in Play Console. Verify that the monitored contact accepts requests without requiring the app or a signed-in session. [Google Play account deletion requirements](https://support.google.com/googleplay/android-developer/answer/13327111)
+
+The backend currently records the request and disables access. The admin queue is read-only and there is no automated erasure executor. A completed case requires evidence of the actual processing above.
 
 ## Verification
 
-- Isolated HTTP tests exercise ownership, another account's address/photo exclusion, secret redaction, HTML escaping, actual stored file bytes, no-store, authentication/inactive users, rate limiting, deletion confirmation and request reuse.
+- Isolated HTTP tests exercise ownership, export redaction and limits, and account lockout after confirmation. The account regressions cover concurrent requests, other devices, old credentials, sign-in, queued push and existing realtime subscriptions.
 - The full test relay journey additionally exports a delivered order, its item and mission, without creating money movements.
 - Client contract tests exercise authenticated ZIP download, preferences, request status and exact deletion confirmation serialization.
 - Runtime translation coverage checks every declared string in both selectable languages. This also repairs six cart labels missing from the earlier manual lookup maps.

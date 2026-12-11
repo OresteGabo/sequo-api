@@ -3,11 +3,20 @@ package dev.orestegabo.sequo_api.domain.notification
 import java.time.Instant
 import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
 
 interface DeviceFcmTokenRepository : JpaRepository<DeviceFcmToken, String> {
     fun findByFcmTokenHash(fcmTokenHash: String): DeviceFcmToken?
+
+    @Modifying
+    @Query("""
+        update DeviceFcmToken token
+        set token.status = :revoked, token.revokedAt = :at, token.updatedAt = :at, token.version = token.version + 1
+        where token.userId = :userId and token.status = :active
+    """)
+    fun revokeAllForUser(userId: String, at: Instant, active: DeviceFcmTokenStatus, revoked: DeviceFcmTokenStatus): Int
 
     fun findFirstByUserIdAndDeviceIdAndAppFamilyAndStatus(
         userId: String,

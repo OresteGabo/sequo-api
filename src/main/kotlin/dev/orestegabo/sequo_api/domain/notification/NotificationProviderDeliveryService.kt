@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.notification
 
+import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
 import java.time.Duration
 import java.time.Instant
 import org.springframework.data.domain.PageRequest
@@ -57,6 +58,7 @@ class NotificationProviderDeliveryService(
     private val messageRepository: NotificationMessageRepository,
     private val fcmSender: FcmNotificationSender,
     private val smsSender: SmsNotificationSender,
+    private val accountAccess: AccountAccessPolicy,
 ) : NotificationProviderDeliveryServiceContract {
     @Transactional(readOnly = true)
     override fun listReady(limit: Int, now: Instant): List<NotificationProviderDeliveryResult> {
@@ -77,6 +79,16 @@ class NotificationProviderDeliveryService(
             return delivery.toProviderResult()
         }
         val message = messageRepository.findById(delivery.messageId).orElse(null) ?: return null
+        if (!accountAccess.canAuthenticate(message.recipientUserId)) {
+            delivery.applyProviderResult(
+                NotificationProviderSendResult.FinalFailure(
+                    failureCode = "recipient_account_unavailable",
+                    failureMessage = "The recipient account is unavailable.",
+                ),
+                now,
+            )
+            return deliveryRepository.save(delivery).toProviderResult()
+        }
         val command = NotificationProviderSendCommand(
             deliveryId = requireNotNull(delivery.id),
             channel = delivery.channel,

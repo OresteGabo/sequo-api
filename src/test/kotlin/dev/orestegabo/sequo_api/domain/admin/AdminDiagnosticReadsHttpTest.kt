@@ -30,18 +30,20 @@ class AdminDiagnosticReadsHttpTest @Autowired constructor(
     private val json = ObjectMapper()
     private val client = HttpClient.newHttpClient()
     private lateinit var admin: User
+    private lateinit var requester: User
 
     @BeforeEach
     fun fixture() {
         outbox.deleteAll(); requests.deleteAll(); users.deleteAll()
         admin = users.save(User(email = "diagnostic-admin@fixture.invalid", roles = mutableSetOf(RoleCode.ADMIN)))
+        requester = users.save(User(email = "diagnostic-requester@fixture.invalid"))
     }
 
     @Test
     fun metadataReadsRedactPayloadCredentialsAndPrivateDeletionTextWithoutChangingQueues() {
         val event = outbox.save(NotificationOutbox(eventId = "diagnostic-event", eventType = NotificationEventType.ORDER_CREATED,
             aggregateType = "ORDER", aggregateId = "fixture-order", payload = "private-payload-token-and-phone", lockedBy = "private-worker-identity"))
-        val request = requests.save(AccountDeletionRequestRecord(userId = admin.id!!, reason = "private-deletion-reason",
+        val request = requests.save(AccountDeletionRequestRecord(userId = requester.id!!, reason = "private-deletion-reason",
             confirmation = "private-confirmation-text"))
         val paths = listOf("notification-outbox", "notification-outbox/${event.id}", "account-deletion-requests", "account-deletion-requests/${request.id}")
         paths.forEach { path ->
@@ -64,7 +66,7 @@ class AdminDiagnosticReadsHttpTest @Autowired constructor(
     fun queuesAndDetailsAreAdminOnlyAndListLimitIsBounded() {
         repeat(3) { outbox.save(NotificationOutbox(eventId = "event-$it", eventType = NotificationEventType.ORDER_CREATED, aggregateType = "ORDER", aggregateId = "order-$it")) }
         val selected = outbox.findAll().first().id!!
-        val request = requests.save(AccountDeletionRequestRecord(userId = admin.id!!, confirmation = "DELETE"))
+        val request = requests.save(AccountDeletionRequestRecord(userId = requester.id!!, confirmation = "DELETE"))
         val paths = listOf("notification-outbox", "notification-outbox/$selected", "account-deletion-requests", "account-deletion-requests/${request.id}")
         for (path in paths) {
             assertTrue(get(path, null).statusCode() in setOf(401, 403), path)
