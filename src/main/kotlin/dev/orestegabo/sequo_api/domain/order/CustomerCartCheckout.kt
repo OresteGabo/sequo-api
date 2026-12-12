@@ -4,6 +4,7 @@ import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.platform.optionLabel
 import dev.orestegabo.sequo_api.api.ApiErrorResponse
@@ -58,7 +59,13 @@ data class CustomerCheckoutSummary(
     val welcomeCreditAppliedCfa: Int = 0,
 )
 
-data class CheckoutLineSummary(val productName: String, val quantity: Int, val optionLabel: String? = null)
+data class CheckoutLineSummary(
+    val productName: String,
+    val quantity: Int,
+    val optionLabel: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val preparationNote: String? = null,
+)
 
 internal class CheckoutQuoteChanged : RuntimeException()
 
@@ -72,7 +79,6 @@ class CustomerCartCheckoutService(
     private val fulfillment: OrderFulfillmentPersistenceService,
     private val merchants: CommerceMerchantRepository,
     private val commerce: CommerceService,
-    private val merchantStores: dev.orestegabo.sequo_api.domain.store.MerchantStoreService,
     private val benefits: dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitsService,
     paymentProcessor: PaymentProcessor,
     private val pricing: DeliveryPricingService,
@@ -119,7 +125,7 @@ class CustomerCartCheckoutService(
         }
 
         val reviewed = try {
-            merchantStores.lockForNewCheckout(commerce.cart(customerId, includeSaved = false).items.mapNotNull { it.product.merchantId })
+            commerce.lockCheckoutCatalog(customerId)
             quotes.review(customerId, addressId, relayPointId, request.deliveryMode, request.redeemLoyaltyPoints == true)
         } catch (_: IllegalArgumentException) {
             throw CheckoutQuoteChanged()
@@ -149,18 +155,27 @@ class CustomerCartCheckoutService(
                     ProductPhotoEvidence.GenericCatalogImage
                 else -> ProductPhotoEvidence.Missing
             }
+            val measurement = dev.orestegabo.sequo_api.domain.platform.selectedProductMeasurement(product.customizations, item.selections)
+            val chosen = item.selections.flatMap { selection ->
+                val group = product.customizations.firstOrNull { it.id == selection.groupId } ?: return@flatMap emptyList()
+                group.options.filter { it.id in selection.optionIds }.map { group to it }
+            }
+            val packingChoices = chosen.map { (group, option) ->
+                PaidOrderOption(group.type, group.name, option.name)
+            }
+            val packing = if (measurement != null || packingChoices.isNotEmpty()) {
+                PaidOrderLinePacking(measurement?.first, measurement?.second, packingChoices)
+            } else null
             OrderLineRequest(
                 product.id, seller.id, seller.name, product.name, category, item.quantity,
-                dev.orestegabo.sequo_api.domain.platform.priceForProductMeasure(requireNotNull(product.priceCfa),
-                    dev.orestegabo.sequo_api.domain.platform.selectedProductMeasurement(product.customizations, item.selections)?.first) +
+                dev.orestegabo.sequo_api.domain.platform.priceForProductMeasure(requireNotNull(product.priceCfa), measurement?.first) +
                     requireNotNull(item.optionTotalCfa) / item.quantity,
                 negotiatedUnitPriceCfa = item.negotiatedUnitPriceCfa,
                 bargainingLockId = item.bargainingThreadId, photoEvidence = photo, selections = item.selections,
                 relayCategory = dev.orestegabo.sequo_api.domain.relay.catalogRelayCategory(product.category),
-                optionLabel = item.selections.flatMap { selection ->
-                    val group = product.customizations.firstOrNull { it.id == selection.groupId }
-                    group?.options.orEmpty().filter { it.id in selection.optionIds }.map { requireNotNull(group).optionLabel(it) }
-                }.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                optionLabel = chosen.takeIf { it.isNotEmpty() }?.joinToString(", ") { (group, option) -> group.optionLabel(option) },
+                preparationNote = item.preparationNote,
+                packingSnapshot = packing,
             )
         }
         val order = OrderProcessingRequest(
@@ -200,7 +215,7 @@ class CustomerCartCheckoutService(
         checkoutId,
         if (status == PendingPaymentCheckoutStatus.COMPLETED) checkoutId.toOrderId() else null,
         status, amountCfa, paymentProvider, request.relayDestination?.name ?: request.homeDestination?.label, createdAt,
-        request.lines.map { CheckoutLineSummary(it.productName, it.quantity, it.optionLabel) },
+        request.lines.map { CheckoutLineSummary(it.productName, it.quantity, it.optionLabel, it.preparationNote) },
         publicReference = references.referenceOrNull(PublicReferenceKind.CHECKOUT, checkoutId),
         testOrder = dev.orestegabo.sequo_api.domain.testaccess.isNoFundsTestOrder(paymentReference),
         paymentSandbox = paymentReference.startsWith(dev.orestegabo.sequo_api.domain.payment.KKIAPAY_SANDBOX_REFERENCE),

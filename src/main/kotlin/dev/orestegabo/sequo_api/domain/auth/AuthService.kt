@@ -1,6 +1,8 @@
 package dev.orestegabo.sequo_api.domain.auth
 
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.domain.notification.DeviceTokenService
+import dev.orestegabo.sequo_api.domain.notification.NotificationAppFamily
 import dev.orestegabo.sequo_api.domain.referral.CustomerCreditService
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
@@ -124,6 +126,7 @@ class AuthService(
     private val entityManager: jakarta.persistence.EntityManager,
     private val customerCredits: CustomerCreditService,
     private val accountAccess: AccountAccessPolicy,
+    private val pushDevices: DeviceTokenService,
 ) {
     private val secureRandom = SecureRandom()
     private val codeRandom = SecureRandom()
@@ -390,18 +393,23 @@ class AuthService(
 
     @Transactional
     fun logout(refreshToken: String) {
-        userDeviceRepository.findByRefreshTokenHash(tokenService.hash(refreshToken))?.let {
-            it.revokedAt = Instant.now()
-            userDeviceRepository.save(it)
-        }
+        val hash = tokenService.hash(refreshToken)
+        val device = userDeviceRepository.findByRefreshTokenHash(hash) ?: return
+        val userId = device.userId
+        lockAuthenticationUser(userId) ?: return
+        entityManager.refresh(device)
+        if (device.userId != userId || device.refreshTokenHash != hash || device.revokedAt != null) return
+        revokeDeviceSession(device, Instant.now())
     }
 
     @Transactional
     fun logoutAll(userId: String): Int {
-        val devices = userDeviceRepository.findAllByUserIdAndRevokedAtIsNullAndExpiresAtAfter(userId, Instant.now())
+        lockAuthenticationUser(userId) ?: return 0
         val now = Instant.now()
+        val devices = userDeviceRepository.findAllByUserIdAndRevokedAtIsNullAndExpiresAtAfter(userId, now)
         devices.forEach { it.revokedAt = now }
         if (devices.isNotEmpty()) userDeviceRepository.saveAll(devices)
+        pushDevices.revokeMerchantDevices(userId, now)
         return devices.size
     }
 
@@ -430,10 +438,17 @@ class AuthService(
 
     @Transactional
     fun revokeSession(sessionId: String, userId: String): Boolean {
+        lockAuthenticationUser(userId) ?: return false
         val device = userDeviceRepository.findByIdAndUserId(sessionId, userId) ?: return false
-        device.revokedAt = Instant.now()
-        userDeviceRepository.save(device)
+        if (device.revokedAt == null) revokeDeviceSession(device, Instant.now())
         return true
+    }
+
+    private fun revokeDeviceSession(device: UserDevice, at: Instant) {
+        device.revokedAt = at
+        userDeviceRepository.save(device)
+        // The installed Vendor app shares a historical login source with other apps.
+        pushDevices.revokeDevice(device.userId, device.deviceId, NotificationAppFamily.SEQUO_MERCHANT, at)
     }
 
     private fun issueTokensForUser(user: User, provider: AuthProvider, device: DeviceBinding, now: Instant = Instant.now()): AuthTokens? {
@@ -494,6 +509,18 @@ class AuthService(
         entityManager.refresh(it)
     }
 
+    internal data class WorkspaceAccess(val roles: Set<RoleCode>, val memberships: List<MerchantWorkspace>)
+
+    internal fun workspaceAccess(user: User): WorkspaceAccess {
+        val memberships = if (user.active && user.status.canAuthenticate()) {
+            merchantMembershipRepository.findWorkspaceMemberships(requireNotNull(user.id))
+        } else emptyList()
+        val workspaces = memberships.groupBy { it.merchantId }.map { (id, roles) ->
+            MerchantWorkspace(id, requireNotNull(roles.first().merchant).name, roles.map { it.role }.toSet())
+        }.sortedBy { it.merchantId }
+        return WorkspaceAccess(accountRoles(user, memberships), workspaces)
+    }
+
     fun accountSession(user: User, provider: AuthProvider = user.provider, sessionId: String? = null): UserSession {
         val userId = requireNotNull(user.id)
         val memberships = merchantMembershipRepository.findAllByUserIdAndActiveTrue(userId)
@@ -501,12 +528,15 @@ class AuthService(
             userId = userId,
             email = user.email,
             provider = provider,
-            roles = (user.roles + memberships.map { it.role }).toSet().ifEmpty { setOf(RoleCode.CUSTOMER) },
+            roles = accountRoles(user, memberships),
             merchantScopeIds = memberships.map { it.merchantId }.toSet(),
             sessionId = sessionId,
             authorizationVersion = user.authorizationVersion,
         )
     }
+
+    private fun accountRoles(user: User, memberships: List<MerchantMembership>): Set<RoleCode> =
+        (user.roles + memberships.map { it.role }).ifEmpty { setOf(RoleCode.CUSTOMER) }
 
     private fun User.canAuthenticate(): Boolean = accountAccess.canAuthenticate(this)
 

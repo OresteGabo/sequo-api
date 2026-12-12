@@ -26,8 +26,17 @@ class RelayParcelController(
     private val service: RelayParcelApplicationService,
     private val access: RelayOperatorAccess,
     private val operations: RelayPickupOperations,
+    private val riderPickup: RelayRiderPickupService,
     private val references: PublicReferenceRegistry? = null,
 ) {
+    data class ReserveRiderPickupRequest(val customerApproved: Boolean, val reason: String)
+    data class ReleaseToRiderRequest(
+        val missionId: String,
+        val courierId: String,
+        val assignmentAttempt: Long,
+        val proofMetadata: String,
+        val idempotencyKey: String,
+    )
     data class PickupCodeRequest(
         val codeId: String,
         val rawNumericCode: String,
@@ -68,6 +77,7 @@ class RelayParcelController(
     val returnReference: String? = null,
     val relayReference: String? = null,
     val lockerReference: String? = null,
+    val riderPickup: RelayRiderPickupView? = null,
 )
     data class CustodyHistoryEntry(val type: RelayCustodyEventType, val createdAt: Instant, val message: String? = null,
         val id: String? = null, val actorUserId: String? = null,
@@ -97,7 +107,7 @@ class RelayParcelController(
         if (!access.permits(actor, relayPointId)) return@roleRequired ResponseEntity.status(403).build()
         ResponseEntity.ok(
             service.listParcels(ApiInputPolicy.requiredIdentifier(relayPointId, "relayPointId"), status)
-                .map { toResponse(it, references) }
+                .map { toResponse(it, references, riderPickup.view(it, actor)) }
         )
     }
 
@@ -111,8 +121,51 @@ class RelayParcelController(
             if (!access.permits(authenticated, parcel.relayPointId) || (safeRelayPointId != null && parcel.relayPointId != safeRelayPointId)) {
                 return@roleRequired ResponseEntity.status(403).build()
             }
-            ResponseEntity.ok(toResponse(parcel, references))
+            ResponseEntity.ok(toResponse(parcel, references, riderPickup.view(parcel, authenticated)))
         }
+
+    @PostMapping("/{parcelId}/rider-pickup-mission")
+    fun reserveRiderPickup(
+        authentication: Authentication?,
+        @PathVariable parcelId: String,
+        @RequestBody request: ReserveRiderPickupRequest,
+    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOperations) { actor ->
+        riderPickupResponse {
+            riderPickup.reserve(
+                ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"),
+                actor.name,
+                request.customerApproved,
+                ApiInputPolicy.requiredLongText(request.reason, "reason", 1000),
+            )
+        }
+    }
+
+    @PostMapping("/{parcelId}/release-to-rider")
+    fun releaseToRider(
+        authentication: Authentication?,
+        @PathVariable parcelId: String,
+        @RequestBody request: ReleaseToRiderRequest,
+    ): ResponseEntity<Any> = roleRequired(authentication, setOf(RoleCode.RELAY_PARTNER)) { actor ->
+        parcelRequired(actor, parcelId) {
+            riderPickupResponse {
+                require(request.assignmentAttempt > 0) { "assignmentAttempt is required." }
+                val receipt = riderPickup.handoff(
+                    ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"),
+                    ApiInputPolicy.requiredIdentifier(request.missionId, "missionId"),
+                    ApiInputPolicy.requiredIdentifier(request.courierId, "courierId"),
+                    request.assignmentAttempt,
+                    actor.name,
+                    ApiInputPolicy.requiredLongText(request.proofMetadata, "proofMetadata", 1000),
+                    ApiInputPolicy.requiredIdempotencyKey(request.idempotencyKey),
+                )
+                OperationResponse(
+                    toResponse(receipt.parcel, references, riderPickup.view(receipt.parcel, actor)),
+                    pickupCode = null,
+                    eventId = receipt.event?.id,
+                )
+            }
+        }
+    }
 
     @PostMapping("/{parcelId}/pickup-code")
     fun createPickupCode(
@@ -244,6 +297,12 @@ class RelayParcelController(
         else if (!authentication.hasAnyRole(roles)) ResponseEntity.status(403).build()
         else operation(authentication)
 
+    private fun riderPickupResponse(operation: () -> Any): ResponseEntity<Any> = try {
+        ResponseEntity.ok(operation())
+    } catch (failure: RelayRiderPickupException) {
+        ResponseEntity.status(failure.status).body(ErrorResponse(failure.code, requireNotNull(failure.message)))
+    }
+
     data class ErrorResponse(val code: String, val message: String)
 }
 
@@ -258,7 +317,11 @@ private fun RelayParcelServiceResult.toResponse(references: PublicReferenceRegis
     is RelayParcelServiceResult.Rejected -> ResponseEntity.badRequest().body(RelayParcelController.ErrorResponse(rejection.code, rejection.message))
 }
 
-private fun toResponse(parcel: RelayParcel, references: PublicReferenceRegistry? = null) = RelayParcelController.ParcelResponse(
+private fun toResponse(
+    parcel: RelayParcel,
+    references: PublicReferenceRegistry? = null,
+    riderPickup: RelayRiderPickupView? = null,
+) = RelayParcelController.ParcelResponse(
     id = parcel.id,
     publicReference = references.referenceOrNull(PublicReferenceKind.PARCEL, parcel.id),
     orderReference = references.referenceOrNull(PublicReferenceKind.ORDER, parcel.orderId),
@@ -279,6 +342,7 @@ private fun toResponse(parcel: RelayParcel, references: PublicReferenceRegistry?
     createdAt = parcel.createdAt,
     updatedAt = parcel.updatedAt,
     custody = parcel.deadlines(),
+    riderPickup = riderPickup,
     history = parcel.custodyEvents.map { RelayParcelController.CustodyHistoryEntry(it.type, it.createdAt,
         it.metadata.takeIf { _ -> it.type in setOf(RelayCustodyEventType.Review, RelayCustodyEventType.ReturnDropoff, RelayCustodyEventType.Delay) },
         it.id, it.actorUserId, actorReference = references.referenceOrNull(PublicReferenceKind.USER, it.actorUserId)) },

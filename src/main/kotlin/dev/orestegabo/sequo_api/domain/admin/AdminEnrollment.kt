@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import dev.orestegabo.sequo.reference.PublicReferenceKind
+import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.api.ApiErrorResponse
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.*
@@ -69,6 +71,7 @@ class AdminEnrollmentService(
     private val merchants: AdminEnrollmentMerchantRepository, private val couriers: AdminEnrollmentCourierRepository,
     private val changes: AdminEnrollmentChangeRepository, private val commission: MerchantCommissionConfigurationService,
     private val sessions: RefreshSessionRepository, private val entityManager: EntityManager,
+    private val publicReferences: PublicReferenceRegistry,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun user(id: String, actor: String): AdminEnrollmentUserDto? {
@@ -92,6 +95,7 @@ class AdminEnrollmentService(
         entityManager.persist(MerchantStorefrontRecord(merchantId = id, createdAt = at, updatedAt = at))
         entityManager.persist(MerchantMembership(userId = command.user, merchantId = id, role = RoleCode.MERCHANT_OWNER, createdAt = at, updatedAt = at))
         entityManager.flush()
+        publicReferences.reference(PublicReferenceKind.MERCHANT, id)
         // New scope must be obtained by normal authentication, never added to an old token.
         invalidate(target, at)
         val operation = append(command, id, at, name = name)

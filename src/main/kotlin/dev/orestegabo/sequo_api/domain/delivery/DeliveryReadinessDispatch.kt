@@ -37,6 +37,7 @@ class DeliveryReadinessDispatchService(
     private val orders: CustomerOrderRecordRepository,
     private val pending: dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutRepository,
     private val manifests: ConsolidationManifestRepository,
+    private val merchantCancellations: MerchantCancellationRepository,
 ) {
     @Transactional
     fun dispatchReadySubOrders(limit: Int = 50, at: Instant = Instant.now()): DeliveryDispatchRunResult {
@@ -66,6 +67,10 @@ class DeliveryReadinessDispatchService(
             }
             missions.findByMerchantSubOrderId(subOrderId)?.let {
                 existing += deliveryMissionService.missionSnapshot(it)
+                return@forEach
+            }
+            if (merchantCancellations.existsByOrderIdAndOutcome(order.id, MerchantCancellationOutcome.REVIEW_REQUESTED)) {
+                skipped += subOrder.skipped("merchant_cancellation_review_required")
                 return@forEach
             }
             if (subOrders.existsByOrderIdAndResponseDisposition(order.id, MerchantResponseDeadlineService.OPERATIONS_REVIEW_REQUIRED)) {

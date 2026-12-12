@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.order
 
+import com.fasterxml.jackson.annotation.JsonIgnore
 import dev.orestegabo.sequo_api.domain.relay.relayCategory
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
 import dev.orestegabo.sequo_api.domain.payment.PaymentFeature
@@ -77,6 +78,9 @@ data class OrderLineRequest(
     val optionLabel: String? = null,
     val relayCategory: dev.orestegabo.sequo_api.domain.relay.RelayParcelCategory? = null,
     val bargainingLockId: String? = null,
+    val preparationNote: String? = null,
+    @get:JsonIgnore
+    val packingSnapshot: PaidOrderLinePacking? = null,
 ) {
     val effectiveUnitPriceCfa: Int
         get() = negotiatedUnitPriceCfa ?: unitPriceCfa

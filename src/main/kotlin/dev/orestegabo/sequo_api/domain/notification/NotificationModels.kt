@@ -81,10 +81,13 @@ enum class NotificationEventType {
     BARGAINING_ACCEPTED,
     MERCHANT_ACCEPTED_ORDER,
     MERCHANT_REJECTED_ORDER,
+    MERCHANT_CANCELLED_ORDER,
+    MERCHANT_CANCELLATION_REVIEW_REQUESTED,
     MERCHANT_SLA_WARNING,
     ORDER_PREPARING,
     ORDER_READY_FOR_PICKUP,
     RIDER_MISSION_OFFERED,
+    RIDER_MISSION_UPDATED,
     RIDER_ACCEPTED_MISSION,
     RIDER_PICKED_UP,
     RIDER_ARRIVED,
@@ -111,10 +114,13 @@ enum class NotificationPreferenceEventType {
     BARGAINING_ACCEPTED,
     MERCHANT_ACCEPTED_ORDER,
     MERCHANT_REJECTED_ORDER,
+    MERCHANT_CANCELLED_ORDER,
+    MERCHANT_CANCELLATION_REVIEW_REQUESTED,
     MERCHANT_SLA_WARNING,
     ORDER_PREPARING,
     ORDER_READY_FOR_PICKUP,
     RIDER_MISSION_OFFERED,
+    RIDER_MISSION_UPDATED,
     RIDER_ACCEPTED_MISSION,
     RIDER_PICKED_UP,
     RIDER_ARRIVED,
@@ -170,7 +176,7 @@ class DeviceFcmToken(
     @Column(name = "fcm_token_hash", nullable = false, length = 128)
     var fcmTokenHash: String,
 
-    @Column(name = "fcm_token_ciphertext", nullable = false, length = 2000)
+    @Column(name = "fcm_token_ciphertext", nullable = false, length = 6000)
     var fcmTokenCiphertext: String,
 
     @Column(name = "app_version", length = 64)

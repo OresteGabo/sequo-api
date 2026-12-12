@@ -10,10 +10,14 @@ enum class RelayParcelStatus {
     Deposited,
     PickedUp,
     CollectedBySequo,
+    CollectedByCourier,
     Delayed,
     ReturnToSellerReview,
     ReturnedToSeller,
     Problem;
+
+    val hasClearedRelayCustody: Boolean
+        get() = this == PickedUp || this == CollectedBySequo || this == CollectedByCourier || this == ReturnedToSeller
 
     val awaitingPickup: Boolean
         get() = this == Deposited || this == Delayed || this == ReturnToSellerReview
@@ -24,6 +28,8 @@ enum class RelayCustodyEventType {
     Pickup,
     RelayRelease,
     SequoCollection,
+    RiderPickupReserved,
+    RiderCollection,
     ReturnDropoff,
     Problem,
     Delay,
@@ -59,6 +65,7 @@ data class RelayParcel(
     val createdAt: Instant,
     val updatedAt: Instant,
     val feeStartsAt: Instant? = null,
+    val riderPickupMissionId: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "id is required." }

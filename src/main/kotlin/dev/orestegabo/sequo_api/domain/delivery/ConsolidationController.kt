@@ -1,10 +1,12 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
+import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.auth.hasMerchantScope
 import java.time.Instant
+import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.GetMapping
@@ -92,8 +94,9 @@ class ConsolidationController(
         if (!auth.hasAnyRole(RoleGroups.AdminOperations) && auth.name != tracking.customerId) {
             return@authenticated ResponseEntity.status(403).build()
         }
-        if (tracking.tracking == null) return@authenticated ResponseEntity.notFound().build()
-        ResponseEntity.ok(tracking)
+        val finalLeg = tracking.tracking ?: return@authenticated ResponseEntity.notFound().build()
+        ResponseEntity.ok(if (auth.hasAnyRole(RoleGroups.AdminOperations)) tracking
+            else tracking.copy(tracking = finalLeg.customerView()))
     }
 
     @PostMapping("/{manifestId}/seller-packages/{subOrderId}/collected")
@@ -141,6 +144,33 @@ class ConsolidationController(
         )
     }
 
+    @GetMapping("/{manifestId}/final-package-handoff")
+    fun finalPackageHandoff(
+        authentication: Authentication?,
+        @PathVariable manifestId: String,
+    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOperations) {
+        val state = service.finalPackageHandoff(manifestId) ?: return@authenticated ResponseEntity.notFound().build()
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(state)
+    }
+
+    @PostMapping("/{manifestId}/final-package-handoff")
+    fun handoffFinalPackage(
+        authentication: Authentication?,
+        @PathVariable manifestId: String,
+        @RequestBody request: FinalPackageHandoffRequest,
+    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOperations) { actor ->
+        val courierId = ApiInputPolicy.requiredIdentifier(request.courierId, "courierId")
+        val assignmentAttempt = requireNotNull(request.assignmentAttempt) { "assignmentAttempt is required." }
+        val proof = ApiInputPolicy.requiredLongText(request.proofMetadata, "proofMetadata")
+        val state = service.handoffFinalPackage(manifestId, courierId, assignmentAttempt, actor.name, proof)
+            ?: return@authenticated ResponseEntity.status(409).body(
+                DeliveryMissionController.ErrorResponse(
+                    "final_package_handoff_unavailable", "This final package is not ready for handoff to the selected rider.",
+                )
+            )
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(state)
+    }
+
     private fun authenticated(
         authentication: Authentication?,
         roles: Set<RoleCode>,
@@ -155,6 +185,11 @@ class ConsolidationController(
 
     data class ReadyRequest(val merchantId: String, val at: Instant? = null)
     data class CollectedRequest(val at: Instant? = null, val metadata: String = "")
+    data class FinalPackageHandoffRequest(
+        val courierId: String,
+        val assignmentAttempt: Long? = null,
+        val proofMetadata: String = "",
+    )
     data class FinalPackageDispatchRequest(
         val customerDeliveryFeeCfa: Int? = null,
         val courierFeeCfa: Int? = null,

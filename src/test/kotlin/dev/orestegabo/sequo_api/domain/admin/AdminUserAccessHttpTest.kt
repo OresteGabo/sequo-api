@@ -165,7 +165,32 @@ class AdminUserAccessHttpTest @Autowired constructor(
         assertEquals(200, membership(ownerB, RoleCode.MERCHANT_OWNER, true, "add-owner-b").statusCode())
         assertEquals(200, membership(ownerA, RoleCode.MERCHANT_OWNER, false, "remove-replaced-owner").statusCode())
         assertEquals(ownerA.id, merchants.findById(merchant.id).orElseThrow().ownerUserId, "Legal ownership identity is not rewritten")
+        val device = DeviceBinding("removed-staff-device", AppSource.SEQUO_HUB, null)
+        val staffSession = assertNotNull(auth.issueTokensForExistingUser(staff.id!!, staff.provider, device))
+        val ownReads = listOf(
+            "/api/merchant/sub-orders", "/api/merchant/store", "/api/returns/merchant",
+            "/api/settlements/merchant-payouts", "/api/merchant/catalog/products",
+        )
+            .map { "$it?merchantId=${merchant.id}" }
+        for (path in ownReads) assertEquals(200, send(path, staffSession.accessToken).statusCode())
+        val profileBefore = tree(send("/api/auth/me", staffSession.accessToken))
+        assertEquals(listOf(merchant.id), profileBefore["merchantMemberships"].map { it["merchantId"].asText() })
+        val ownerCredential = token(ownerB)
+        assertEquals(403, call("merchant-memberships?merchantId=${merchant.id}", ownerCredential).statusCode())
+        assertEquals(403, call("merchant-memberships/${merchant.id}/${staff.id}/MERCHANT_STAFF", ownerCredential, "PUT",
+            guarded(merchantRevision(), "owner-no-membership-edit", "Ownership does not authorize admin actions") + ("active" to false)).statusCode())
         assertEquals(200, membership(staff, RoleCode.MERCHANT_STAFF, false, "remove-staff-scope").statusCode())
+        assertEquals(401, send("/api/auth/me", staffSession.accessToken).statusCode())
+        assertNull(auth.refreshTokens(staffSession.refreshToken, device.deviceId))
+        val signedBackIn = assertNotNull(auth.issueTokensForExistingUser(staff.id!!, staff.provider, device))
+        assertTrue(tree(send("/api/auth/me", signedBackIn.accessToken))["merchantMemberships"].isEmpty)
+        for (path in ownReads) {
+            assertTrue(send(path, staffSession.accessToken).statusCode() in setOf(401, 403))
+            assertEquals(403, send(path, signedBackIn.accessToken).statusCode())
+        }
+        val write = mapOf("merchantId" to merchant.id, "name" to "Fixture denied product", "basePriceCfa" to 500)
+        assertTrue(send("/api/merchant/catalog/products", staffSession.accessToken, "POST", write).statusCode() in setOf(401, 403))
+        assertEquals(403, send("/api/merchant/catalog/products", signedBackIn.accessToken, "POST", write).statusCode())
         assertFalse(jwt.parseAccessToken(token(staff))!!.merchantScopeIds.contains(merchant.id))
         val history = tree(call("merchant-memberships?merchantId=${merchant.id}", token(admin)))["history"]
         assertTrue(history.any { it["afterValue"].asText().contains("role=MERCHANT_STAFF;active=false") })

@@ -43,6 +43,7 @@ class BargainingCheckoutHttpTest @Autowired constructor(
     private val memberships: MerchantMembershipRepository,
     private val products: CommerceProductRepository,
     private val merchants: CommerceMerchantRepository,
+    private val storefronts: MerchantStorefrontRepository,
     private val addresses: CustomerAddressRepository,
     private val pending: PendingPaymentCheckoutRepository,
     private val bargaining: PersistedBargainingService,
@@ -103,7 +104,7 @@ class BargainingCheckoutHttpTest @Autowired constructor(
         val firstOffer = monetaryOffer(thread)
         denied(action(id, stranger.vendor.token, "COUNTER_OFFER", firstOffer, 1600))
         denied(action(id, fixture.customer.token, "COUNTER_OFFER", firstOffer, 1600))
-        denied(action(id, fixture.vendor.token, "COUNTER_OFFER", "stale-offer-id", 1600))
+        assertError(action(id, fixture.vendor.token, "COUNTER_OFFER", "stale-offer-id", 1600), 409, "bargaining_offer_stale")
         val counterBody = offerBody("COUNTER_OFFER", firstOffer, 1600, "counter-${UUID.randomUUID()}")
         val counterCalls = (1..2).map { CompletableFuture.supplyAsync { call("POST", "/api/bargaining/threads/$id/offers", fixture.vendor.token, counterBody) } }.map { it.join() }
         counterCalls.forEach { assertEquals(200, it.statusCode(), it.body()) }
@@ -111,8 +112,9 @@ class BargainingCheckoutHttpTest @Autowired constructor(
         assertEquals(2, counter["offers"].size())
         assertEquals(1, counter["merchantAttemptsUsed"].asInt())
         assertEquals("CUSTOMER", counter["nextActor"].asText())
-        denied(call("POST", "/api/bargaining/threads/$id/offers", fixture.vendor.token, counterBody.replace("1600", "1700")))
-        denied(action(id, fixture.customer.token, "ACCEPT", firstOffer))
+        assertError(call("POST", "/api/bargaining/threads/$id/offers", fixture.vendor.token,
+            counterBody.replace("1600", "1700")), 409, "bargaining_conflict")
+        assertError(action(id, fixture.customer.token, "ACCEPT", firstOffer), 409, "bargaining_offer_stale")
         val acceptBody = offerBody("ACCEPT", monetaryOffer(counter), null, "accept-${UUID.randomUUID()}")
         val accepted = readPost("/api/bargaining/threads/$id/offers", fixture.customer.token, acceptBody)
         assertEquals("ACCEPTED", accepted["status"].asText())
@@ -177,6 +179,11 @@ class BargainingCheckoutHttpTest @Autowired constructor(
         jdbc.update("update bargaining_threads set expires_at = ? where id = ?", java.sql.Timestamp.from(Instant.now().minusSeconds(1)), id)
         val expiredCart = read("/api/cart", fixture.customer.token)
         assertFalse(expiredCart["items"].single()["available"].asBoolean())
+        val expiredThread = read("/api/bargaining/threads/$id", fixture.vendor.token)
+        assertEquals("EXPIRED", expiredThread.path("status").asText())
+        assertEquals(emptySet(), merchantActions(expiredThread))
+        assertTrue(expiredThread.path("merchantActions").path("pendingOfferId").isNull)
+        assertError(action(id, fixture.customer.token, "ACCEPT", monetaryOffer(counter)), 409, "bargaining_offer_stale")
         assertEquals(400, call("GET", "/api/cart/quote?addressId=${fixture.addressId}", fixture.customer.token).statusCode())
         assertEquals(409, call("POST", "/api/orders/checkouts", fixture.customer.token, checkoutBody(fixture, beforeExpiry)).statusCode())
         assertEquals(1, pending.findByCustomerIdOrderByCreatedAtDesc(fixture.customer.id).size)
@@ -258,6 +265,267 @@ class BargainingCheckoutHttpTest @Autowired constructor(
     }
 
     @Test
+    fun privateWholeCfaFloorUsesScopedRevisionAndIsOmittedFromBuyerReads() {
+        val fixture = fixture()
+        val stranger = fixture()
+        val inventory = "/api/merchant/catalog/products?merchantId=${fixture.merchantId}"
+        val publicProduct = "/api/catalog/products/${fixture.productId}"
+        val threads = "/api/bargaining/threads"
+        val revision = read(inventory, fixture.vendor.token).single().path("revision").asLong()
+        val saved = parse(settings(fixture, revision, "bargainFloorCfa" to 1437))
+        val savedRevision = saved.path("revision").asLong()
+        assertTrue(savedRevision > revision)
+        assertEquals(1437, saved.path("bargainFloorCfa").asInt())
+        assertEquals(1437, read(inventory, fixture.vendor.token).single().path("bargainFloorCfa").asInt())
+
+        assertEquals(403, call("GET", inventory, stranger.vendor.token).statusCode())
+        assertEquals(403, call("GET", inventory, fixture.customer.token).statusCode())
+        val scope = "/api/merchant/catalog/products/${fixture.productId}?merchantId=${fixture.merchantId}"
+        assertEquals(403, call("PATCH", scope, stranger.vendor.token, """{"bargainFloorCfa":1}""").statusCode())
+        assertEquals(403, call("PATCH", scope, fixture.customer.token, """{"bargainFloorCfa":1}""").statusCode())
+        assertError(settings(fixture, revision, "bargainFloorCfa" to 100), 409, "catalog_product_stale")
+        assertError(settings(fixture, savedRevision, "bargainFloorCfa" to -1), 400, "invalid_request")
+        assertError(settings(fixture, savedRevision, "bargainFloorCfa" to 14.37), 400, "malformed_json")
+
+        val home = parse(call("GET", "/api/catalog/home"))
+        val shop = "/api/catalog/merchants/${fixture.merchantId}"
+        val publicListings = listOf(
+            home.path("products").first { it.path("id").asText() == fixture.productId },
+            home.path("merchants").first { it.path("id").asText() == fixture.merchantId }.path("products").single(),
+            parse(call("GET", shop)).path("products").single(),
+            parse(call("GET", publicProduct)),
+            read("/api/catalog/products?merchantId=${fixture.merchantId}&includeArchived=true", fixture.customer.token).single(),
+            read("/api/catalog/products?merchantId=${fixture.merchantId}&includeArchived=true", stranger.vendor.token).single(),
+        )
+        for (listing in publicListings) {
+            assertTrue(listing.path("bargainingEnabled").asBoolean())
+            assertFalse(listing.hasNonNull("bargainFloorCfa"), listing.toString())
+        }
+
+        val belowFloor = assertError(call("POST", threads, fixture.customer.token, proposal(fixture, 1400)), 400, "bargaining_offer_invalid")
+        val abovePrice = assertError(call("POST", threads, fixture.customer.token, proposal(fixture, 2000)), 400, "bargaining_offer_invalid")
+        assertEquals(belowFloor, abovePrice)
+        assertFalse(belowFloor.toString().contains("floor", ignoreCase = true))
+        assertFalse(belowFloor.toString().contains("1437"))
+        assertTrue(read(threads, fixture.customer.token).isEmpty)
+        putCart(fixture, null)
+        assertFalse(read("/api/cart", fixture.customer.token).path("items").single().path("product").hasNonNull("bargainFloorCfa"))
+
+        val cleared = parse(settings(fixture, savedRevision, "clearFields" to listOf("bargainFloorCfa")))
+        assertTrue(cleared.path("bargainFloorCfa").isNull)
+        assertTrue(cleared.path("revision").asLong() > savedRevision)
+        assertTrue(cleared.path("bargainingEnabled").asBoolean())
+        val first = open(fixture, 1400)
+        assertEquals(1, first.path("customerAttemptsUsed").asInt())
+        assertFalse(first.has("bargainFloorCfa"))
+        assertFalse(read("$threads/${first.path("id").asText()}", fixture.customer.token).has("bargainFloorCfa"))
+    }
+
+    @Test
+    fun publicBargainingHintAndNewProposalRequireAFeasiblePublishedOffer() {
+        val fixture = fixture()
+        val inventory = "/api/merchant/catalog/products?merchantId=${fixture.merchantId}"
+        val product = "/api/catalog/products/${fixture.productId}"
+        val threads = "/api/bargaining/threads"
+        val revision = read(inventory, fixture.vendor.token).single().path("revision").asLong()
+        val first = open(fixture, 1500)
+        val threadId = first.path("id").asText()
+        putCart(fixture, null)
+
+        val infeasible = parse(settings(fixture, revision, "bargainFloorCfa" to 2000))
+        assertTrue(infeasible.path("bargainingEnabled").asBoolean())
+        assertFalse(parse(call("GET", product)).path("bargainingEnabled").asBoolean())
+        assertError(call("POST", threads, fixture.customer.token, proposal(fixture, 1500)), 400, "bargaining_unavailable")
+        assertError(action(threadId, fixture.vendor.token, "ACCEPT", monetaryOffer(first)), 400, "bargaining_offer_invalid")
+        val rejected = parse(action(threadId, fixture.vendor.token, "REJECT", monetaryOffer(first)))
+        assertEquals("REJECTED", rejected.path("status").asText())
+        assertEquals(2, rejected.path("offers").size())
+
+        val oneFranc = parse(settings(fixture, infeasible.path("revision").asLong(),
+            "basePriceCfa" to 1, "clearFields" to listOf("bargainFloorCfa")))
+        assertFalse(parse(call("GET", product)).path("bargainingEnabled").asBoolean())
+        assertError(call("POST", threads, fixture.customer.token, proposal(fixture, 1)), 400, "bargaining_unavailable")
+
+        val soldOut = parse(settings(fixture, oneFranc.path("revision").asLong(), "basePriceCfa" to 2000, "outOfStock" to true))
+        assertFalse(parse(call("GET", product)).path("bargainingEnabled").asBoolean())
+        assertError(call("POST", threads, fixture.customer.token, proposal(fixture, 1500)), 400, "product_out_of_stock")
+
+        parse(settings(fixture, soldOut.path("revision").asLong(), "outOfStock" to false))
+        val resumed = open(fixture, 1500)
+        assertEquals(threadId, resumed.path("id").asText())
+        assertEquals(2, resumed.path("customerAttemptsUsed").asInt())
+        storefronts.saveAndFlush(MerchantStorefrontRecord(merchantId = fixture.merchantId, active = false))
+        assertEquals(404, call("GET", product).statusCode())
+        assertError(call("POST", threads, fixture.customer.token, proposal(fixture, 1500)), 400, "bargaining_unavailable")
+        assertError(action(threadId, fixture.vendor.token, "ACCEPT", monetaryOffer(resumed)), 400, "bargaining_unavailable")
+        val history = read("$threads/$threadId", fixture.customer.token)
+        assertFalse(history.path("bargainingEnabled").asBoolean())
+        assertEquals("OPEN", history.path("status").asText())
+        assertEquals(resumed.path("offers").map { it.path("id") }, history.path("offers").map { it.path("id") })
+        assertFalse(read("/api/cart", fixture.customer.token).path("items").single().path("product").path("bargainingEnabled").asBoolean())
+    }
+
+    @Test
+    fun disablingBargainingFreezesOpenThreadsAndPreservesAnExistingPriceLock() {
+        val fixture = fixture()
+        val anotherCustomer = account(RoleCode.CUSTOMER)
+        val threads = "/api/bargaining/threads"
+        val offered = open(fixture, 1500)
+        val acceptedId = offered.path("id").asText()
+        val accepted = parse(action(acceptedId, fixture.vendor.token, "ACCEPT", monetaryOffer(offered)))
+        assertEquals("ACCEPTED", accepted.path("status").asText())
+        val secondProposal = proposal(fixture, 1400)
+        val second = readPost(threads, anotherCustomer.token, secondProposal)
+        val openId = second.path("id").asText()
+        val inventory = "/api/merchant/catalog/products?merchantId=${fixture.merchantId}"
+        val revision = read(inventory, fixture.vendor.token).single().path("revision").asLong()
+        val disabled = parse(settings(fixture, revision, "bargainingEnabled" to false, "bargainFloorCfa" to 1700))
+
+        val paused = readPost(threads, anotherCustomer.token, secondProposal)
+        assertEquals(openId, paused.path("id").asText())
+        assertEquals("OPEN", paused.path("status").asText())
+        assertFalse(paused.path("bargainingEnabled").asBoolean())
+        assertEquals(1, paused.path("offers").size())
+        assertError(action(openId, fixture.vendor.token, "ACCEPT", monetaryOffer(paused)), 400, "bargaining_unavailable")
+        assertError(action(openId, fixture.vendor.token, "COUNTER_OFFER", monetaryOffer(paused), 1800), 400, "bargaining_unavailable")
+
+        val locked = read("$threads/$acceptedId", fixture.customer.token)
+        assertFalse(locked.path("bargainingEnabled").asBoolean())
+        assertFalse(locked.has("bargainFloorCfa"))
+        assertEquals("ACCEPTED", locked.path("status").asText())
+        assertEquals(1500, locked.path("acceptedPriceCfa").asInt())
+        assertEquals(Instant.parse(accepted.path("expiresAt").asText()).epochSecond, Instant.parse(locked.path("expiresAt").asText()).epochSecond)
+        putCart(fixture, acceptedId)
+        val reviewed = quote(fixture)
+        assertEquals(3000, reviewed.path("productTotalCfa").asInt())
+        val submitted = call("POST", "/api/orders/checkouts", fixture.customer.token, checkoutBody(fixture, reviewed))
+        assertEquals(202, submitted.statusCode(), submitted.body())
+        val checkoutId = json.readTree(submitted.body()).path("checkoutId").asText()
+        val line = json.readTree(pending.findById(checkoutId).orElseThrow().requestPayload).path("lines").single()
+        assertEquals(1500, line.path("negotiatedUnitPriceCfa").asInt())
+
+        val enabled = parse(settings(fixture, disabled.path("revision").asLong(), "bargainingEnabled" to true))
+        assertEquals(1700, enabled.path("bargainFloorCfa").asInt())
+        val resumed = read("$threads/$openId", anotherCustomer.token)
+        assertTrue(resumed.path("bargainingEnabled").asBoolean())
+        assertEquals("MERCHANT", resumed.path("nextActor").asText())
+        assertEquals(monetaryOffer(paused), monetaryOffer(resumed))
+        assertError(action(openId, fixture.vendor.token, "ACCEPT", monetaryOffer(resumed)), 400, "bargaining_offer_invalid")
+        val counter = parse(action(openId, fixture.vendor.token, "COUNTER_OFFER", monetaryOffer(resumed), 1800))
+        assertEquals(1, counter.path("customerAttemptsUsed").asInt())
+        assertEquals(1, counter.path("merchantAttemptsUsed").asInt())
+        assertEquals(2, counter.path("offers").size())
+
+        putCart(fixture, acceptedId)
+        parse(settings(fixture, enabled.path("revision").asLong(), "basePriceCfa" to 1499))
+        val unavailable = read("/api/cart", fixture.customer.token).path("items").single()
+        assertFalse(unavailable.path("available").asBoolean())
+        assertFalse(unavailable.hasNonNull("negotiatedUnitPriceCfa"))
+        assertEquals(400, call("GET", "/api/cart/quote?addressId=${fixture.addressId}", fixture.customer.token).statusCode())
+    }
+
+    @Test
+    fun authorizedMerchantReceivesCurrentActionCapabilitiesWithoutChangingTheBuyerView() {
+        val fixture = fixture()
+        val staff = account(RoleCode.MERCHANT_STAFF, fixture.merchantId)
+        val stranger = fixture()
+        val buyerThread = open(fixture, 1500)
+        val id = buyerThread.path("id").asText()
+        val detail = "/api/bargaining/threads/$id"
+        val firstOffer = monetaryOffer(buyerThread)
+
+        assertFalse(buyerThread.has("merchantActions"))
+        assertFalse(read(detail, fixture.customer.token).has("merchantActions"))
+        assertEquals(403, call("GET", detail, stranger.vendor.token).statusCode())
+        assertEquals(403, call("GET", "/api/bargaining/threads?merchantId=${fixture.merchantId}", stranger.vendor.token).statusCode())
+        assertEquals(403, action(id, stranger.vendor.token, "ACCEPT", firstOffer).statusCode())
+        val sellerViews = listOf(
+            read(detail, staff.token),
+            read(detail, fixture.vendor.token),
+            read("/api/bargaining/threads?merchantId=${fixture.merchantId}", fixture.vendor.token).single(),
+        )
+        for (seller in sellerViews) {
+            assertEquals("MERCHANT", seller.path("nextActor").asText())
+            assertEquals(firstOffer, seller.path("merchantActions").path("pendingOfferId").asText())
+            assertEquals(setOf("ACCEPT", "REJECT", "COUNTER_OFFER", "MESSAGE"), merchantActions(seller))
+        }
+
+        val decimal = """{"offerType":"COUNTER_OFFER","amountCfa":1600.5,"expectedOfferId":"$firstOffer"}"""
+        assertError(call("POST", "$detail/offers", staff.token, decimal), 400, "malformed_json")
+        assertError(action(id, staff.token, "ACCEPT", null), 400, "invalid_request")
+
+        val inventory = "/api/merchant/catalog/products?merchantId=${fixture.merchantId}"
+        val revision = read(inventory, fixture.vendor.token).single().path("revision").asLong()
+        val raised = parse(settings(fixture, revision, "bargainFloorCfa" to 1600))
+        val current = read(detail, staff.token)
+        assertEquals(firstOffer, current.path("merchantActions").path("pendingOfferId").asText())
+        assertEquals(setOf("REJECT", "COUNTER_OFFER", "MESSAGE"), merchantActions(current))
+        assertError(action(id, staff.token, "ACCEPT", firstOffer), 400, "bargaining_offer_invalid")
+        assertEquals(1, current.path("offers").size())
+        assertFalse(read(detail, fixture.customer.token).has("bargainFloorCfa"))
+
+        val entirelyUnavailable = parse(settings(fixture, raised.path("revision").asLong(), "bargainFloorCfa" to 2000))
+        assertEquals(setOf("REJECT", "MESSAGE"), merchantActions(read(detail, staff.token)))
+        val disabled = parse(settings(fixture, entirelyUnavailable.path("revision").asLong(), "bargainingEnabled" to false))
+        val paused = read(detail, staff.token)
+        assertEquals(firstOffer, paused.path("merchantActions").path("pendingOfferId").asText())
+        assertEquals(emptySet(), merchantActions(paused))
+        assertError(action(id, staff.token, "REJECT", firstOffer), 400, "bargaining_unavailable")
+
+        parse(settings(fixture, disabled.path("revision").asLong(), "bargainingEnabled" to true))
+        val rejected = parse(action(id, staff.token, "REJECT", firstOffer))
+        assertEquals("REJECTED", rejected.path("status").asText())
+        assertEquals(setOf("MESSAGE"), merchantActions(rejected))
+        assertTrue(rejected.path("merchantActions").path("pendingOfferId").isNull)
+        assertEquals(1, rejected.path("customerAttemptsUsed").asInt())
+        assertEquals(0, rejected.path("merchantAttemptsUsed").asInt())
+    }
+
+    @Test
+    fun simultaneousSellerRepliesApplyOneActionAndExactRetryReturnsTheServerThread() {
+        val fixture = fixture()
+        val initial = open(fixture, 1400)
+        val id = initial.path("id").asText()
+        val detail = "/api/bargaining/threads/$id"
+        val firstOffer = monetaryOffer(initial)
+        val message = """{"offerType":"MESSAGE","message":"Bonjour","idempotencyKey":"note-${UUID.randomUUID()}"}"""
+        val withMessage = readPost("$detail/offers", fixture.vendor.token, message)
+        assertEquals(firstOffer, withMessage.path("merchantActions").path("pendingOfferId").asText())
+        assertEquals(2, withMessage.path("offers").size())
+        val replies = listOf(
+            offerBody("ACCEPT", firstOffer, null, "concurrent-accept-${UUID.randomUUID()}"),
+            offerBody("COUNTER_OFFER", firstOffer, 1600, "concurrent-counter-${UUID.randomUUID()}"),
+        )
+        val tasks = replies.map { body ->
+            CompletableFuture.supplyAsync { body to call("POST", "$detail/offers", fixture.vendor.token, body) }
+        }
+        val completed = tasks.map { it.join() }
+        val (winnerBody, winnerResponse) = completed.single { (_, response) -> response.statusCode() == 200 }
+        assertError(completed.single { (_, response) -> response.statusCode() != 200 }.second, 409, "bargaining_offer_stale")
+        val winner = parse(winnerResponse)
+        val retry = readPost("$detail/offers", fixture.vendor.token, winnerBody)
+        assertEquals(winner.path("offers").map { it.path("id") }, retry.path("offers").map { it.path("id") })
+        assertEquals(read(detail, fixture.vendor.token), retry)
+        assertEquals(3, retry.path("offers").size())
+        val reusedKey = json.readTree(winnerBody).path("idempotencyKey").asText()
+        assertError(call("POST", "$detail/offers", fixture.vendor.token,
+            offerBody("REJECT", firstOffer, null, reusedKey)), 409, "bargaining_conflict")
+
+        if (retry.path("status").asText() == "ACCEPTED") {
+            assertEquals(1400, retry.path("acceptedPriceCfa").asInt())
+            assertEquals(emptySet(), merchantActions(retry))
+            assertTrue(retry.path("merchantActions").path("pendingOfferId").isNull)
+            assertEquals(0, retry.path("merchantAttemptsUsed").asInt())
+        } else {
+            assertEquals("CUSTOMER", retry.path("nextActor").asText())
+            assertEquals(1600, retry.path("lastOfferCfa").asInt())
+            assertEquals(setOf("MESSAGE"), merchantActions(retry))
+            assertEquals(monetaryOffer(retry), retry.path("merchantActions").path("pendingOfferId").asText())
+            assertEquals(1, retry.path("merchantAttemptsUsed").asInt())
+        }
+    }
+
+    @Test
     fun concurrentMerchantRetryKeyCannotApplyDifferentCountersToTwoCustomers() {
         val fixture = fixture()
         val anotherCustomer = account(RoleCode.CUSTOMER)
@@ -271,7 +539,7 @@ class BargainingCheckoutHttpTest @Autowired constructor(
                 offerBody("COUNTER_OFFER", monetaryOffer(thread), 1600, key))
         } }.map { it.join() }
         assertEquals(1, responses.count { it.statusCode() == 200 }, responses.map { it.statusCode() to it.body() }.toString())
-        assertEquals(1, responses.count { it.statusCode() in setOf(400, 409) }, responses.map { it.statusCode() to it.body() }.toString())
+        assertError(responses.single { it.statusCode() != 200 }, 409, "bargaining_conflict")
         val reloaded = threads.map { read("/api/bargaining/threads/${it["id"].asText()}", fixture.vendor.token) }
         assertEquals(1, reloaded.sumOf { it["offers"].count { offer -> offer["offerType"].asText() == "COUNTER_OFFER" } })
         assertEquals(1, reloaded.sumOf { it["merchantAttemptsUsed"].asInt() })
@@ -329,6 +597,21 @@ class BargainingCheckoutHttpTest @Autowired constructor(
             assertEquals(expectedMessage, response.body?.message)
             assertNull(pending.findById(checkoutId).orElse(null))
         }
+    }
+
+    private fun merchantActions(thread: JsonNode): Set<String> =
+        thread.path("merchantActions").path("allowedActions").also { assertTrue(it.isArray) }.map { it.asText() }.toSet()
+
+    private fun settings(fixture: Fixture, revision: Long, vararg fields: Pair<String, Any>): HttpResponse<String> =
+        call("PATCH", "/api/merchant/catalog/products/${fixture.productId}?merchantId=${fixture.merchantId}", fixture.vendor.token,
+            json.writeValueAsString(mapOf("expectedRevision" to revision) + fields))
+
+    private fun proposal(fixture: Fixture, amount: Int): String =
+        """{"productId":"${fixture.productId}","amountCfa":$amount,"idempotencyKey":"open-${UUID.randomUUID()}"}"""
+
+    private fun assertError(response: HttpResponse<String>, status: Int, code: String): JsonNode {
+        assertEquals(status, response.statusCode(), response.body())
+        return json.readTree(response.body()).also { assertEquals(code, it.path("code").asText(), response.body()) }
     }
 
     private fun open(fixture: Fixture, amount: Int) = readPost("/api/bargaining/threads", fixture.customer.token,

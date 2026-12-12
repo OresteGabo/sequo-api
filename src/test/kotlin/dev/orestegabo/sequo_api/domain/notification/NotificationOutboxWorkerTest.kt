@@ -66,10 +66,11 @@ class NotificationOutboxWorkerTest @Autowired constructor(
 
         assertEquals(1, result.scannedEvents)
         assertEquals(1, result.claimedEvents)
-        assertEquals(3, result.dispatchedMessages)
+        assertEquals(2, result.dispatchedMessages)
         assertEquals(listOf("worker-payment-confirmed"), result.sentEventIds)
         assertEquals(NotificationOutboxStatus.SENT, outboxRepository.findByEventId("worker-payment-confirmed")?.status)
-        assertEquals(3, messageRepository.count())
+        assertEquals(2, messageRepository.count())
+        assertTrue(messageRepository.findByRecipientUserIdOrderByCreatedAtDesc(merchantId).isEmpty())
 
         val customerMessage = messageRepository.findByRecipientUserIdOrderByCreatedAtDesc(customerId).single()
         assertEquals("Payment received", customerMessage.title)

@@ -137,7 +137,7 @@ class AdminRelayAdministrationService(
         require(slot.relayPointId == id) { "Logical slot belongs to another relay site." }
         fresh(slot.updatedAt, request.expectedUpdatedAt)
         require(slot.status != HubLockerStatus.OCCUPIED && parcels.findByRelayPointIdOrderByUpdatedAtDesc(id).none {
-            it.lockerId == slotId && it.status !in setOf(RelayParcelStatus.PickedUp, RelayParcelStatus.ReturnedToSeller, RelayParcelStatus.CollectedBySequo)
+            it.lockerId == slotId && !it.status.hasClearedRelayCustody
         }) { "Current custody must be resolved through pickup or collection before changing this slot." }
         val before = slotState(slot)
         slot.status = status; slot.availabilityReason = if (status == HubLockerStatus.MAINTENANCE) HubLockerAvailabilityReason.OTHER else HubLockerAvailabilityReason.OPERATOR_CONFIRMED_AVAILABLE

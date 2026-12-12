@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.settlement
 
+import dev.orestegabo.sequo_api.domain.auth.MerchantMembership
+import dev.orestegabo.sequo_api.domain.auth.MerchantMembershipRepository
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.JwtAuthenticationDetails
 import dev.orestegabo.sequo_api.domain.auth.toGrantedAuthority
@@ -19,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional
 class SettlementControllerTest @Autowired constructor(
     private val controller: SettlementController,
     private val service: SettlementPersistenceService,
+    private val memberships: MerchantMembershipRepository,
 ) {
     private val receivedAt = Instant.parse("2026-09-08T09:00:00Z")
 
@@ -27,6 +30,7 @@ class SettlementControllerTest @Autowired constructor(
         seedPayout("settlement-ctrl-own", "merchant-settlement-1", activeReturnHold = false)
 
         val owner = auth("merchant-settlement-1", RoleCode.MERCHANT_OWNER)
+        memberships.save(MerchantMembership(userId = owner.name, merchantId = "merchant-settlement-1", role = RoleCode.MERCHANT_OWNER))
         val otherMerchant = auth("merchant-settlement-2", RoleCode.MERCHANT_OWNER)
         val customer = auth("customer-settlement", RoleCode.CUSTOMER)
 
@@ -61,6 +65,7 @@ class SettlementControllerTest @Autowired constructor(
         seedPayout("settlement-ctrl-scoped", "merchant-settlement-scoped", activeReturnHold = false)
         val scopedStaff = auth("staff-settlement-1", RoleCode.MERCHANT_STAFF, merchantScopes = setOf("merchant-settlement-scoped"))
         val unscopedStaff = auth("staff-settlement-2", RoleCode.MERCHANT_STAFF, merchantScopes = setOf("merchant-other"))
+        memberships.save(MerchantMembership(userId = scopedStaff.name, merchantId = "merchant-settlement-scoped", role = RoleCode.MERCHANT_STAFF))
 
         val scoped = controller.merchantPayouts(scopedStaff, "merchant-settlement-scoped", null)
         val unscoped = controller.merchantPayouts(unscopedStaff, "merchant-settlement-scoped", null)

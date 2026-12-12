@@ -23,9 +23,11 @@ private const val V72 = "V72__link_existing_offers_to_shared_essentials.sql"
 private const val V73 = "V73__kkiapay_checkout_sessions.sql"
 private const val V74 = "V74__catalog_delivery_profiles.sql"
 private const val V76 = "V76__customer_loyalty_points.sql"
+private const val V81 = "V81__merchant_storefront_public_profile.sql"
+private const val V82 = "V82__storefront_image_payloads.sql"
 private val h2CompatibilityScripts = setOf(
     V51, "V64__persistent_activity_journal.sql", "V65__owner_directory_operations.sql",
-    "V66__partner_applications_and_onboarding.sql", V70, V71, V72, V73, V74, V76,
+    "V66__partner_applications_and_onboarding.sql", V70, V71, V72, V73, V74, V76, V81, V82,
 )
 
 /** Test classpath only: adapt PostgreSQL syntax while retaining original migration checksums.
@@ -61,6 +63,8 @@ class H2V51FlywayCompatibility {
                     V51 -> adaptH2AddColumns(sql, "payment_webhook_events", expectedSeparators = 2)
                     V74 -> adaptH2AddColumns(sql, "products", expectedSeparators = 1)
                     V76 -> adaptH2AddColumns(sql, "delivery_benefit_applications", expectedSeparators = 1)
+                    V81 -> adaptH2AddColumns(sql, "merchant_storefronts", expectedSeparators = 4)
+                    V82 -> sql.replace("created_at timestamptz not null", "created_at timestamp with time zone not null")
                     else -> adaptH2AppendOnlyJournal(filename, sql)
                 }
                 val executable = object : LoadableResource() {

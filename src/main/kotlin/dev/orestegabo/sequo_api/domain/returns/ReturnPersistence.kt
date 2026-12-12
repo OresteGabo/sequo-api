@@ -13,7 +13,11 @@ import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.order.OrderProductCategory
+import dev.orestegabo.sequo_api.domain.order.OrderRoute
 import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
+import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualRecord
+import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualRecordRepository
+import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutStatus
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.EnumType
@@ -92,7 +96,7 @@ interface ReturnRequestRecordRepository : JpaRepository<ReturnRequestRecord, Str
     fun findAllByOrderByUpdatedAtAsc(): List<ReturnRequestRecord>
     fun countByStatusIn(statuses: Collection<ReturnStatus>): Long
     fun countByStatusAndInspectionDecisionIsNull(status: ReturnStatus): Long
-    @org.springframework.data.jpa.repository.Query("select distinct r from ReturnRequestRecord r, CustomerOrderLineRecord l where r.orderId = l.orderId and l.sellerId = :merchantId order by r.updatedAt asc")
+    @org.springframework.data.jpa.repository.Query("select distinct r from ReturnRequestRecord r, CustomerOrderLineRecord l where r.orderId = l.orderId and l.sellerId = :merchantId order by r.updatedAt desc, r.id asc")
     fun findForMerchant(merchantId: String): List<ReturnRequestRecord>
 }
 
@@ -210,6 +214,7 @@ class ReturnPersistenceService(
     @org.springframework.beans.factory.annotation.Qualifier("returnClock") private val clock: java.time.Clock,
     private val relayEligibility: dev.orestegabo.sequo_api.domain.relay.RelayOrderEligibilityService,
     private val relayAvailability: dev.orestegabo.sequo_api.domain.relay.RelayAvailabilityService,
+    private val merchantPayouts: MerchantPayoutAccrualRecordRepository,
     private val entityManager: jakarta.persistence.EntityManager,
     private val references: PublicReferenceRegistry? = null,
 ) {
@@ -241,22 +246,29 @@ class ReturnPersistenceService(
     fun customerEligibility(customerId: String, orderId: String): CustomerReturnEligibility {
         val order = ownedOrder(customerId, orderId)
         val existing = returns.findByOrderIdOrderByCreatedAtDesc(orderId).firstOrNull()
-        val now = clock.instant()
+        val eligibility = returnEligibility(order, hasExistingReturn = existing != null, evaluatedAt = clock.instant())
+        val rejection = eligibility.rejection
+        val plan = plan(order)
+        return CustomerReturnEligibility(orderId, rejection == null, rejection?.code, rejection?.message,
+            order.deliveredAt, eligibility.deadline, existing?.id, plan.method, plan.instructions, plan.points,
+            orderReference = references.referenceOrNull(PublicReferenceKind.ORDER, orderId),
+            existingReturnReference = references.referenceOrNull(PublicReferenceKind.RETURN, existing?.id))
+    }
+
+    private data class ReturnEligibility(val deadline: Instant?, val rejection: ReturnRejection?)
+
+    private fun returnEligibility(order: CustomerOrderRecord, hasExistingReturn: Boolean, evaluatedAt: Instant): ReturnEligibility {
         val deadline = order.deliveredAt?.plus(policy.window)
         val rejection = when {
-            existing != null -> ReturnRejection("return_already_requested", "A return is already recorded for this order.")
+            hasExistingReturn -> ReturnRejection("return_already_requested", "A return is already recorded for this order.")
             order.paymentStatus != dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus.Validated ||
                 order.orderStatus != CustomerOrderStatus.DELIVERED || order.deliveredAt == null -> ReturnRejection("order_not_delivered", "Only paid delivered orders can be returned.")
-            now.isBefore(order.deliveredAt) -> ReturnRejection("invalid_return_time", "The recorded delivery time requires review.")
-            now.isAfter(requireNotNull(deadline)) -> ReturnRejection("return_window_expired", "The return request window has expired.")
+            evaluatedAt.isBefore(order.deliveredAt) -> ReturnRejection("invalid_return_time", "The recorded delivery time requires review.")
+            evaluatedAt.isAfter(requireNotNull(deadline)) -> ReturnRejection("return_window_expired", "The return request window has expired.")
             !productPolicyAllows(order) -> ReturnRejection("item_not_returnable", "The configured return policy excludes an item in this order. Contact SEQUO for review.")
             else -> null
         }
-        val plan = plan(order)
-        return CustomerReturnEligibility(orderId, rejection == null, rejection?.code, rejection?.message,
-            order.deliveredAt, deadline, existing?.id, plan.method, plan.instructions, plan.points,
-            orderReference = references.referenceOrNull(PublicReferenceKind.ORDER, orderId),
-            existingReturnReference = references.referenceOrNull(PublicReferenceKind.RETURN, existing?.id))
+        return ReturnEligibility(deadline, rejection)
     }
 
     /** Existence/scope predicate only; it never issues or reveals an intake credential. */
@@ -555,17 +567,75 @@ class ReturnPersistenceService(
     @Transactional(readOnly = true)
     fun listAll(): List<ReturnRequestSnapshot> = returns.findAllByOrderByUpdatedAtAsc().map { it.toSnapshot(references) }
 
-    @Transactional(readOnly = true)
-    fun listForMerchant(merchantId: String): List<MerchantReturnSnapshot> = returns.findForMerchant(merchantId).map { record ->
-        val order = orders.findById(record.orderId).orElseThrow()
-        MerchantReturnSnapshot(record.id, record.orderId, record.status, record.createdAt, record.droppedAt,
-            record.collectedBySequoAt, record.receivedBySequoAt, record.inspectionDecision,
-            if (record.refundInstructionId != null) "REQUESTED" else if (record.status == ReturnStatus.RefundPending || record.refundIdempotencyKey != null) "LEGACY_REVIEW_REQUIRED" else "NOT_INSTRUCTED",
-            if (record.refundInstructionId != null) "NOT_SUBMITTED" else "UNCONFIRMED", order.paymentStatus.name,
-            orderLines.findByOrderIdAndSellerIdOrderByLineIndexAsc(record.orderId, merchantId).map {
-                MerchantReturnLine(it.productId, it.productName, it.quantity)
-            }, publicReference = references.referenceOrNull(PublicReferenceKind.RETURN, record.id),
-            orderReference = references.referenceOrNull(PublicReferenceKind.ORDER, record.orderId))
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    fun listForMerchant(merchantId: String): List<MerchantReturnSnapshot> {
+        val records = returns.findForMerchant(merchantId)
+        if (records.isEmpty()) return emptyList()
+        val orderIds = records.map { it.orderId }.distinct()
+        val payouts = merchantPayouts.findByMerchantIdAndOrderIdIn(merchantId, orderIds).groupBy { it.orderId }
+        val evaluatedAt = clock.instant()
+        return records.map { record ->
+            val order = orders.findById(record.orderId).orElseThrow()
+            val eligibility = returnEligibility(order, hasExistingReturn = true, evaluatedAt = evaluatedAt)
+            val sellerCoordinates = order.route == OrderRoute.Pickup &&
+                policy.clickAndCollectMode == ClickAndCollectReturnMode.SELLER_MANAGED &&
+                record.status == ReturnStatus.Requested
+            val custodyState = record.merchantCustody(sellerCoordinates)
+            MerchantReturnSnapshot(
+                id = record.id,
+                orderId = record.orderId,
+                status = record.status,
+                requestedAt = record.createdAt,
+                droppedAt = record.droppedAt,
+                collectedBySequoAt = record.collectedBySequoAt,
+                receivedBySequoAt = record.receivedBySequoAt,
+                inspectionDecision = record.inspectionDecision,
+                refundInstructionState = when {
+                    record.refundInstructionId != null -> "REQUESTED"
+                    record.status == ReturnStatus.RefundPending || record.refundIdempotencyKey != null -> "LEGACY_REVIEW_REQUIRED"
+                    else -> "NOT_INSTRUCTED"
+                },
+                refundPaymentStatus = if (record.refundInstructionId != null) "NOT_SUBMITTED" else "UNCONFIRMED",
+                orderPaymentStatus = order.paymentStatus.name,
+                lines = orderLines.findByOrderIdAndSellerIdOrderByLineIndexAsc(record.orderId, merchantId).map {
+                    MerchantReturnLine(it.productId, it.productName, it.quantity, it.optionLabel)
+                },
+                publicReference = references.referenceOrNull(PublicReferenceKind.RETURN, record.id),
+                orderReference = references.referenceOrNull(PublicReferenceKind.ORDER, record.orderId),
+                merchantId = merchantId,
+                updatedAt = record.updatedAt,
+                inspectedAt = record.inspectedAt,
+                refundInstructedAt = record.refundInstructedAt,
+                custodyState = custodyState,
+                sellerAction = if (custodyState == MerchantReturnCustody.AWAITING_SELLER_COORDINATION) {
+                    MerchantReturnAction.COORDINATE_CUSTOMER_MANAGED_RETURN
+                } else MerchantReturnAction.NONE,
+                eligibility = MerchantReturnEligibility(eligibility.rejection == null, eligibility.rejection?.code, eligibility.deadline),
+                payoutEffect = returnPayoutEffect(payouts[record.orderId].orEmpty()),
+            )
+        }
+    }
+
+    private fun ReturnRequestRecord.merchantCustody(sellerCoordinates: Boolean): MerchantReturnCustody = when {
+        receivedBySequoAt != null || status == ReturnStatus.ReceivedBySequo -> MerchantReturnCustody.RECEIVED_BY_SEQUO
+        collectedBySequoAt != null || status == ReturnStatus.CollectedBySequo -> MerchantReturnCustody.COLLECTED_BY_SEQUO
+        droppedAt != null || status == ReturnStatus.DroppedAtRelay -> MerchantReturnCustody.WITH_RELAY
+        status == ReturnStatus.AwaitingRelayDropoff -> MerchantReturnCustody.AWAITING_DROPOFF
+        sellerCoordinates -> MerchantReturnCustody.AWAITING_SELLER_COORDINATION
+        status == ReturnStatus.Requested -> MerchantReturnCustody.AWAITING_SEQUO_INSTRUCTIONS
+        else -> MerchantReturnCustody.UNKNOWN
+    }
+
+    private fun returnPayoutEffect(payouts: List<MerchantPayoutAccrualRecord>): MerchantReturnPayoutEffect {
+        if (payouts.isEmpty()) return MerchantReturnPayoutEffect.NO_PAYOUT_RECORD
+        val returnHold = payouts.any { it.activeReturnHold || it.status == MerchantPayoutStatus.HeldReturnWindow }
+        val disputeHold = payouts.any { it.activeDisputeHold || it.status == MerchantPayoutStatus.HeldDispute }
+        return when {
+            returnHold && disputeHold -> MerchantReturnPayoutEffect.BOTH_HOLDS
+            returnHold -> MerchantReturnPayoutEffect.RETURN_HOLD
+            disputeHold -> MerchantReturnPayoutEffect.DISPUTE_HOLD
+            else -> MerchantReturnPayoutEffect.NO_HOLD_RECORDED
+        }
     }
 
     @Transactional(readOnly = true)
@@ -690,7 +760,7 @@ class ReturnPersistenceService(
                 eventId = "${record.id}:refund-triggered",
                 eventType = NotificationEventType.REFUND_TRIGGERED,
                 title = "Refund instruction recorded",
-                body = "A refund instruction was recorded for return ${record.id}. Payment has not been confirmed.",
+                body = "A refund instruction was recorded for return ${record.id}. The payment provider has not confirmed the refund.",
                 merchantUserIds = record.orderMerchantUserIds(),
             )
         )
@@ -873,12 +943,30 @@ private fun storedCustodyHistory(json: String): List<StoredReturnCustodyEvent> {
 }
 
 
-data class MerchantReturnLine(val productId: String, val productName: String, val quantity: Int)
+data class MerchantReturnLine(val productId: String, val productName: String, val quantity: Int, val optionLabel: String? = null)
+data class MerchantReturnEligibility(val eligible: Boolean, val code: String?, val returnWindowEndsAt: Instant?)
+
+enum class MerchantReturnCustody {
+    AWAITING_DROPOFF, AWAITING_SEQUO_INSTRUCTIONS, AWAITING_SELLER_COORDINATION,
+    WITH_RELAY, COLLECTED_BY_SEQUO, RECEIVED_BY_SEQUO, UNKNOWN,
+}
+
+enum class MerchantReturnAction { NONE, COORDINATE_CUSTOMER_MANAGED_RETURN }
+enum class MerchantReturnPayoutEffect { RETURN_HOLD, DISPUTE_HOLD, BOTH_HOLDS, NO_HOLD_RECORDED, NO_PAYOUT_RECORD }
+
 data class MerchantReturnSnapshot(
     val id: String, val orderId: String, val status: ReturnStatus, val requestedAt: Instant,
     val droppedAt: Instant?, val collectedBySequoAt: Instant?, val receivedBySequoAt: Instant?,
     val inspectionDecision: ReturnInspectionDecision?, val refundInstructionState: String,
     val refundPaymentStatus: String, val orderPaymentStatus: String, val lines: List<MerchantReturnLine>,
-    val publicReference: String? = null,
-    val orderReference: String? = null,
+    val publicReference: String?,
+    val orderReference: String?,
+    val merchantId: String,
+    val updatedAt: Instant,
+    val inspectedAt: Instant?,
+    val refundInstructedAt: Instant?,
+    val custodyState: MerchantReturnCustody,
+    val sellerAction: MerchantReturnAction,
+    val eligibility: MerchantReturnEligibility,
+    val payoutEffect: MerchantReturnPayoutEffect,
 )

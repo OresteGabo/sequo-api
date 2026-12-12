@@ -1,0 +1,222 @@
+package dev.orestegabo.sequo_api.domain.commerce
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.domain.auth.AuthProvider
+import dev.orestegabo.sequo_api.domain.auth.JwtService
+import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.UserSession
+import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import java.awt.Color
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import javax.imageio.ImageIO
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.jdbc.core.JdbcTemplate
+
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    properties = ["spring.datasource.url=jdbc:h2:mem:merchant_catalog_camera_http;DB_CLOSE_DELAY=-1"],
+)
+class MerchantCatalogCameraHttpTest @Autowired constructor(
+    private val merchants: CommerceMerchantRepository,
+    private val jwt: JwtService,
+    private val jdbc: JdbcTemplate,
+) {
+    @LocalServerPort private var port = 0
+    private val endpoint = "/api/merchant/catalog/products"
+    private val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
+    private val json = ObjectMapper()
+
+    @Test
+    fun merchantPreviewPublicReadbackAndRetryKeepTheLatestConfirmedCameraPhoto() {
+        val shop = shop("merchant-camera-shop")
+        val other = shop("merchant-camera-other")
+        val original = sellerProduct(shop)
+        val id = original["id"].asText()
+        val firstAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(10)
+        val firstJpeg = jpeg(28, Color.GREEN)
+        val nextAt = firstAt.plusSeconds(5)
+        val nextJpeg = jpeg(46, Color.BLUE)
+        val public = "/api/catalog/products/$id/image"
+        val preview = "$endpoint/$id/image?merchantId=$shop"
+        val previewFromOtherShop = "$endpoint/$id/image?merchantId=$other"
+
+        assertEquals(401, image(preview).statusCode())
+        assertEquals(403, image(preview, token(shop, RoleCode.CUSTOMER)).statusCode())
+        assertEquals(403, image(preview, token(other)).statusCode())
+        assertEquals(404, image(previewFromOtherShop, token(other)).statusCode())
+        assertEquals(404, image(preview, token(shop)).statusCode())
+
+        val first = upload(id, shop, token(shop), firstAt, firstJpeg, original["revision"].asLong()).okJson()
+        assertEquals("INACTIVE", first["status"].asText())
+        assertTrue(first["cameraVerified"].asBoolean())
+        assertEquals(firstAt.toString(), first["capturedAtLabel"].asText())
+        assertEquals(public, first["imageUrl"].asText())
+        assertEquals(404, image(public).statusCode())
+        val savedFirstJpeg = image(preview, token(shop, RoleCode.MERCHANT_STAFF)).confirmedJpeg()
+        assertEquals(28, ImageIO.read(savedFirstJpeg.inputStream()).width)
+
+        val active = request("POST", "$endpoint/$id/activate?merchantId=$shop", token(shop)).okJson()
+        assertContentEquals(savedFirstJpeg, image(public).confirmedJpeg())
+        assertPublicPhoto(shop, id, firstAt, public)
+
+        val replay = upload(id, shop, token(shop), firstAt, firstJpeg, original["revision"].asLong()).okJson()
+        assertEquals(active["revision"], replay["revision"])
+        assertEquals("ACTIVE", replay["status"].asText())
+        upload(id, shop, token(shop), nextAt, nextJpeg, original["revision"].asLong()).assertError(409, "camera_photo_conflict")
+        assertContentEquals(savedFirstJpeg, image(public).confirmedJpeg())
+
+        val replaced = upload(id, shop, token(shop), nextAt, nextJpeg, active["revision"].asLong()).okJson()
+        assertEquals(active["revision"].asLong() + 1, replaced["revision"].asLong())
+        assertEquals(nextAt.toString(), replaced["capturedAtLabel"].asText())
+        val savedNextJpeg = image(public).confirmedJpeg()
+        assertEquals(46, ImageIO.read(savedNextJpeg.inputStream()).width)
+        assertFalse(savedFirstJpeg.contentEquals(savedNextJpeg))
+        assertContentEquals(savedNextJpeg, image(preview, token(shop)).confirmedJpeg())
+        assertPublicPhoto(shop, id, nextAt, public)
+
+        upload(id, shop, token(shop), firstAt, firstJpeg).assertError(409, "camera_photo_conflict")
+        upload(id, shop, token(shop), nextAt, firstJpeg).assertError(409, "camera_photo_conflict")
+        upload(id, shop, token(shop), firstAt.minusSeconds(901), firstJpeg).assertError(400, "camera_capture_stale")
+        upload(id, shop, token(shop), Instant.now().plusSeconds(120), firstJpeg).assertError(400, "capture_time_in_future")
+        upload(id, shop, token(other), nextAt, firstJpeg).assertError(403)
+        upload(id, other, token(other), nextAt, firstJpeg).assertError(400)
+        upload(id, shop, null, nextAt, firstJpeg).assertError(401)
+        assertEquals(replaced, ownProduct(shop, id))
+        assertContentEquals(savedNextJpeg, image(public).confirmedJpeg())
+    }
+
+    @Test
+    fun storageFailureAndTruncatedReplacementLeavePreviousPublicJpegAvailable() {
+        val shop = shop("merchant-camera-storage")
+        val original = sellerProduct(shop)
+        val id = original["id"].asText()
+        val at = Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(10)
+        val firstJpeg = jpeg(32, Color.ORANGE)
+        val replacement = jpeg(96, Color.MAGENTA)
+        val public = "/api/catalog/products/$id/image"
+
+        upload(id, shop, token(shop), at, firstJpeg).okJson()
+        val active = request("POST", "$endpoint/$id/activate?merchantId=$shop", token(shop)).okJson()
+        val originalPublicJpeg = image(public).confirmedJpeg()
+        val activeRevision = active["revision"].asLong()
+
+        upload(id, shop, token(shop), at.plusSeconds(1), replacement.copyOf(replacement.size / 2), activeRevision)
+            .assertError(400)
+        assertEquals(active, ownProduct(shop, id))
+        assertContentEquals(originalPublicJpeg, image(public).confirmedJpeg())
+
+        // Force a real transaction failure only for this fixture's replacement, after the JPEG is decoded.
+        val constraint = "test_camera_payload_replace"
+        jdbc.execute("alter table catalog_camera_payloads add constraint $constraint " +
+            "check (product_id <> '$id' or octet_length(jpeg) = ${originalPublicJpeg.size})")
+        try {
+            upload(id, shop, token(shop), at.plusSeconds(2), replacement, activeRevision)
+                .assertError(503, "camera_storage_unavailable")
+            assertEquals(active, ownProduct(shop, id))
+            assertContentEquals(originalPublicJpeg, image(public).confirmedJpeg())
+            assertPublicPhoto(shop, id, at, public)
+        } finally {
+            jdbc.execute("alter table catalog_camera_payloads drop constraint $constraint")
+        }
+
+        val recovered = upload(id, shop, token(shop), at.plusSeconds(2), replacement, activeRevision).okJson()
+        assertEquals("ACTIVE", recovered["status"].asText())
+        assertEquals(96, ImageIO.read(image(public).confirmedJpeg().inputStream()).width)
+    }
+
+    private fun shop(id: String): String = merchants.save(MerchantRecord(id = id, name = "Fixture shop")).id
+
+    private fun sellerProduct(shop: String): JsonNode =
+        request("POST", endpoint, token(shop),
+            """{"merchantId":"$shop","name":"Café fixture","status":"ACTIVE","category":"food","basePriceCfa":1500}""").okJson()
+
+    private fun ownProduct(shop: String, id: String): JsonNode =
+        request("GET", "$endpoint?merchantId=$shop", token(shop)).okJson().single { it["id"].asText() == id }
+
+    private fun assertPublicPhoto(shop: String, id: String, at: Instant, imagePath: String) {
+        val storefront = request("GET", "/api/catalog/home").okJson()
+        val fromHome = storefront["products"].single { it["id"].asText() == id }
+        val fromProducts = request("GET", "/api/catalog/products?merchantId=$shop").okJson()
+            .single { it["id"].asText() == id }
+        for (dto in listOf(fromHome, fromProducts)) {
+            assertEquals(imagePath, dto["imageUrl"].asText())
+            assertEquals(at.toString(), dto["capturedAtLabel"].asText())
+            assertTrue(dto["cameraVerified"].asBoolean())
+        }
+    }
+
+    private fun request(method: String, path: String, token: String? = null, body: String? = null): HttpResponse<String> {
+        val builder = HttpRequest.newBuilder(URI.create("http://localhost:$port$path"))
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        body?.let { builder.header("Content-Type", "application/json") }
+        builder.method(method, body?.let(HttpRequest.BodyPublishers::ofString) ?: HttpRequest.BodyPublishers.noBody())
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+    }
+
+    private fun upload(
+        id: String, shop: String, token: String?, at: Instant, jpeg: ByteArray, revision: Long? = null,
+    ): HttpResponse<String> {
+        val revisionQuery = revision?.let { "&expectedRevision=$it" }.orEmpty()
+        val path = "$endpoint/$id/photos/camera?merchantId=$shop&deviceId=fixture-camera&capturedAt=$at$revisionQuery"
+        val boundary = "sequo-camera-fixture-boundary"
+        val data = "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fixture.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".toByteArray() +
+            jpeg + "\r\n--$boundary--\r\n".toByteArray()
+        val builder = HttpRequest.newBuilder(URI.create("http://localhost:$port$path"))
+            .header("Content-Type", "multipart/form-data; boundary=$boundary")
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        return client.send(builder.POST(HttpRequest.BodyPublishers.ofByteArray(data)).build(), HttpResponse.BodyHandlers.ofString())
+    }
+
+    private fun image(path: String, token: String? = null): HttpResponse<ByteArray> {
+        val builder = HttpRequest.newBuilder(URI.create("http://localhost:$port$path"))
+        token?.let { builder.header("Authorization", "Bearer $it").header("Accept", "application/json") }
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray())
+    }
+
+    private fun token(shop: String, role: RoleCode = RoleCode.MERCHANT_OWNER): String =
+        jwt.generateAccessToken(UserSession("actor-$shop-${role.name}", null, AuthProvider.EMAIL, setOf(role), setOf(shop)))
+
+    private fun HttpResponse<String>.okJson(): JsonNode {
+        assertEquals(200, statusCode(), body())
+        return json.readTree(body())
+    }
+
+    private fun HttpResponse<String>.assertError(status: Int, code: String? = null) {
+        assertEquals(status, statusCode(), body())
+        code?.let { assertEquals(it, json.readTree(body())["code"].asText()) }
+    }
+
+    private fun HttpResponse<ByteArray>.confirmedJpeg(): ByteArray {
+        assertEquals(200, statusCode(), body().decodeToString())
+        assertEquals("no-store", headers().firstValue("Cache-Control").orElseThrow())
+        assertEquals("image/jpeg", headers().firstValue("Content-Type").orElseThrow())
+        return body()
+    }
+
+    private fun jpeg(width: Int, color: Color): ByteArray {
+        val image = BufferedImage(width, 24, BufferedImage.TYPE_INT_RGB)
+        val graphics = image.createGraphics()
+        try {
+            graphics.color = color
+            graphics.fillRect(0, 0, image.width, image.height)
+        } finally {
+            graphics.dispose()
+        }
+        return ByteArrayOutputStream().also { ImageIO.write(image, "jpeg", it) }.toByteArray()
+    }
+}

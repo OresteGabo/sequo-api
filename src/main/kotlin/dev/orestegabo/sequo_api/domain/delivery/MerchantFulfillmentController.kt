@@ -7,6 +7,7 @@ import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.auth.hasMerchantScope
 import java.time.Instant
 import org.springframework.http.CacheControl
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.GetMapping
@@ -16,14 +17,17 @@ import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
+import tools.jackson.databind.JsonNode
 
 @RestController
 @RequestMapping("/api/merchant/sub-orders")
 class MerchantFulfillmentController(
     private val service: MerchantFulfillmentService,
+    private val cancellations: MerchantCancellationService,
+    private val handoffs: MerchantHandoffService,
 ) {
     data class MerchantActionRequest(val merchantId: String)
-    data class MarkPackedRequest(val merchantId: String, val packageCount: Int)
+    data class MarkPackedRequest(val merchantId: String, val packageCount: JsonNode? = null)
     data class RejectRequest(val merchantId: String, val reason: String)
     data class PublishSlaWarningsRequest(val evaluatedAt: Instant = Instant.now(), val limit: Int = 100)
     data class EscalateRequest(val reason: MerchantFulfillmentEscalationReason, val note: String)
@@ -62,6 +66,17 @@ class MerchantFulfillmentController(
         ResponseEntity.ok(service.publishOverdueSlaWarnings(request.evaluatedAt, request.limit))
     }
 
+    @GetMapping("/cancellation-operations")
+    fun cancellationOperations(
+        authentication: Authentication?,
+        @RequestParam(defaultValue = "0") page: Int,
+        @RequestParam(defaultValue = "50") limit: Int,
+    ): ResponseEntity<Any> = operationsOnly(authentication) {
+        require(page in 0..1000) { "page must be between 0 and 1000." }
+        require(limit in 1..100) { "limit must be between 1 and 100." }
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cancellations.recentOperations(page, limit))
+    }
+
     @GetMapping("/{subOrderId}/escalations")
     fun escalations(
         authentication: Authentication?,
@@ -76,6 +91,9 @@ class MerchantFulfillmentController(
         @PathVariable subOrderId: String,
         @RequestBody request: EscalateRequest,
     ): ResponseEntity<Any> = operationsOnly(authentication) { authenticated ->
+        require(request.reason != MerchantFulfillmentEscalationReason.MERCHANT_CANCELLATION_REVIEW) {
+            "Cancellation review is recorded by the merchant cancellation operation."
+        }
         ResponseEntity.ok(
             service.escalate(
                 ApiInputPolicy.requiredIdentifier(subOrderId, "subOrderId"),
@@ -95,8 +113,8 @@ class MerchantFulfillmentController(
         val safeSubOrderId = ApiInputPolicy.requiredIdentifier(subOrderId, "subOrderId")
         val safeMerchantId = ApiInputPolicy.optionalIdentifier(merchantId, "merchantId")
         val subOrder = service.get(safeSubOrderId) ?: return@merchantRequired ResponseEntity.notFound().build()
-        if (!authenticated.hasAnyRole(RoleGroups.AdminOnly) && !merchantCanSee(authenticated, subOrder.merchantId, safeMerchantId)) {
-            return@merchantRequired ResponseEntity.status(403).build()
+        readDenial(authenticated, subOrder, safeMerchantId)?.let {
+            return@merchantRequired ResponseEntity.status(it).cacheControl(CacheControl.noStore()).build()
         }
         ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(subOrder)
     }
@@ -110,10 +128,11 @@ class MerchantFulfillmentController(
         val safeSubOrderId = ApiInputPolicy.requiredIdentifier(subOrderId, "subOrderId")
         val safeMerchantId = ApiInputPolicy.optionalIdentifier(merchantId, "merchantId")
         val subOrder = service.get(safeSubOrderId) ?: return@merchantRequired ResponseEntity.notFound().build()
-        if (!authenticated.hasAnyRole(RoleGroups.AdminOnly) && !merchantCanSee(authenticated, subOrder.merchantId, safeMerchantId)) {
-            return@merchantRequired ResponseEntity.status(403).build()
+        readDenial(authenticated, subOrder, safeMerchantId)?.let {
+            return@merchantRequired ResponseEntity.status(it).cacheControl(CacheControl.noStore()).build()
         }
-        service.sla(safeSubOrderId)?.let { ResponseEntity.ok(it) } ?: ResponseEntity.notFound().build()
+        service.sla(safeSubOrderId)?.let { ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(it) }
+            ?: ResponseEntity.notFound().build()
     }
 
     @PostMapping("/{subOrderId}/accept")
@@ -127,7 +146,7 @@ class MerchantFulfillmentController(
         if (!merchantScopeAllowed(authenticated, safeMerchantId)) {
             return@merchantRequired ResponseEntity.status(403).build()
         }
-        service.accept(safeSubOrderId, safeMerchantId).toResponse()
+        service.accept(safeSubOrderId, safeMerchantId).toResponse(decision = true)
     }
 
     @PostMapping("/{subOrderId}/start-preparation")
@@ -155,7 +174,30 @@ class MerchantFulfillmentController(
         if (!merchantScopeAllowed(authenticated, safeMerchantId)) {
             return@merchantRequired ResponseEntity.status(403).build()
         }
-        service.markPacked(safeSubOrderId, safeMerchantId, request.packageCount).toResponse()
+        val packageCount = request.packageCount?.takeIf { it.isIntegralNumber && it.canConvertToInt() }?.intValue()
+        if (packageCount == null || packageCount <= 0) {
+            return@merchantRequired ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+                .body(ErrorResponse("invalid_merchant_package_count", "A positive whole package count is required."))
+        }
+        service.markPacked(safeSubOrderId, safeMerchantId, packageCount).toResponse()
+    }
+
+    @GetMapping("/{subOrderId}/handoff")
+    fun handoffStatus(
+        authentication: Authentication?,
+        @PathVariable subOrderId: String,
+        @RequestParam merchantId: String,
+    ): ResponseEntity<Any> = merchantRequired(authentication) { authenticated ->
+        val safeSubOrderId = ApiInputPolicy.requiredIdentifier(subOrderId, "subOrderId")
+        val safeMerchantId = ApiInputPolicy.requiredIdentifier(merchantId, "merchantId")
+        if (!merchantScopeAllowed(authenticated, safeMerchantId)) {
+            return@merchantRequired ResponseEntity.status(HttpStatus.FORBIDDEN).cacheControl(CacheControl.noStore()).build()
+        }
+        when (val result = handoffs.get(safeSubOrderId, safeMerchantId)) {
+            is MerchantHandoffLookup.Found -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result.snapshot)
+            MerchantHandoffLookup.NotFound -> ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore()).build()
+            MerchantHandoffLookup.Forbidden -> ResponseEntity.status(HttpStatus.FORBIDDEN).cacheControl(CacheControl.noStore()).build()
+        }
     }
 
     @PostMapping("/{subOrderId}/handoff")
@@ -169,7 +211,17 @@ class MerchantFulfillmentController(
         if (!merchantScopeAllowed(authenticated, safeMerchantId)) {
             return@merchantRequired ResponseEntity.status(403).build()
         }
-        service.confirmCourierHandoff(safeSubOrderId, safeMerchantId).toResponse()
+        when (val result = service.confirmCourierHandoff(safeSubOrderId, safeMerchantId)) {
+            is MerchantFulfillmentServiceResult.Success -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result.subOrder)
+            is MerchantFulfillmentServiceResult.Rejected -> {
+                val status = when (result.code) {
+                    "merchant_scope_mismatch" -> HttpStatus.FORBIDDEN
+                    "merchant_sub_order_not_found" -> HttpStatus.NOT_FOUND
+                    else -> HttpStatus.CONFLICT
+                }
+                ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(ErrorResponse(result.code, result.message))
+            }
+        }
     }
 
     @PostMapping("/{subOrderId}/reject")
@@ -188,7 +240,7 @@ class MerchantFulfillmentController(
             safeMerchantId,
             ApiInputPolicy.requiredShortText(request.reason, "reason"),
             actorUserId = authenticated.name,
-        ).toResponse()
+        ).toResponse(decision = true)
     }
 
     private fun adminOnly(
@@ -212,17 +264,16 @@ class MerchantFulfillmentController(
     private fun merchantScopeAllowed(authentication: Authentication, merchantId: String): Boolean =
         authentication.hasAnyRole(RoleGroups.AdminOnly) || authentication.hasMerchantScope(merchantId)
 
-    private fun merchantCanSee(
+    private fun readDenial(
         authentication: Authentication,
-        subOrderMerchantId: String,
+        subOrder: MerchantSubOrderSnapshot,
         requestedMerchantId: String?,
-    ): Boolean {
-        val visibleMerchantId = requestedMerchantId?.takeIf { it.isNotBlank() }
-        return if (visibleMerchantId == null) {
-            merchantScopeAllowed(authentication, subOrderMerchantId)
-        } else {
-            subOrderMerchantId == visibleMerchantId && merchantScopeAllowed(authentication, visibleMerchantId)
-        }
+    ): HttpStatus? = when {
+        authentication.hasAnyRole(RoleGroups.AdminOnly) -> null
+        requestedMerchantId != null && requestedMerchantId != subOrder.merchantId -> HttpStatus.FORBIDDEN
+        !merchantScopeAllowed(authentication, subOrder.merchantId) -> HttpStatus.FORBIDDEN
+        !merchantCanReadPayment(subOrder.orderPaymentStatus, subOrder.status, history = true) -> HttpStatus.NOT_FOUND
+        else -> null
     }
 
     private fun authenticated(
@@ -237,10 +288,18 @@ class MerchantFulfillmentController(
         } else operation(authentication)
 }
 
-private fun MerchantFulfillmentServiceResult.toResponse(): ResponseEntity<Any> =
+private fun MerchantFulfillmentServiceResult.toResponse(decision: Boolean = false): ResponseEntity<Any> =
     when (this) {
-        is MerchantFulfillmentServiceResult.Success -> ResponseEntity.ok(subOrder)
-        is MerchantFulfillmentServiceResult.Rejected -> ResponseEntity.badRequest().body(
-            MerchantFulfillmentController.ErrorResponse(code, message)
-        )
+        is MerchantFulfillmentServiceResult.Success -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(subOrder)
+        is MerchantFulfillmentServiceResult.Rejected -> {
+            val status = when {
+                !decision -> HttpStatus.BAD_REQUEST
+                code == "merchant_scope_mismatch" -> HttpStatus.FORBIDDEN
+                code == "merchant_sub_order_not_found" -> HttpStatus.NOT_FOUND
+                code == "merchant_response_conflict" -> HttpStatus.CONFLICT
+                else -> HttpStatus.BAD_REQUEST
+            }
+            ResponseEntity.status(status).cacheControl(CacheControl.noStore())
+                .body(MerchantFulfillmentController.ErrorResponse(code, message))
+        }
     }

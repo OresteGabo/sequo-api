@@ -1,11 +1,15 @@
 package dev.orestegabo.sequo_api.domain.relay
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
+import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.commerce.CommerceService
 import dev.orestegabo.sequo_api.domain.hub.*
 import dev.orestegabo.sequo_api.domain.order.OrderProductCategory
 import dev.orestegabo.sequo_api.domain.order.readPendingRequest
+import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
 import java.time.Instant
 import java.time.ZoneId
 import org.springframework.security.core.annotation.AuthenticationPrincipal
@@ -51,22 +55,53 @@ fun readRelayDestination(payload: String): RelayDestination {
         optional("landmark"), node["latitude"].asDouble(), node["longitude"].asDouble())
 }
 
+internal enum class RelayDepositAvailability { AVAILABLE, UNAVAILABLE, CLOSED }
+
 @Service
-class RelayAvailabilityService(private val points: RelayPointRepository, private val lockers: RelayLockerRepository,
-    private val hubs: HubMobileService) {
+class RelayAvailabilityService(
+    private val points: RelayPointRepository,
+    private val lockers: RelayLockerRepository,
+    private val hubs: HubMobileService,
+    private val users: UserRepository,
+    private val accountAccess: AccountAccessPolicy,
+) {
     @Transactional(readOnly = true)
     fun available(reroute: Boolean = false, forReturns: Boolean = false): List<RelayDestination> = points.findAll().mapNotNull { point ->
-        if (point.status != "ACTIVE" || point.operatorUserId == null || point.latitude == null || point.longitude == null) return@mapNotNull null
-        val latitude = requireNotNull(point.latitude); val longitude = requireNotNull(point.longitude)
-        if (!latitude.isFinite() || !longitude.isFinite() || latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return@mapNotNull null
+        val destination = eligibleDestination(point, reroute, forReturns) ?: return@mapNotNull null
+        destination.takeIf {
+            lockers.countByRelayPointIdAndStatus(point.id, HubLockerStatus.AVAILABLE) > 0L && open(point.id)
+        }
+    }
+
+    internal fun depositAvailability(id: String, reroute: Boolean, at: Instant): RelayDepositAvailability {
+        val point = points.lockForAdministration(id) ?: return RelayDepositAvailability.UNAVAILABLE
+        if (eligibleDestination(point, reroute) == null) return RelayDepositAvailability.UNAVAILABLE
+        return if (open(id, at)) RelayDepositAvailability.AVAILABLE else RelayDepositAvailability.CLOSED
+    }
+
+    private fun eligibleDestination(point: RelayPointRecord, reroute: Boolean, forReturns: Boolean = false): RelayDestination? {
+        val latitude = point.latitude ?: return null
+        val longitude = point.longitude ?: return null
+        val operatorId = point.operatorUserId ?: return null
+        if (point.status != "ACTIVE" ||
+            !latitude.isFinite() || !longitude.isFinite() || latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+        ) return null
+        if (reroute && !canReceiveReroute(operatorId)) return null
         val control = hubs.getControlState(point.id)
         val required = if (forReturns) setOf(HubControlTarget.LOCKER_INTAKE, HubControlTarget.CUSTOMER_RETURNS)
             else setOf(HubControlTarget.LOCKER_INTAKE, HubControlTarget.CUSTOMER_PICKUP) +
                 if (reroute) setOf(HubControlTarget.PLAN_B_DROP_OFF) else emptySet()
-        if (control.hub.status != HubControlStatus.ACTIVE || control.services.any { it.target in required && it.status != HubControlStatus.ACTIVE }) return@mapNotNull null
-        if (lockers.countByRelayPointIdAndStatus(point.id, HubLockerStatus.AVAILABLE) == 0L || !open(point.id)) return@mapNotNull null
-        RelayDestination(point.id, point.name, point.city, point.neighborhood, point.landmark, latitude, longitude)
+        if (control.hub.status != HubControlStatus.ACTIVE ||
+            control.services.any { it.target in required && it.status != HubControlStatus.ACTIVE }
+        ) return null
+        return RelayDestination(point.id, point.name, point.city, point.neighborhood, point.landmark, latitude, longitude)
     }
+
+    private fun canReceiveReroute(operatorId: String): Boolean {
+        val operator = users.findById(operatorId).orElse(null) ?: return false
+        return RoleCode.RELAY_PARTNER in operator.roles && accountAccess.canAuthenticate(operator)
+    }
+
     fun requireAvailable(id: String, reroute: Boolean = false): RelayDestination {
         // Mutating checkout/deposit/reroute transactions serialize with Owner archival.
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive() &&
@@ -76,10 +111,10 @@ class RelayAvailabilityService(private val points: RelayPointRepository, private
         return requireNotNull(available(reroute).firstOrNull { it.id == id }) { "Relay point is unavailable." }
     }
 
-    private fun open(id: String): Boolean {
+    private fun open(id: String, at: Instant = Instant.now()): Boolean {
         val schedule = hubs.getOpeningHours(id)
         if (schedule.weeklyHours.isEmpty() && schedule.exceptions.isEmpty()) return true
-        val local = Instant.now().atZone(ZoneId.of(schedule.timezone ?: "Africa/Lome"))
+        val local = at.atZone(ZoneId.of(schedule.timezone ?: "Africa/Lome"))
         val exception = schedule.exceptions.sortedByDescending { it.date }.firstOrNull {
             !local.toLocalDate().isBefore(it.date) && !local.toLocalDate().isAfter(it.effectiveUntil ?: it.date)
         }

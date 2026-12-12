@@ -204,8 +204,11 @@ unfulfilled for operator/provider investigation.
 | GET | `/api/consolidations/{manifestId}` | none | Read the consolidation manifest when the caller is the customer owner or an operator. |
 | GET | `/api/consolidations/order/{orderId}` | none | Read the customer's consolidation manifest by order. |
 
-Tracking responses expose status, current/next step, destination type, timestamps, and whether a courier
-is assigned. They do not expose raw delivery PINs or private proof details.
+Customer `GET /api/orders` and `GET /api/orders/{orderId}` return buyer-visible merchant parts, timeline events, and delivery legs. `merchantSubOrders` includes the shop, package count, response state, and recorded acceptance, preparation, packing and handoff times. The part view excludes seller fees, net amounts, and internal refusal notes. The buyer endpoints also omit the pricing audit, private assignment details, raw PINs, and delivery proof.
+
+`orderUnderReview` reflects a recorded operations review on an active paid order. It appears on both the buyer order and scoped merchant sub-order responses. `refundStatus` is `NOT_RECORDED`, `INSTRUCTION_RECORDED`, or `UNCONFIRMED`. Recording an instruction does not confirm a provider refund. A legacy `REFUNDED` order flag is insufficient to display a confirmed refund.
+
+A delivery leg with `destinationType=SEQUO_CONSOLIDATION` and `status=HANDED_TO_SEQUO` has reached SEQUO custody. The grouped buyer order reaches `DELIVERED` after its final leg completes. The delivery list associates seller collection legs with the corresponding `merchantId` when available. The final consolidation delivery has no seller association.
 
 ## Merchant Fulfillment
 
@@ -222,7 +225,8 @@ must send its own merchant ID and must be authenticated as that merchant.
 | POST | `/api/merchant/sub-orders/{subOrderId}/accept` | `merchantId` | Accept the order. |
 | POST | `/api/merchant/sub-orders/{subOrderId}/start-preparation` | `merchantId` | Start preparation. |
 | POST | `/api/merchant/sub-orders/{subOrderId}/mark-packed` | `merchantId`, `packageCount` | Mark packages ready for pickup. `packageCount` must be positive. |
-| POST | `/api/merchant/sub-orders/{subOrderId}/handoff` | `merchantId` | Confirm merchant handoff. |
+| GET | `/api/merchant/sub-orders/{subOrderId}/handoff` | `merchantId` | Read the scoped handoff state, package count, and safe references. A ready rider state requires an accepted linked mission. |
+| POST | `/api/merchant/sub-orders/{subOrderId}/handoff` | `merchantId` | Read back an already recorded rider handoff for a legacy client. Before custody is recorded, the route returns a conflict. |
 | POST | `/api/merchant/sub-orders/{subOrderId}/reject` | `merchantId`, `reason` | Reject the sub-order. |
 | POST | `/api/merchant/sub-orders/{subOrderId}/escalations` | `reason`, `note` | Create an operator escalation. |
 | POST | `/api/merchant/catalog/products` | product fields, optional `merchantId` | Create a product for the authenticated merchant. |
@@ -230,6 +234,8 @@ must send its own merchant ID and must be authenticated as that merchant.
 | POST | `/api/merchant/catalog/products/{productId}/deactivate` | none | Pause/deactivate a product owned by the authenticated merchant. |
 | POST | `/api/merchant/catalog/products/{productId}/activate` | none | Reactivate a product owned by the authenticated merchant. |
 | POST | `/api/merchant/catalog/products/{productId}/photos` | `source`, metadata | Prepare product photo metadata and return safe verification status. |
+
+For home, relay, and grouped legs, the assigned rider records merchant pickup using the existing pickup proof route. Relay deposit and grouped receipts continue through their logistics workflows. For an existing paid `Pickup` order, the buyer confirms collection using the customer pickup endpoint. A review hold stops the affected transfer according to the order’s operations state.
 
 Product photo metadata currently supports `LiveCamera` and `GenericCatalogReference`.
 `GalleryUpload` and `WebImage` are rejected. Live camera submissions are metadata-only until binary
@@ -367,14 +373,26 @@ staff or customer messages.
 | POST | `/api/returns` | return request | Customer creates a return request. |
 | GET | `/api/returns` | customer `customerId?`, operator `status?` | List own returns or operational returns. |
 | GET | `/api/returns/{returnId}` | none | Read return with ownership checks. |
-| GET | `/api/returns/orders/{orderId}` | none | Operator lists returns for an order. |
-| POST | `/api/returns/{returnId}/relay-dropoff` | `relayPointId`, `rawReturnPin`, `droppedAt?` | Relay records return drop-off. |
-| POST | `/api/returns/{returnId}/physical-receipt` | `receivedAt?`, `conditionAssessment`, `responsibility`, `idempotencyKey` | Sequo confirms physical receipt. |
-| POST | `/api/returns/{returnId}/refund` | `amountCfa`, `idempotencyKey` | Finance admin triggers refund after receipt. |
+| GET | `/api/returns/orders/{orderId}` | none | Read returns for an owned order or an authorized operations order. |
+| GET | `/api/returns/orders/{orderId}/eligibility` | none | Read owned-order eligibility and routing from the server. |
+| GET | `/api/returns/merchant` | query `merchantId?` | Read returns for an authorized shop. Scope defaults to the sole shop in a merchant session. |
+| POST | `/api/returns/{returnId}/relay-dropoff` | `relayPointId`, `rawReturnPin`, `idempotencyKey?`, `metadata?` | Relay records return drop-off. |
+| POST | `/api/returns/{returnId}/collection` | `idempotencyKey`, `metadata?` | Sequo records collection. |
+| POST | `/api/returns/{returnId}/physical-receipt` | `conditionAssessment`, `responsibility`, `idempotencyKey` | Sequo confirms physical receipt. |
+| POST | `/api/returns/{returnId}/inspection` | `decision`, `conditionAssessment`, `responsibility`, `idempotencyKey` | Sequo records the inspection decision. |
+| POST | `/api/returns/{returnId}/refund` | `amountCfa`, `idempotencyKey` | Finance admin records one refund instruction after accepted inspection. |
 
-Customer return requests include `returnId`, `orderId`, `customerId`, `reason`, `requestedRefundCfa`,
-`rawReturnPin`, `requestedAt?`, `productReturnable`, `merchantAllowsReturn`, and `adminOverride`.
-The return window is 72 hours after delivery. Refund must not be requested before physical receipt.
+Customers submit `returnId`, `orderId`, and `reason`. The server validates the policy, calculates
+the default 72-hour request window, and assigns the return credential for an eligible relay route.
+
+The merchant inbox returns whole-order cases with each shop’s own paid product names, quantities,
+and options. The fields `custodyState`, `sellerAction`, and the milestone timestamps reflect recorded
+custody and current return routing. `eligibility` describes a new request for the order. The
+`return_already_requested` code identifies an existing case. The inbox carries no customer
+credentials, reason, refund amount, or operational notes.
+
+`payoutEffect` summarizes the shop’s recorded settlement holds for this order. A refund instruction
+records a finance decision. Provider submission and confirmation remain separate.
 
 ## Notifications
 
@@ -436,6 +454,10 @@ These routes belong to Sequo Hub/Admin applications and must not be placed in cu
 | GET | `/api/settlements/merchant-payouts` | Query `merchantId`, optional `status`; merchant/admin scope. |
 | GET | `/api/settlements/ledger` | Query `sourceType`, `sourceId`; admin only. |
 | POST | `/api/settlements/merchant-payouts/evaluate-eligible` | Optional query `evaluatedAt`; admin only. |
+
+Merchant payout reads require current membership in the requested shop. A payout includes its source paid part, package receipt, eligibility and due dates, recorded workflow stage, and active holds. The `adjustments` list contains signed-by-direction corrections linked to that shop’s merchant payable posting. Each entry supplies its own reference, amount in whole CFA, and posting time. Keep adjustments separate from the original gross, commission, and seller net.
+
+`transferStatus` is `NOT_INTEGRATED` for current accrual workflow states. Imported `SentToProvider` and `Paid` rows read as `UNCONFIRMED` because no provider confirmation record exists. Return requests, holds, and refund instructions carry separate states and do not post a payable adjustment on their own. Merchant fulfillment snapshots flag no-funds orders with `testOrder=true`.
 
 ## Health
 

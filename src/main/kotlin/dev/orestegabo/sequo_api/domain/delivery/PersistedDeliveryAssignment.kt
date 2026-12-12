@@ -30,11 +30,8 @@ class PersistedDeliveryAssignmentService(private val missions: DeliveryMissionRe
         // Lock the authoritative candidates in a stable order; two missions cannot consume the same last capacity.
         val candidates = couriers.lockActiveForDispatch().mapNotNull { eligibility.candidate(it, missionId) }
         val result = DeliveryAssignmentPolicy().assign(DeliveryAssignmentRequest(
-            channel = when (mission.deliveryMode) {
-                DeliveryMissionRecordMode.EXPRESS -> DeliveryAssignmentChannel.Express
-                DeliveryMissionRecordMode.PROGRAMMED -> DeliveryAssignmentChannel.ProgrammedConsolidation
-                else -> DeliveryAssignmentChannel.StandardLocal
-            }, subscriberOrder = mission.subscriberPriority, customerDeliveryFeeCfa = mission.customerDeliveryFeeCfa,
+            channel = mission.deliveryMode.assignmentChannel(),
+            subscriberOrder = mission.subscriberPriority, customerDeliveryFeeCfa = mission.customerDeliveryFeeCfa,
             freelancerCourierFeeCfa = mission.freelancerFeeEstimateCfa ?: mission.courierFeeCfa, availableCouriers = candidates))
         if (result is DeliveryAssignmentResult.Unassigned) return DeliveryMissionServiceResult.Rejected("no_courier_capacity", result.reason)
         val assignment = (result as DeliveryAssignmentResult.Assigned).assignment

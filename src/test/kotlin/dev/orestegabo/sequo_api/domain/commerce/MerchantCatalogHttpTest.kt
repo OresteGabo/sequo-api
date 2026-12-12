@@ -13,18 +13,25 @@ import dev.orestegabo.sequo_api.domain.platform.CustomerAddressKind
 import dev.orestegabo.sequo_api.domain.platform.CustomerAddressRecord
 import dev.orestegabo.sequo_api.domain.platform.CustomerAddressRepository
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.jdbc.core.JdbcTemplate
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -43,6 +50,7 @@ class MerchantCatalogHttpTest @Autowired constructor(
     private val products: CommerceProductRepository,
     private val addresses: CustomerAddressRepository,
     private val users: UserRepository,
+    private val jdbc: JdbcTemplate,
     private val sharedReferences: dev.orestegabo.sequo_api.domain.catalog.ProductReferenceRepository,
 ) {
     @LocalServerPort
@@ -50,6 +58,72 @@ class MerchantCatalogHttpTest @Autowired constructor(
     private val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
     private val json = ObjectMapper()
     private val endpoint = "/api/merchant/catalog/products"
+
+    @Test
+    fun merchantListingReturnsOwnActiveAndUnpublishedOffersAndAnEmptyNewShop() {
+        val firstShop = "catalog-list-first"
+        val secondShop = "catalog-list-second"
+        val newShop = "catalog-list-new"
+        merchants.saveAll(listOf(firstShop, secondShop, newShop).map {
+            MerchantRecord(id = it, name = "Fixture coffee shop")
+        })
+        val activeId = "catalog-list-first-active"
+        val inactiveId = "catalog-list-first-inactive"
+        val archivedId = "catalog-list-first-archived"
+        val otherId = "catalog-list-second-active"
+        val cover = "https://cdn.sequo.example/catalog/coffee.jpg"
+        fun listing(id: String, shop: String, status: CatalogProductStatus, order: Int, imageUrl: String? = null) =
+            ProductRecord(id = id, merchantId = shop, name = "Café fixture", status = status, photoRequired = true,
+                imageUrl = imageUrl, basePriceCfa = 1500, sortOrder = order)
+        products.saveAll(listOf(
+            listing(activeId, firstShop, CatalogProductStatus.ACTIVE, 1, cover),
+            listing(inactiveId, firstShop, CatalogProductStatus.INACTIVE, 2),
+            listing(archivedId, firstShop, CatalogProductStatus.ARCHIVED, 3),
+            listing(otherId, secondShop, CatalogProductStatus.ACTIVE, 1, cover),
+        ))
+
+        val ownerToken = token(firstShop)
+        val menu = request("PUT", "$endpoint/$activeId/customizations?merchantId=$firstShop", ownerToken,
+            """{"groups":[{"name":"Size","type":"SIZE","minChoices":1,"maxChoices":1,"options":[{"name":"M","active":false}]}]}""")
+        assertEquals(200, menu.statusCode(), menu.body())
+        val path = "$endpoint?merchantId=$firstShop"
+        val owner = request("GET", path, ownerToken)
+        assertEquals(200, owner.statusCode())
+        assertEquals("no-store", owner.headers().firstValue("Cache-Control").orElseThrow())
+        val items = json.readTree(owner.body())
+        assertEquals(listOf(activeId, inactiveId, archivedId), items.map { it["id"].asText() })
+        assertTrue(items.all { it["merchantId"].asText() == firstShop })
+        assertEquals(listOf("ACTIVE", "INACTIVE", "ARCHIVED"), items.map { it["status"].asText() })
+        assertEquals(cover, items[0]["imageUrl"].asText())
+        assertEquals(1500, items[0]["priceCfa"].asInt())
+        val size = items[0]["customizations"].single()
+        val option = size["options"].single()
+        assertTrue(size["active"].asBoolean())
+        assertEquals(1, size["minChoices"].asInt())
+        assertEquals(false, option["active"].asBoolean())
+        val selection = """{"selections":[{"groupId":"${size["id"].asText()}","optionIds":["${option["id"].asText()}"]}]}"""
+        assertEquals(400, request("POST", "/api/catalog/products/$activeId/customizations/quote", body = selection).statusCode())
+        assertTrue(items[1]["photoRequired"].asBoolean())
+        assertTrue(items[1].path("imageUrl").isNull)
+        val staff = request("GET", path, token(firstShop, RoleCode.MERCHANT_STAFF))
+        assertEquals(200, staff.statusCode())
+        assertEquals(items, json.readTree(staff.body()))
+
+        val second = request("GET", "$endpoint?merchantId=$secondShop", token(secondShop))
+        assertEquals(200, second.statusCode())
+        assertEquals(otherId, json.readTree(second.body()).single()["id"].asText())
+        val empty = request("GET", "$endpoint?merchantId=$newShop", token(newShop))
+        assertEquals(200, empty.statusCode())
+        assertTrue(json.readTree(empty.body()).isEmpty)
+
+        assertEquals(401, request("GET", path).statusCode())
+        assertEquals(403, request("GET", path, token(secondShop)).statusCode())
+        assertEquals(403, request("GET", path, token(firstShop, RoleCode.CUSTOMER)).statusCode())
+        assertEquals(400, request("GET", endpoint, token(firstShop)).statusCode())
+        val public = request("GET", "/api/catalog/products?merchantId=$firstShop&includeArchived=true")
+        assertEquals(200, public.statusCode())
+        assertEquals(activeId, json.readTree(public.body()).single()["id"].asText())
+    }
 
     @Test
     fun legacySharedIdsAndNamesResolveToOneCanonicalEssential() {
@@ -206,6 +280,132 @@ class MerchantCatalogHttpTest @Autowired constructor(
     }
 
     @Test
+    fun interruptedCreateRecoversSameOfferAfterAnotherEditorChangesIt() {
+        val merchant = "interrupted-catalog-create"
+        merchants.save(MerchantRecord(merchant, name = "Fixture retry shop"))
+        val owner = token(merchant)
+        val payload = """{"merchantId":"$merchant","name":"Café glacé","kind":"GenericSealedItem","basePriceCfa":850,"category":"grocery","idempotencyKey":"interrupted-cafe-create"}"""
+        val accepted = request("POST", endpoint, owner, payload)
+        assertEquals(200, accepted.statusCode())
+        // The sender lost the body. A second device learns the product from the authenticated list.
+        val inventory = "$endpoint?merchantId=$merchant"
+        val firstRead = json.readTree(request("GET", inventory, owner).body()).single()
+        assertEquals("Café glacé", firstRead["name"].asText())
+        val id = firstRead["id"].asText()
+        val changed = request("PATCH", "$endpoint/$id?merchantId=$merchant", owner,
+            """{"basePriceCfa":1000,"expectedRevision":${firstRead["revision"].asLong()}}""")
+        assertEquals(200, changed.statusCode(), changed.body())
+
+        val replay = request("POST", endpoint, owner, payload)
+        assertEquals(200, replay.statusCode(), replay.body())
+        assertEquals(json.readTree(changed.body()), json.readTree(replay.body()))
+        assertEquals(listOf(id), json.readTree(request("GET", inventory, owner).body()).map { it["id"].asText() })
+        val differentIntent = request("POST", endpoint, owner, payload.replace("850", "950"))
+        assertEquals(409, differentIntent.statusCode(), differentIntent.body())
+        assertEquals("catalog_create_conflict", json.readTree(differentIntent.body())["code"].asText())
+
+        val legacyKey = "previous-client-create"
+        val legacyId = UUID.nameUUIDFromBytes("merchant-catalog:$merchant\u0000$legacyKey".toByteArray()).toString()
+        products.save(ProductRecord(id = legacyId, merchantId = merchant, name = "Legacy offer",
+            kind = dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind.GenericSealedItem, basePriceCfa = 600))
+        val legacy = request("POST", endpoint, owner,
+            """{"merchantId":"$merchant","name":"Legacy offer","kind":"GenericSealedItem","basePriceCfa":600,"productReferenceId":"","idempotencyKey":"$legacyKey"}""")
+        assertEquals(200, legacy.statusCode(), legacy.body())
+        assertEquals(legacyId, json.readTree(legacy.body())["id"].asText())
+    }
+
+    @Test
+    fun concurrentEditorsUseOneRevisionAndKeepALegacyActiveOfferPublic() {
+        val merchant = "catalog-revision-shop"
+        val id = "catalog-revision-offer"
+        val reference = "ref-catalog-revision-coffee"
+        merchants.save(MerchantRecord(merchant, name = "Revision shop"))
+        sharedReferences.save(dev.orestegabo.sequo_api.domain.catalog.ProductReferenceRecord(reference, "Café", "grocery", "coffee"))
+        products.save(ProductRecord(id = id, merchantId = merchant, name = "Café maison", productReferenceId = reference,
+            category = "grocery", photoRequired = true, basePriceCfa = 2000, unitDeliveryWeightGrams = 750,
+            originalPriceCfa = 2300, bargainFloorCfa = 1800, optionHint = "Torréfaction artisanale"))
+        val owner = token(merchant)
+        val staff = jwt.generateAccessToken(UserSession("revision-staff", null, AuthProvider.EMAIL,
+            setOf(RoleCode.MERCHANT_STAFF), setOf(merchant)))
+        val inventory = "$endpoint?merchantId=$merchant"
+        val editorA = json.readTree(request("GET", inventory, owner).body()).single()
+        val editorB = json.readTree(request("GET", inventory, staff).body()).single()
+        val revision = editorA["revision"].asLong()
+        assertEquals(revision, editorB["revision"].asLong())
+        val path = "$endpoint/$id?merchantId=$merchant"
+        val waiting = CountDownLatch(2)
+        val edits = listOf(owner to "Édition d’Adjoa", staff to "Quantité emballée")
+        Executors.newFixedThreadPool(2).use { pool ->
+            val responses = edits.map { (actor, name) ->
+                pool.submit<HttpResponse<String>> {
+                    waiting.countDown()
+                    check(waiting.await(5, TimeUnit.SECONDS))
+                    request("PATCH", path, actor, """{"name":"$name","status":"ACTIVE","expectedRevision":$revision}""")
+                }
+            }.map { it.get(15, TimeUnit.SECONDS) }
+            assertEquals(listOf(200, 409), responses.map { it.statusCode() }.sorted(), responses.map { it.body() }.toString())
+            val rejected = json.readTree(responses.single { it.statusCode() == 409 }.body())
+            assertEquals("catalog_product_stale", rejected["code"].asText())
+            val saved = json.readTree(responses.single { it.statusCode() == 200 }.body())
+            assertEquals(revision + 1, saved["revision"].asLong())
+            assertEquals(reference, saved["productReference"]["id"].asText())
+            val read = json.readTree(request("GET", inventory, staff).body()).single()
+            assertEquals(saved, read)
+            val public = json.readTree(request("GET", "/api/catalog/products?merchantId=$merchant").body()).single()
+            assertEquals(saved["name"], public["name"])
+            assertEquals("ACTIVE", public["status"].asText())
+            assertTrue(!public.has("revision"))
+            assertEquals("Café", sharedReferences.findById(reference).orElseThrow().name)
+        }
+
+        val cleared = request("PATCH", path, owner, """{
+            "expectedRevision":${revision + 1},"optionHint":"","detail":"Épicerie de Lomé","category":"grocery",
+            "clearFields":["originalPriceCfa","bargainFloorCfa","unitDeliveryWeightGrams"],"bulky":true
+        }""")
+        assertEquals(200, cleared.statusCode(), cleared.body())
+        val reopened = json.readTree(request("GET", inventory, owner).body()).single()
+        assertEquals(json.readTree(cleared.body()), reopened)
+        for (field in listOf("optionHint", "originalPriceCfa", "bargainFloorCfa", "unitDeliveryWeightGrams")) {
+            assertTrue(reopened.path(field).isNull, field)
+        }
+        assertEquals("Épicerie de Lomé", reopened["detail"].asText())
+        assertTrue(reopened["bulky"].asBoolean())
+        assertEquals(403, request("PATCH", path, token("catalog-foreign-shop"), """{"name":"Foreign"}""").statusCode())
+        assertEquals(401, request("PATCH", path, body = """{"name":"Anonymous"}""").statusCode())
+    }
+
+    @Test
+    fun nonWholePricesAndInvalidFieldsLeaveExistingOfferUnchanged() {
+        val merchant = "catalog-validation-shop"
+        val id = "catalog-validation-offer"
+        merchants.save(MerchantRecord(merchant, name = "Validation shop"))
+        products.save(ProductRecord(id = id, merchantId = merchant, name = "Mangue séchée", basePriceCfa = 1600))
+        val owner = token(merchant)
+        val path = "$endpoint/$id?merchantId=$merchant"
+        assertEquals(401, request("POST", endpoint, body = """{"merchantId":"$merchant","name":"Fixture"}""").statusCode())
+        assertEquals(400, request("POST", endpoint, owner,
+            """{"merchantId":"$merchant","name":"Fixture","basePriceCfa":199.75}""").statusCode())
+        for (invalid in listOf(
+            """{"basePriceCfa":100.5}""",
+            """{"basePriceCfa":-1}""",
+            """{"basePriceCfa":2147483648}""",
+            """{"name":"    "}""",
+            """{"category":"invalid category"}""",
+            """{"unitDeliveryWeightGrams":0}""",
+            """{"clearFields":["status"]}""",
+            """{"originalPriceCfa":1800,"clearFields":["originalPriceCfa"]}""",
+            """{"name":"No delta","expectedRevision":0.5}""",
+        )) {
+            assertEquals(400, request("PATCH", path, owner, invalid).statusCode(), invalid)
+        }
+        val read = json.readTree(request("GET", "$endpoint?merchantId=$merchant", owner).body()).single()
+        assertEquals("Mangue séchée", read["name"].asText())
+        assertEquals(1600, read["priceCfa"].asInt())
+        assertEquals(0, read["revision"].asInt())
+        assertEquals("ACTIVE", read["status"].asText())
+    }
+
+    @Test
     fun vendorToggleControlsNewAndExistingThreadOffers() {
         val merchant = "bargaining-http-owner"
         val product = "existing-bargaining-product"
@@ -300,7 +500,9 @@ class MerchantCatalogHttpTest @Autowired constructor(
 
         val attached = upload(id, merchant, owner, jpg, "image/jpeg")
         assertEquals(200, attached.statusCode(), attached.body())
-        assertEquals(image, json.readTree(attached.body()).get("imageUrl").asText())
+        val attachedPhoto = json.readTree(attached.body())
+        assertEquals(image, attachedPhoto.get("imageUrl").asText())
+        assertEquals(initial["revision"].asLong() + 1, attachedPhoto["revision"].asLong())
         assertEquals(404, request("GET", image).statusCode())
         assertEquals(200, request("POST", "$endpoint/$id/activate", owner).statusCode())
         val binary = client.send(HttpRequest.newBuilder(URI.create("http://localhost:$port$image")).build(),
@@ -317,6 +519,7 @@ class MerchantCatalogHttpTest @Autowired constructor(
             """{"source":"GenericCatalogReference","catalogImageId":"standard","sourceUrl":"https://unapproved.example/image.jpg"}""").statusCode())
         val generic = request("POST", photo, owner, """{"source":"GenericCatalogReference","catalogImageId":"standard"}""")
         assertEquals(200, generic.statusCode(), generic.body())
+        assertEquals(json.readTree(standard.body())["revision"].asLong() + 1, json.readTree(generic.body())["revision"].asLong())
         assertEquals(200, request("POST", "$endpoint/$standardId/activate", owner).statusCode())
         val visible = json.readTree(request("GET", "/api/catalog/products?merchantId=$merchant").body())
         val images = visible.associate { it.get("id").asText() to it.get("imageUrl").asText() }
@@ -517,6 +720,361 @@ class MerchantCatalogHttpTest @Autowired constructor(
             .replace(",\"measureAmount\":\"0.5\"", "").replace(",\"measureAmount\":\"2\"", "")
         assertEquals(200, request("PUT", path, owner, legacy).statusCode())
         assertEquals(500, json.readTree(quote(beans, selected(weight, "0.5 kg")).body())["unitPriceCfa"].asInt())
+    }
+
+    @Test
+    fun merchantStockAndPublicationAreSeparateScopedAndRetrySafe() {
+        val shop = "stock-lifecycle-owner"
+        val owner = token(shop)
+        val staff = token(shop, RoleCode.MERCHANT_STAFF)
+        val other = token("another-stock-shop")
+        merchants.saveAndFlush(MerchantRecord(id = shop, name = "Stock lifecycle fixture shop"))
+        val create = """{"merchantId":"$shop","name":"Fixture sealed goods","kind":"GenericSealedItem","basePriceCfa":1200,"idempotencyKey":"stock-lifecycle-create","outOfStock":true}"""
+        val created = request("POST", endpoint, owner, create)
+        assertEquals(200, created.statusCode(), created.body())
+        val first = json.readTree(created.body())
+        val id = first.path("id").asText()
+        val version = first.path("revision").asLong()
+        val public = "/api/catalog/products/$id"
+        val edit = "$endpoint/$id?merchantId=$shop"
+        val activate = "$endpoint/$id/activate?merchantId=$shop"
+        val deactivate = "$endpoint/$id/deactivate?merchantId=$shop"
+        fun publicDetail() = request("GET", public)
+        fun lifecycle(path: String, revision: Long, actor: String) = request("POST", "$path&expectedRevision=$revision", actor)
+        fun stock(value: Boolean, revision: Long, actor: String? = owner) = request("PATCH", edit, actor,
+            """{"outOfStock":$value,"expectedRevision":$revision}""")
+        fun statusBody(response: HttpResponse<String>, status: String, outOfStock: Boolean): JsonNode {
+            assertEquals(200, response.statusCode(), response.body())
+            val state = json.readTree(response.body())
+            assertEquals(status, state.path("status").asText())
+            assertEquals(outOfStock, state.path("outOfStock").asBoolean())
+            return state
+        }
+        fun error(response: HttpResponse<String>, status: Int, code: String) {
+            assertEquals(status, response.statusCode(), response.body())
+            assertEquals(code, json.readTree(response.body()).path("code").asText())
+        }
+        assertEquals(id, statusBody(request("POST", endpoint, owner, create), "ACTIVE", true).path("id").asText())
+        error(request("POST", endpoint, owner, create.replace("true", "false")), 409, "catalog_create_conflict")
+        val detail = publicDetail()
+        statusBody(detail, "ACTIVE", true)
+        assertEquals("no-store", detail.headers().firstValue("Cache-Control").orElseThrow())
+        assertEquals(401, stock(false, version, null).statusCode())
+        assertEquals(403, stock(false, version, other).statusCode())
+        assertEquals(403, stock(false, version, token(shop, RoleCode.CUSTOMER)).statusCode())
+        assertEquals(403, lifecycle(deactivate, version, other).statusCode())
+        assertEquals(401, request("POST", "$deactivate&expectedRevision=$version").statusCode())
+        assertEquals(version, statusBody(stock(true, version, staff), "ACTIVE", true).path("revision").asLong())
+        val restocked = statusBody(stock(false, version, staff), "ACTIVE", false).path("revision").asLong()
+        assertEquals(version + 1, restocked)
+        assertEquals(restocked, statusBody(stock(false, version, staff), "ACTIVE", false).path("revision").asLong())
+        error(stock(true, version), 409, "catalog_product_stale")
+        error(request("PATCH", edit, owner, """{"expectedRevision":$version,"outOfStock":false,"name":"Stale change"}"""), 409, "catalog_product_stale")
+        val soldOut = statusBody(stock(true, restocked), "ACTIVE", true).path("revision").asLong()
+        val hidden = statusBody(lifecycle(deactivate, soldOut, owner), "INACTIVE", true).path("revision").asLong()
+        assertEquals(soldOut + 1, hidden)
+        assertEquals(hidden, statusBody(lifecycle(deactivate, soldOut, staff), "INACTIVE", true).path("revision").asLong())
+        assertEquals(404, publicDetail().statusCode())
+        assertEquals(404, request("GET", "$public-unknown").statusCode())
+        assertTrue(json.readTree(request("GET", "/api/catalog/products?merchantId=$shop").body()).isEmpty)
+        error(lifecycle(activate, soldOut, owner), 409, "catalog_product_stale")
+        val unpublishedRestock = statusBody(stock(false, hidden), "INACTIVE", false).path("revision").asLong()
+        assertEquals(404, publicDetail().statusCode())
+        val archived = request("PATCH", edit, staff, """{"status":"ARCHIVED","expectedRevision":$unpublishedRestock}""")
+        val archiveRevision = statusBody(archived, "ARCHIVED", false).path("revision").asLong()
+        assertEquals(404, publicDetail().statusCode())
+        val visible = statusBody(lifecycle(activate, archiveRevision, staff), "ACTIVE", false).path("revision").asLong()
+        assertEquals(archiveRevision + 1, visible)
+        assertEquals(visible, statusBody(lifecycle(activate, archiveRevision, owner), "ACTIVE", false).path("revision").asLong())
+        statusBody(publicDetail(), "ACTIVE", false)
+    }
+
+    @Test
+    fun sellingOptionsKeepStableIdsAndUseProductRevisionForScopedEdits() {
+        val shop = "selling-cas-fixture"
+        val id = "selling-cas-product"
+        val owner = token(shop)
+        val staff = token(shop, RoleCode.MERCHANT_STAFF)
+        merchants.saveAndFlush(MerchantRecord(id = shop, name = "Selling options fixture"))
+        val product = products.saveAndFlush(ProductRecord(id = id, merchantId = shop, name = "Packaged product", basePriceCfa = 1500))
+        val optionPath = "$endpoint/$id/customizations?merchantId=$shop"
+        val productPath = "$endpoint/$id?merchantId=$shop"
+        val initial = """{"expectedRevision":${product.version},"groups":[{"name":"Pack","type":"SIZE","options":[{"name":"Six units","priceDeltaCfa":300,"active":false}]}]}"""
+        assertEquals(401, request("PUT", optionPath, body = initial).statusCode())
+        assertEquals(403, request("PUT", optionPath, token(shop, RoleCode.CUSTOMER), initial).statusCode())
+        assertEquals(403, request("PUT", optionPath, token("another-selling-fixture"), initial).statusCode())
+        assertEquals(400, request("PUT", "$endpoint/$id/customizations?merchantId=another-selling-fixture", token("another-selling-fixture"), initial).statusCode())
+        assertEquals(400, request("PUT", optionPath, owner, initial.replace("300", "3.25")).statusCode())
+        val created = request("PUT", optionPath, owner, initial)
+        assertEquals(200, created.statusCode(), created.body())
+        val firstRevision = created.headers().firstValue("X-Catalog-Revision").orElseThrow().toLong()
+        assertEquals(product.version + 1, firstRevision)
+        val group = json.readTree(created.body()).single()
+        val groupId = group.path("id").asText()
+        val optionId = group.path("options").single().path("id").asText()
+        val readback = json.readTree(request("GET", "$endpoint?merchantId=$shop", staff).body()).single()
+        assertEquals(firstRevision, readback.path("revision").asLong())
+        assertEquals(group, readback.path("customizations").single())
+        val retry = request("PUT", optionPath, owner, initial)
+        assertEquals(200, retry.statusCode(), retry.body())
+        assertEquals(created.body(), retry.body())
+        assertEquals(firstRevision.toString(), retry.headers().firstValue("X-Catalog-Revision").orElseThrow())
+
+        fun edit(revision: Long, name: String) = """{"expectedRevision":$revision,"groups":[{"id":"$groupId","name":"Pack","type":"SIZE","options":[{"id":"$optionId","name":"$name"}]}]}"""
+        val reset = request("PUT", optionPath, staff, edit(firstRevision, "Six bottles"))
+        assertEquals(200, reset.statusCode(), reset.body())
+        val secondRevision = reset.headers().firstValue("X-Catalog-Revision").orElseThrow().toLong()
+        assertEquals(firstRevision + 1, secondRevision)
+        val saved = json.readTree(reset.body()).single()
+        assertEquals(groupId, saved.path("id").asText())
+        val savedOption = saved.path("options").single()
+        assertEquals(optionId, savedOption.path("id").asText())
+        assertEquals("Six bottles", savedOption.path("name").asText())
+        assertEquals(0, savedOption.path("priceDeltaCfa").asInt())
+        assertTrue(savedOption.path("active").asBoolean())
+        val stale = request("PUT", optionPath, owner, edit(firstRevision, "Stale label"))
+        assertEquals(409, stale.statusCode(), stale.body())
+        assertEquals("catalog_product_stale", json.readTree(stale.body()).path("code").asText())
+        assertEquals(409, request("PATCH", productPath, owner, """{"expectedRevision":$firstRevision,"bulky":true}""").statusCode())
+        val delivery = request("PATCH", productPath, owner, """{"expectedRevision":$secondRevision,"unitDeliveryWeightGrams":3500,"bulky":true}""")
+        assertEquals(200, delivery.statusCode(), delivery.body())
+        val deliveryRecord = json.readTree(delivery.body())
+        assertEquals(3500, deliveryRecord.path("unitDeliveryWeightGrams").asInt())
+        assertTrue(deliveryRecord.path("bulky").asBoolean())
+        assertEquals(409, request("PUT", optionPath, staff, edit(secondRevision, "Stale after delivery edit")).statusCode())
+        val selected = """{"selections":[{"groupId":"$groupId","optionIds":["$optionId"]}]}"""
+        val publicQuote = "/api/catalog/products/$id/customizations/quote"
+        assertEquals(1500, json.readTree(request("POST", publicQuote, body = selected).body()).path("unitPriceCfa").asInt())
+        val disabled = edit(deliveryRecord.path("revision").asLong(), "Six bottles").replace("\"type\":\"SIZE\"", "\"type\":\"SIZE\",\"active\":false")
+        val disableResult = request("PUT", optionPath, staff, disabled)
+        assertEquals(200, disableResult.statusCode(), disableResult.body())
+        assertTrue(json.readTree(request("GET", "/api/catalog/products/$id/customizations").body()).isEmpty)
+        assertEquals(400, request("POST", publicQuote, body = selected).statusCode())
+        assertEquals(1500, json.readTree(request("POST", publicQuote, body = """{"selections":[]}""").body()).path("unitPriceCfa").asInt())
+        val revisionWithDisabledGroup = disableResult.headers().firstValue("X-Catalog-Revision").orElseThrow().toLong()
+        assertEquals(200, request("PUT", optionPath, owner, """{"expectedRevision":$revisionWithDisabledGroup,"groups":[]}""").statusCode())
+        assertEquals(409, request("PUT", optionPath, staff, edit(revisionWithDisabledGroup, "Deleted selection")).statusCode())
+    }
+
+    @Test
+    fun approvedLegacyGalleryCanBeReorderedAndRemovedWithoutExposingForeignOrRejectedMedia() {
+        val shop = "gallery-http-owner"
+        val otherShop = "gallery-http-other"
+        val product = "gallery-http-generic"
+        val foreign = "gallery-http-foreign"
+        val owner = token(shop)
+        val staff = token(shop, RoleCode.MERCHANT_STAFF)
+        merchants.saveAll(listOf(shop, otherShop).map { MerchantRecord(id = it, name = "Gallery fixture shop") })
+        storefronts.save(MerchantStorefrontRecord(merchantId = shop))
+        val first = "https://api.sequoservice.com/test-catalog/first.jpg"
+        val second = "https://api.sequoservice.com/test-catalog/second.jpg"
+        val oldCover = "https://api.sequoservice.com/test-catalog/initial.jpg"
+        products.saveAllAndFlush(listOf(
+            ProductRecord(id = product, merchantId = shop, name = "Sealed product", kind = CatalogProductKind.GenericSealedItem, imageUrl = oldCover),
+            ProductRecord(id = foreign, merchantId = otherShop, name = "Other sealed product", kind = CatalogProductKind.GenericSealedItem),
+        ))
+        insertGalleryImage(product, "gallery-first", first, "SupplierReference", ageMillis = 1)
+        insertGalleryImage(product, "gallery-second", second, "SequoManaged", ageMillis = 2)
+        insertGalleryImage(product, "gallery-duplicate", first, "SequoManaged", ageMillis = 3)
+        insertGalleryImage(product, "gallery-pending", "https://api.sequoservice.com/test-catalog/pending.jpg", "SequoManaged", "NeedsReview")
+        insertGalleryImage(product, "gallery-foreign-host", "https://external.example/photo.jpg", "SequoManaged")
+        insertGalleryImage(foreign, "gallery-foreign-photo", "https://api.sequoservice.com/test-catalog/foreign.jpg", "SequoManaged")
+        val path = "$endpoint/$product/gallery?merchantId=$shop"
+
+        fun ids(body: JsonNode) = body.path("images").map { it.path("id").asText() }
+        fun read() = request("GET", path, staff).also {
+            assertEquals(200, it.statusCode(), it.body())
+            assertEquals("no-store", it.headers().firstValue("Cache-Control").orElseThrow())
+        }.let { json.readTree(it.body()) }
+
+        val initial = read()
+        val revision = initial.path("revision").asLong()
+        val one = "catalog:gallery-first"
+        val two = "catalog:gallery-second"
+        assertEquals("primary", initial.path("coverId").asText())
+        assertEquals(listOf("primary", one, two), ids(initial))
+        assertEquals("GenericCatalogReference", initial.path("images")[1].path("source").asText())
+        assertEquals("Approved", initial.path("images")[1].path("moderationStatus").asText())
+        assertEquals("standard", initial.path("approvedReferences").single().path("id").asText())
+        assertEquals(401, request("GET", path).statusCode())
+        assertEquals(403, request("GET", path, token(otherShop)).statusCode())
+        assertEquals(403, request("GET", path, token(shop, RoleCode.CUSTOMER)).statusCode())
+        val foreignGallery = "$endpoint/$foreign/gallery?merchantId=$shop"
+        assertEquals(404, request("GET", foreignGallery, owner).statusCode())
+        assertEquals(404, request("PUT", foreignGallery, owner, galleryOrder(0, emptyList(), null)).statusCode())
+        for (invalid in listOf("catalog:gallery-pending", "catalog:gallery-foreign-photo", "catalog:gallery-foreign-host")) {
+            assertGalleryError(400, "catalog_gallery_media_ineligible", request("PUT", path, owner, galleryOrder(revision, listOf(invalid), invalid)))
+        }
+        assertGalleryError(400, "catalog_gallery_invalid", request("PUT", path, staff, galleryOrder(revision, listOf(one, one), one)))
+        assertGalleryError(400, "catalog_gallery_invalid", request("PUT", path, staff, galleryOrder(revision, listOf(one, two), two)))
+        assertGalleryError(400, "catalog_gallery_invalid", request("PUT", path, staff, """{"imageIds":["$one"],"coverId":"$one"}"""))
+        assertEquals(initial, read())
+
+        val reorder = galleryOrder(revision, listOf(two, one, "primary"), two)
+        val saved = request("PUT", path, staff, reorder)
+        assertEquals(200, saved.statusCode(), saved.body())
+        val reordered = json.readTree(saved.body())
+        assertEquals(listOf(two, one, "primary"), ids(reordered))
+        assertEquals(revision + 1, reordered.path("revision").asLong())
+        assertEquals(reordered, read())
+        assertEquals(reordered, json.readTree(request("PUT", path, staff, reorder).body()))
+        assertGalleryError(409, "catalog_gallery_stale", request("PUT", path, staff, galleryOrder(revision, listOf(one, two), one)))
+
+        val publicList = json.readTree(request("GET", "/api/catalog/products?merchantId=$shop").body()).single()
+        val publicShop = json.readTree(request("GET", "/api/catalog/home").body()).path("merchants")
+            .single { it.path("id").asText() == shop }.path("products").single()
+        for (item in listOf(publicList, publicShop)) {
+            assertEquals(second, item.path("imageUrl").asText())
+            assertEquals(listOf(second, first, oldCover), item.path("imageUrls").map(JsonNode::asText))
+            assertTrue(!item.path("cameraVerified").asBoolean())
+        }
+        val removal = request("PUT", path, owner, galleryOrder(revision + 1, listOf(one), one))
+        assertEquals(200, removal.statusCode(), removal.body())
+        assertEquals(listOf(one), ids(read()))
+        val solePhoto = json.readTree(request("GET", "/api/catalog/products?merchantId=$shop").body()).single()
+        assertEquals(first, solePhoto.path("imageUrl").asText())
+        assertTrue(solePhoto.path("imageUrls").isMissingNode)
+        val empty = request("PUT", path, owner, galleryOrder(revision + 2, emptyList(), null))
+        assertEquals(200, empty.statusCode(), empty.body())
+        assertTrue(read().path("images").isEmpty)
+        assertTrue(json.readTree(request("GET", "/api/catalog/products?merchantId=$shop").body()).single().path("imageUrl").isNull)
+    }
+
+    @Test
+    fun sellerGalleryKeepsCameraTrustAndPreservesLegacyRowsWithoutPromotingRestrictedMedia() {
+        val shop = "gallery-http-seller"
+        val id = "gallery-http-seller-item"
+        val legacy = "gallery-http-legacy-item"
+        val owner = token(shop)
+        val path = "$endpoint/$id/gallery?merchantId=$shop"
+        val imagePath = "/api/catalog/products/$id/image"
+        val managedCamera = "https://api.sequoservice.com/test-catalog/approved-capture.jpg"
+        val restricted = "https://api.sequoservice.com/test-catalog/supplier.jpg"
+        val cameraId = "catalog:gallery-curated-capture"
+        val restrictedId = "catalog:gallery-supplier"
+        merchants.saveAndFlush(MerchantRecord(id = shop, name = "Seller gallery fixture"))
+        products.saveAllAndFlush(listOf(
+            ProductRecord(id = id, merchantId = shop, name = "Live item", status = CatalogProductStatus.INACTIVE, photoRequired = true),
+            ProductRecord(id = legacy, merchantId = shop, name = "Legacy item", photoRequired = true),
+        ))
+        insertGalleryImage(id, "gallery-curated-capture", managedCamera, "SellerLiveCapture", ageMillis = 1)
+        insertGalleryImage(id, "gallery-supplier", restricted, "SupplierReference", ageMillis = 2)
+        insertGalleryImage(legacy, "gallery-legacy-one", managedCamera, "SequoManaged", ageMillis = 1)
+        insertGalleryImage(legacy, "gallery-legacy-two", restricted, "SupplierReference", ageMillis = 2)
+        val oldPath = "$endpoint/$legacy/gallery?merchantId=$shop"
+        val old = json.readTree(request("GET", oldPath, owner).body())
+        assertTrue(old.path("coverId").isNull)
+        assertTrue(old.path("images").none { it.path("coverEligible").asBoolean() })
+        val legacyReorder = request("PUT", oldPath, owner, galleryOrder(old.path("revision").asLong(),
+            listOf("catalog:gallery-legacy-two", "catalog:gallery-legacy-one"), null))
+        assertEquals(200, legacyReorder.statusCode(), legacyReorder.body())
+        assertTrue(json.readTree(legacyReorder.body()).path("coverId").isNull)
+
+        val jpg = java.io.ByteArrayOutputStream().also {
+            javax.imageio.ImageIO.write(java.awt.image.BufferedImage(12, 12, java.awt.image.BufferedImage.TYPE_INT_RGB), "jpeg", it)
+        }.toByteArray()
+        assertEquals(200, upload(id, shop, owner, jpg, "image/jpeg").statusCode())
+        assertEquals(200, request("POST", "$endpoint/$id/activate?merchantId=$shop", owner).statusCode())
+        val scopedImage = "$endpoint/$id/image?merchantId=$shop"
+        val first = json.readTree(request("GET", path, owner).body())
+        val revision = first.path("revision").asLong()
+        assertTrue(first.path("approvedReferences").isEmpty)
+        assertTrue(first.path("images").first().path("cameraVerified").asBoolean())
+        assertTrue(first.path("images").single { it.path("id").asText() == cameraId }.path("coverEligible").asBoolean())
+        assertGalleryError(400, "catalog_gallery_media_ineligible", request("PUT", path, owner, galleryOrder(revision, listOf(restrictedId), restrictedId)))
+        assertGalleryError(400, "catalog_gallery_photo_required", request("PUT", path, owner, galleryOrder(revision, emptyList(), null)))
+        assertGalleryError(400, "catalog_gallery_reference_unavailable", request("POST", "$endpoint/$id/photos", owner,
+            """{"source":"GenericCatalogReference","catalogImageId":"standard"}"""))
+        for (source in listOf("GalleryUpload", "WebImage")) {
+            assertEquals(400, request("POST", "$endpoint/$id/photos", owner, """{"source":"$source"}""").statusCode())
+        }
+        assertEquals(400, upload(id, shop, owner, "invalid".toByteArray(), "image/jpeg").statusCode())
+        assertEquals(first, json.readTree(request("GET", path, owner).body()))
+        val promoted = request("PUT", path, owner, galleryOrder(revision, listOf(cameraId, "primary", restrictedId), cameraId))
+        assertEquals(200, promoted.statusCode(), promoted.body())
+        assertEquals(200, request("GET", scopedImage, owner).statusCode())
+        assertEquals(200, request("GET", imagePath).statusCode())
+        val public = json.readTree(request("GET", "/api/catalog/products?merchantId=$shop").body()).single { it.path("id").asText() == id }
+        assertEquals(managedCamera, public.path("imageUrl").asText())
+        assertEquals(listOf(managedCamera, imagePath, restricted), public.path("imageUrls").map(JsonNode::asText))
+        assertTrue(!public.path("cameraVerified").asBoolean())
+        assertTrue(public.path("capturedAtLabel").isNull)
+        val removed = request("PUT", path, owner, galleryOrder(revision + 1, listOf(cameraId, restrictedId), cameraId))
+        assertEquals(200, removed.statusCode(), removed.body())
+        assertEquals(404, request("GET", scopedImage, owner).statusCode())
+        assertEquals(404, request("GET", imagePath).statusCode())
+        val replacement = upload(id, shop, owner, jpg, "image/jpeg")
+        assertEquals(200, replacement.statusCode(), replacement.body())
+        val latest = json.readTree(request("GET", path, owner).body())
+        assertEquals("primary", latest.path("coverId").asText())
+        assertEquals(listOf("primary", cameraId, restrictedId), latest.path("images").map { it.path("id").asText() })
+        assertTrue(latest.path("images").first().path("cameraVerified").asBoolean())
+        assertEquals(200, request("GET", imagePath).statusCode())
+        val deactivated = request("POST", "$endpoint/$id/deactivate?merchantId=$shop", owner)
+        assertEquals(200, deactivated.statusCode(), deactivated.body())
+        val inactiveRevision = json.readTree(deactivated.body()).path("revision").asLong()
+        assertEquals(200, request("PUT", path, owner, galleryOrder(inactiveRevision, emptyList(), null)).statusCode())
+        assertEquals(400, request("POST", "$endpoint/$id/activate?merchantId=$shop", owner).statusCode())
+        assertEquals(404, request("GET", imagePath).statusCode())
+    }
+
+    @Test
+    fun genericReferenceSelectionUsesConfiguredMediaAndRevisionWithAnExactNoOpRetry() {
+        val shop = "gallery-http-reference"
+        val id = "gallery-http-reference-item"
+        val owner = token(shop)
+        merchants.saveAndFlush(MerchantRecord(id = shop, name = "Reference fixture shop"))
+        products.saveAndFlush(ProductRecord(id = id, merchantId = shop, name = "Sealed fixture", kind = CatalogProductKind.GenericSealedItem))
+        val gallery = "$endpoint/$id/gallery?merchantId=$shop"
+        val photos = "$endpoint/$id/photos"
+        val approved = "https://cdn.sequo.example/catalog/standard.jpg"
+        fun read() = json.readTree(request("GET", gallery, owner).body())
+        fun select(id: String, revision: Long, extra: String = "") = request("POST", photos, owner,
+            """{"source":"GenericCatalogReference","catalogImageId":"$id","expectedRevision":$revision$extra}""")
+
+        val before = read()
+        val revision = before.path("revision").asLong()
+        assertEquals(approved, before.path("approvedReferences").single().path("publicUrl").asText())
+        assertGalleryError(400, "catalog_gallery_reference_unavailable", select("unapproved", revision))
+        assertGalleryError(400, "catalog_gallery_reference_unavailable", select("standard", revision, ",\"sourceUrl\":\"https://unapproved.example/image.jpg\""))
+        assertGalleryError(409, "catalog_gallery_stale", select("standard", revision + 1))
+        assertEquals(before, read())
+        val chosen = select("standard", revision)
+        assertEquals(200, chosen.statusCode(), chosen.body())
+        val saved = read()
+        val image = saved.path("images").single()
+        assertEquals("primary", saved.path("coverId").asText())
+        assertEquals("standard", image.path("catalogImageId").asText())
+        assertEquals("GenericCatalogReference", image.path("source").asText())
+        assertTrue(!image.path("cameraVerified").asBoolean())
+        assertEquals(approved, image.path("publicUrl").asText())
+        assertEquals(revision + 1, saved.path("revision").asLong())
+        assertEquals(200, select("standard", revision).statusCode())
+        assertEquals(saved, read())
+        val removed = request("PUT", gallery, owner, galleryOrder(revision + 1, emptyList(), null))
+        assertEquals(200, removed.statusCode(), removed.body())
+        assertGalleryError(409, "catalog_gallery_stale", select("standard", revision + 1))
+        assertTrue(read().path("images").isEmpty)
+        assertEquals(200, select("standard", revision + 2).statusCode())
+        assertEquals("primary", read().path("coverId").asText())
+    }
+
+    private fun galleryOrder(revision: Long, ids: List<String>, coverId: String?): String = json.writeValueAsString(
+        mapOf("expectedRevision" to revision, "imageIds" to ids, "coverId" to coverId),
+    )
+
+    private fun insertGalleryImage(product: String, id: String, url: String, source: String, status: String = "Approved", ageMillis: Long = 0) {
+        val at = java.sql.Timestamp.from(java.time.Instant.parse("2026-01-01T10:00:00Z").plusMillis(ageMillis))
+        jdbc.update(
+            """insert into catalog_images (id, product_id, storage_key, public_url, source, moderation_status,
+                created_at, updated_at, version) values (?, ?, ?, ?, ?, ?, ?, ?, 0)""".trimIndent(),
+            id, product, id, url, source, status, at, at,
+        )
+    }
+
+    private fun assertGalleryError(status: Int, code: String, response: HttpResponse<String>) {
+        assertEquals(status, response.statusCode(), response.body())
+        assertEquals(code, json.readTree(response.body()).path("code").asText())
     }
 
     private fun upload(id: String, merchant: String, token: String, bytes: ByteArray, mime: String): HttpResponse<String> {

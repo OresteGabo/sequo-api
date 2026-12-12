@@ -48,6 +48,10 @@ data class MerchantStoreState(val merchantId: String, val configured: Boolean, v
     val updatedAt: Instant, val canAcceptOrders: Boolean, val history: List<AdminPartyChangeDto> = emptyList())
 data class MerchantStoreQuoteRevision(val merchantId: String, val updatedAt: String?, val canAcceptOrders: Boolean)
 
+internal class MerchantNotAcceptingOrders : IllegalArgumentException(
+    "A store is not accepting new orders. Refresh the basket and try again when it reopens.",
+)
+
 @Entity @Table(name = "merchant_store_settings")
 class MerchantStoreRecord(
     @Id @Column(name = "merchant_id") val merchantId: String,
@@ -154,6 +158,9 @@ class MerchantStoreService(
     @Transactional(readOnly = true)
     fun get(id: String): MerchantStoreState? = merchants.findById(id).orElse(null)?.let { state(it, stores.findById(id).orElse(null), true) }
 
+    internal fun readinessState(merchant: MerchantRecord): MerchantStoreState =
+        state(merchant, stores.findById(merchant.id).orElse(null), history = false)
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun update(id: String, actor: Authentication, request: MerchantStoreUpdateRequest): AdminPartyMutationDto<MerchantStoreState> {
         requireWriter(actor, id)
@@ -198,13 +205,13 @@ class MerchantStoreService(
         quoteRevisions(ids)
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = [MerchantNotAcceptingOrders::class])
     fun quoteRevisions(ids: Collection<String>): List<MerchantStoreQuoteRevision> {
         val byId = stores.findAllById(ids).associateBy { it.merchantId }
         return ids.distinct().sorted().map { id ->
             val record = byId[id]
             val accepts = record == null || MerchantStorePolicy.status(read(record.settingsJson), clock.instant()) == "OPEN"
-            require(accepts) { "A store is not accepting new orders. Refresh the basket and try again when it reopens." }
+            if (!accepts) throw MerchantNotAcceptingOrders()
             MerchantStoreQuoteRevision(id, record?.updatedAt?.toString(), accepts)
         }
     }

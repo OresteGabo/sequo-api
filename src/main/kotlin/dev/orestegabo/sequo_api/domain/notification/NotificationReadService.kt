@@ -1,13 +1,18 @@
 package dev.orestegabo.sequo_api.domain.notification
 
+import dev.orestegabo.sequo_api.domain.auth.MerchantMembershipRepository
+import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.web.server.ResponseStatusException
 import java.time.Instant
 
 data class NotificationInboxQuery(
     val userId: String,
     val includeArchived: Boolean = false,
     val limit: Int = 50,
+    val merchantId: String? = null,
+    val appFamily: NotificationAppFamily? = null,
 ) {
     init {
         require(userId.isNotBlank()) { "userId cannot be blank." }
@@ -19,41 +24,68 @@ data class NotificationInboxQuery(
 class NotificationReadService(
     private val messageRepository: NotificationMessageRepository,
     private val deliveryRepository: NotificationDeliveryRepository,
+    private val memberships: MerchantMembershipRepository,
+    private val merchantAudience: MerchantNotificationAudience,
 ) {
     @Transactional(readOnly = true)
-    fun listInbox(query: NotificationInboxQuery): List<NotificationMessageSnapshot> =
-        messageRepository.findByRecipientUserIdOrderByCreatedAtDesc(query.userId)
+    fun listInbox(query: NotificationInboxQuery): List<NotificationMessageSnapshot> {
+        requireCurrentMembership(query.userId, query.merchantId)
+        return messageRepository.findByRecipientUserIdOrderByCreatedAtDesc(query.userId)
             .asSequence()
-            .filter { query.includeArchived || it.archivedAt == null }
+            .filter { query.appFamily == null || it.appFamily == query.appFamily }
+            .filter { (query.includeArchived || it.archivedAt == null) && visibleIn(it, query.merchantId) }
             .take(query.limit)
-            .map(::snapshot)
+            .map { snapshot(it, query.merchantId) }
             .toList()
-
-    @Transactional
-    fun markRead(userId: String, messageId: String, at: Instant = Instant.now()): NotificationMessageSnapshot? =
-        findOwned(userId, messageId)?.also { message ->
-            if (message.readAt == null) message.readAt = at
-        }?.let(::snapshot)
-
-    @Transactional
-    fun archive(userId: String, messageId: String, at: Instant = Instant.now()): NotificationMessageSnapshot? =
-        findOwned(userId, messageId)?.also { message ->
-            if (message.readAt == null) message.readAt = at
-            if (message.archivedAt == null) message.archivedAt = at
-        }?.let(::snapshot)
-
-    @Transactional
-    fun unarchive(userId: String, messageId: String): NotificationMessageSnapshot? =
-        findOwned(userId, messageId)?.also { it.archivedAt = null }?.let(::snapshot)
-
-    private fun findOwned(userId: String, messageId: String): NotificationMessage? {
-        require(userId.isNotBlank()) { "userId cannot be blank." }
-        require(messageId.isNotBlank()) { "messageId cannot be blank." }
-        return messageRepository.findByIdAndRecipientUserId(messageId, userId)
     }
 
-    private fun snapshot(message: NotificationMessage): NotificationMessageSnapshot =
-        message.toInboxSnapshot(deliveryRepository.findByMessageId(requireNotNull(message.id)))
+    @Transactional(readOnly = true)
+    fun get(userId: String, messageId: String, merchantId: String?, appFamily: NotificationAppFamily?): NotificationMessageSnapshot? =
+        findOwned(userId, messageId, merchantId)
+            ?.takeIf { it.archivedAt == null && (appFamily == null || it.appFamily == appFamily) }
+            ?.let { snapshot(it, merchantId) }
+
+    @Transactional
+    fun markRead(userId: String, messageId: String, at: Instant = Instant.now(), merchantId: String? = null): NotificationMessageSnapshot? =
+        findOwned(userId, messageId, merchantId)?.also { message ->
+            if (message.readAt == null) message.readAt = at
+        }?.let { snapshot(it, merchantId) }
+
+    @Transactional
+    fun archive(userId: String, messageId: String, at: Instant = Instant.now(), merchantId: String? = null): NotificationMessageSnapshot? =
+        findOwned(userId, messageId, merchantId)?.also { message ->
+            if (message.readAt == null) message.readAt = at
+            if (message.archivedAt == null) message.archivedAt = at
+        }?.let { snapshot(it, merchantId) }
+
+    @Transactional
+    fun unarchive(userId: String, messageId: String, merchantId: String? = null): NotificationMessageSnapshot? =
+        findOwned(userId, messageId, merchantId)?.also { it.archivedAt = null }?.let { snapshot(it, merchantId) }
+
+    private fun findOwned(userId: String, messageId: String, merchantId: String?): NotificationMessage? {
+        require(userId.isNotBlank()) { "userId cannot be blank." }
+        require(messageId.isNotBlank()) { "messageId cannot be blank." }
+        requireCurrentMembership(userId, merchantId)
+        return messageRepository.findByIdAndRecipientUserId(messageId, userId)?.takeIf { visibleIn(it, merchantId) }
+    }
+
+    private fun requireCurrentMembership(userId: String, merchantId: String?) {
+        if (merchantId != null && !memberships.existsByUserIdAndMerchantIdAndActiveTrue(userId, merchantId)) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN)
+        }
+    }
+
+    private fun visibleIn(message: NotificationMessage, merchantId: String?): Boolean {
+        val isMerchant = message.appFamily == NotificationAppFamily.SEQUO_MERCHANT
+        if (merchantId == null) return !isMerchant
+        if (!isMerchant) return false
+
+        return merchantAudience.scope(message.payload, message.actionUrl)?.merchantId == merchantId
+    }
+
+    private fun snapshot(message: NotificationMessage, merchantId: String?): NotificationMessageSnapshot =
+        message.toInboxSnapshot(deliveryRepository.findByMessageId(requireNotNull(message.id))).copy(merchantId = merchantId)
+
 }
 
 private fun NotificationMessage.toInboxSnapshot(deliveries: List<NotificationDelivery>): NotificationMessageSnapshot =
@@ -67,7 +99,7 @@ private fun NotificationMessage.toInboxSnapshot(deliveries: List<NotificationDel
         title = title,
         body = body,
         actionUrl = actionUrl,
-        payload = payload,
+        payload = NotificationPayloadPolicy.forRecipient(payload, appFamily, eventType),
         readAt = readAt,
         archivedAt = archivedAt,
         createdAt = createdAt,

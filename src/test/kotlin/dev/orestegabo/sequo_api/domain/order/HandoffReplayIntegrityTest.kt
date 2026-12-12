@@ -5,6 +5,9 @@ import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordDestination
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordMode
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordStatus
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRepository
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationOutcome
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationRepository
+import dev.orestegabo.sequo_api.domain.delivery.MerchantResponseDeadlineService
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrder
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderRepository
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderStatus
@@ -89,6 +92,33 @@ class HandoffReplayIntegrityTest {
     }
 
     @Test
+    fun `review holds reject first customer collection while an earlier confirmed receipt can replay`() {
+        val hold = Fixture(order())
+        Mockito.`when`(hold.cancellations.existsByOrderIdAndOutcome(hold.order.id, MerchantCancellationOutcome.REVIEW_REQUESTED))
+            .thenReturn(true)
+        val denied = assertIs<CustomerPickupConfirmationResult.Rejected>(hold.pickup.confirm(command()))
+        assertEquals("merchant_cancellation_review_required", denied.code)
+        assertNull(hold.order.deliveredAt)
+        Mockito.verifyNoInteractions(hold.settlements, hold.events, hold.publisher)
+        assertEquals(0, hold.records.size)
+
+        val responseReview = Fixture(order())
+        Mockito.`when`(responseReview.subOrders.existsByOrderIdAndResponseDisposition(
+            responseReview.order.id, MerchantResponseDeadlineService.OPERATIONS_REVIEW_REQUIRED,
+        )).thenReturn(true)
+        val responseDenied = assertIs<CustomerPickupConfirmationResult.Rejected>(responseReview.pickup.confirm(command()))
+        assertEquals("merchant_response_operations_review_required", responseDenied.code)
+        assertNull(responseReview.order.deliveredAt)
+        Mockito.verifyNoInteractions(responseReview.settlements, responseReview.events, responseReview.publisher)
+
+        val recorded = Fixture(order(CustomerOrderStatus.DELIVERED, deliveredAt = handoffAt))
+        recorded.records += recorded.confirmation()
+        val replay = assertIs<CustomerPickupConfirmationResult.Success>(recorded.pickup.confirm(command()))
+        assertEquals(handoffAt, replay.confirmation.confirmedAt)
+        Mockito.verifyNoInteractions(recorded.cancellations, recorded.settlements, recorded.events)
+    }
+
+    @Test
     fun `mission replay keeps later return refund and cancellation status without financial side effects`() {
         listOf(CustomerOrderStatus.DELIVERED, CustomerOrderStatus.RETURN_REQUESTED,
             CustomerOrderStatus.REFUNDED, CustomerOrderStatus.CANCELLED).forEach { state ->
@@ -143,7 +173,8 @@ class HandoffReplayIntegrityTest {
         val missions = Mockito.mock(DeliveryMissionRepository::class.java)
         val publisher = Mockito.mock(ApplicationEventPublisher::class.java)
         val records = mutableListOf<CustomerPickupConfirmationRecord>()
-        val pickup = CustomerPickupConfirmationService(orders, events, subOrders, confirmations, settlements, publisher)
+        val cancellations = Mockito.mock(MerchantCancellationRepository::class.java)
+        val pickup = CustomerPickupConfirmationService(orders, events, subOrders, confirmations, settlements, publisher, cancellations)
         val lifecycle = OrderDeliveryLifecycleService(orders, lines, events, subOrders, settlements, publisher, missions)
 
         init {

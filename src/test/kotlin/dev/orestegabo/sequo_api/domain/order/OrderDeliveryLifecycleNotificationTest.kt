@@ -3,11 +3,14 @@ package dev.orestegabo.sequo_api.domain.order
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.delivery.CreateDeliveryMissionCommand
+import dev.orestegabo.sequo_api.domain.delivery.CreateDeliveryPinCommand
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionEvent
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordDestination
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordMode
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionService
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionServiceResult
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryPinResult
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryPinService
 import dev.orestegabo.sequo_api.domain.notification.NotificationOutboxRepository
 import dev.orestegabo.sequo_api.domain.notification.NotificationOutboxStatus
 import dev.orestegabo.sequo_api.domain.payment.PaymentProcessor
@@ -30,6 +33,7 @@ class OrderDeliveryLifecycleNotificationTest @Autowired constructor(
     private val fulfillmentPersistence: OrderFulfillmentPersistenceService,
     private val lifecycle: OrderDeliveryLifecycleService,
     private val deliveryMissions: DeliveryMissionService,
+    private val deliveryPins: DeliveryPinService,
     private val outbox: NotificationOutboxRepository,
     private val users: UserRepository,
     private val couriers: SettlementCourierRecordRepository,
@@ -62,12 +66,17 @@ class OrderDeliveryLifecycleNotificationTest @Autowired constructor(
         deliveryMissions.transition(mission.id, "admin-lifecycle-notif", DeliveryMissionEvent.OfferToCourier)
         deliveryMissions.transition(mission.id, "courier-lifecycle-notif", DeliveryMissionEvent.CourierAccepts)
         deliveryMissions.transition(mission.id, "courier-lifecycle-notif", DeliveryMissionEvent.CourierPicksUpFromSeller, proof = "pickup")
+        val proofAt = Instant.parse("2026-09-09T12:00:00Z")
+        val pin = "981042"
+        deliveryPins.create(CreateDeliveryPinCommand(mission.id, pin, proofAt.plusSeconds(60), proofAt.minusSeconds(60)))
+        assertTrue(deliveryPins.verify(mission.id, pin, proofAt) is DeliveryPinResult.Accepted)
         val delivered = deliveryMissions.transition(
             mission.id,
             "courier-lifecycle-notif",
             DeliveryMissionEvent.CourierDeliversToCustomer,
             proof = "dropoff",
-            at = Instant.parse("2026-09-09T12:00:00Z"),
+            deliveryPinValidated = true,
+            at = proofAt,
         ) as DeliveryMissionServiceResult.Success
 
         lifecycle.markDeliveredFromMission(delivered.mission, "courier-lifecycle-notif")

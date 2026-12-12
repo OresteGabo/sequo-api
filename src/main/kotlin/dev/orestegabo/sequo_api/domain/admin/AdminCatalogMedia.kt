@@ -5,7 +5,6 @@ import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.catalog.*
 import dev.orestegabo.sequo_api.domain.commerce.*
 import jakarta.persistence.*
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.http.CacheControl
@@ -20,7 +19,6 @@ import org.springframework.web.multipart.MultipartFile
 import org.springframework.web.server.ResponseStatusException
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
-import java.net.URI
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -60,9 +58,9 @@ class AdminCatalogMediaService(
     private val products: CommerceProductRepository,
     private val commerce: CommerceService,
     private val media: CatalogCameraMedia,
+    private val gallery: CatalogGallery,
     private val changes: AdminCatalogMediaChangeRepository,
     private val users: UserRepository,
-    @Value("\${sequo.catalog.approved-generic-image-url:}") private val genericUrl: String,
 ) {
     @Transactional(readOnly = true)
     fun get(id: String): AdminCatalogMediaDto = detail(product(id, false))
@@ -103,6 +101,7 @@ class AdminCatalogMediaService(
             it.imageUrl = stored.publicUrl
             it.cameraVerified = false
             it.capturedAtLabel = "SEQUO-approved generic image"
+            gallery.primaryReplaced(it)
         }
     }
 
@@ -135,9 +134,7 @@ class AdminCatalogMediaService(
     }
     private fun state(p: ProductRecord) = "status=${p.status};image=${p.imageUrl.orEmpty()};cameraVerified=${p.cameraVerified};capturedAt=${p.capturedAtLabel.orEmpty()}"
     private fun detail(p: ProductRecord): AdminCatalogMediaDto {
-        val configured = genericUrl.trim().takeIf { url -> runCatching {
-            val u = URI(url); url.length <= 500 && u.scheme == "https" && u.host != null && u.userInfo == null
-        }.getOrDefault(false) }
+        val configured = gallery.references(p).firstOrNull()?.publicUrl
         val preview = if (p.imageUrl == "/api/catalog/products/${p.id}/image") media.read(p.id)?.let(::thumbnail) else null
         return AdminCatalogMediaDto(AdminCatalogMediaProduct(p.id, p.merchantId, p.name, p.kind, p.status, p.photoRequired, p.cameraVerified,
             p.imageUrl, p.capturedAtLabel, p.updatedAt), configured, preview,

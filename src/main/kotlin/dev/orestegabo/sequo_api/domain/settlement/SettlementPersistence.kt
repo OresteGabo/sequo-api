@@ -83,7 +83,9 @@ class SettlementLedgerEntryRecord(
 )
 
 interface MerchantPayoutAccrualRecordRepository : JpaRepository<MerchantPayoutAccrualRecord, String> {
+    fun existsByOrderId(orderId: String): Boolean
     fun findByMerchantIdOrderByCreatedAtDesc(merchantId: String): List<MerchantPayoutAccrualRecord>
+    fun findByMerchantIdAndOrderIdIn(merchantId: String, orderIds: Collection<String>): List<MerchantPayoutAccrualRecord>
     fun findByMerchantIdAndStatusOrderByCreatedAtDesc(
         merchantId: String,
         status: MerchantPayoutStatus,
@@ -102,12 +104,22 @@ interface SettlementLedgerEntryRecordRepository : JpaRepository<SettlementLedger
     ): List<SettlementLedgerEntryRecord>
 
     fun findByCourierIdOrderByCreatedAtDesc(courierId: String): List<SettlementLedgerEntryRecord>
+
+    fun findByMerchantIdAndSourceTypeAndAccountAndCourierIdIsNullAndRelayPointIdIsNull(
+        merchantId: String,
+        sourceType: SettlementSourceType,
+        account: SettlementLedgerAccount,
+    ): List<SettlementLedgerEntryRecord>
 }
 
 interface SettlementCourierRecordRepository : JpaRepository<CourierRecord, String> {
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select c from CourierRecord c where c.id = :id")
     fun lockForAdministration(id: String): CourierRecord?
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @org.springframework.data.jpa.repository.Query("select c from CourierRecord c where c.userId = :userId")
+    fun lockByUserId(userId: String): CourierRecord?
 
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select c from CourierRecord c where c.status = 'ACTIVE' order by c.id")
@@ -184,11 +196,39 @@ class SettlementPersistenceService(
         val records = status?.let {
             payouts.findByMerchantIdAndStatusOrderByCreatedAtDesc(merchantId, it)
         } ?: payouts.findByMerchantIdOrderByCreatedAtDesc(merchantId)
+        if (records.isEmpty()) return emptyList()
+        val adjustmentsByOrigin = ledger.findByMerchantIdAndSourceTypeAndAccountAndCourierIdIsNullAndRelayPointIdIsNull(
+            merchantId, SettlementSourceType.Adjustment, SettlementLedgerAccount.Adjustment,
+        ).groupBy { it.sourceId }
         return records.map { record ->
             // Imported legacy source links must not disclose another store's ledger rows.
-            record.toDomain(ledger.findBySourceTypeAndSourceIdOrderByCreatedAtAsc(SettlementSourceType.OrderItem, record.sourceOrderItemId)
-                .filter { it.merchantId == record.merchantId })
+            val entries = ledger.findBySourceTypeAndSourceIdOrderByCreatedAtAsc(SettlementSourceType.OrderItem, record.sourceOrderItemId)
+                .filter { it.merchantId == record.merchantId }
+            val payableEntries = entries.filter {
+                it.account == SettlementLedgerAccount.MerchantPayable && it.courierId == null && it.relayPointId == null
+            }
+            record.toDomain(entries).copy(adjustments = payableAdjustments(payableEntries, adjustmentsByOrigin))
         }
+    }
+
+    private fun payableAdjustments(
+        origins: List<SettlementLedgerEntryRecord>,
+        adjustmentsByOrigin: Map<String, List<SettlementLedgerEntryRecord>>,
+    ): List<SettlementLedgerEntry> {
+        val originIds = origins.map { it.id }
+        val pending = ArrayDeque(originIds)
+        val seen = originIds.toMutableSet()
+        val adjustments = buildList {
+            while (pending.isNotEmpty()) {
+                for (adjustment in adjustmentsByOrigin[pending.removeFirst()].orEmpty()) {
+                    if (seen.add(adjustment.id)) {
+                        add(adjustment.toDomain())
+                        pending.addLast(adjustment.id)
+                    }
+                }
+            }
+        }
+        return adjustments.sortedWith(compareBy(SettlementLedgerEntry::createdAt, SettlementLedgerEntry::id))
     }
 
     @Transactional(readOnly = true)

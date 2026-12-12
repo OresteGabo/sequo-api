@@ -3,6 +3,7 @@ package dev.orestegabo.sequo_api.domain.auth
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
+import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.web.bind.annotation.DeleteMapping
@@ -102,6 +103,7 @@ class AuthController(
         val roles: Set<RoleCode>,
         val merchantScopeIds: Set<String> = emptySet(),
         val publicReference: String? = null,
+        val merchantMemberships: List<MerchantWorkspace> = emptyList(),
     )
 
     data class RateLimitErrorResponse(
@@ -383,8 +385,8 @@ class AuthController(
     fun currentUser(@AuthenticationPrincipal userId: String?): ResponseEntity<Any> {
         userId ?: return ResponseEntity.status(401).build()
         val user = authService.currentUser(userId) ?: return ResponseEntity.notFound().build()
-        val account = authService.accountSession(user)
-        return ResponseEntity.ok(
+        val access = authService.workspaceAccess(user)
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
             CurrentUserResponse(
                 id = requireNotNull(user.id),
                 phoneNumber = user.phoneNumber,
@@ -394,9 +396,10 @@ class AuthController(
                 provider = user.provider,
                 status = user.status,
                 active = user.active,
-                roles = account.roles,
-                merchantScopeIds = account.merchantScopeIds,
+                roles = access.roles,
+                merchantScopeIds = access.memberships.map { it.merchantId }.toSet(),
                 publicReference = publicReferences?.reference(PublicReferenceKind.USER, requireNotNull(user.id)),
+                merchantMemberships = access.memberships,
             )
         )
     }

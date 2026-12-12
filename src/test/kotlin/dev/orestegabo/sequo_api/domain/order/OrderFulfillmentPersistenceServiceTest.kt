@@ -4,12 +4,15 @@ import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderRepository
 import dev.orestegabo.sequo_api.domain.admin.toAdminDto
 import dev.orestegabo.sequo_api.domain.commission.MerchantCommissionConfigurationService
 import dev.orestegabo.sequo_api.domain.delivery.CreateDeliveryMissionCommand
+import dev.orestegabo.sequo_api.domain.delivery.CreateDeliveryPinCommand
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionEvent
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordDestination
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordMode
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordStatus
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionService
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionServiceResult
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryPinResult
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryPinService
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.party.CourierRecord
@@ -40,6 +43,7 @@ class OrderFulfillmentPersistenceServiceTest @Autowired constructor(
     private val service: OrderFulfillmentPersistenceService,
     private val lifecycle: OrderDeliveryLifecycleService,
     private val deliveryMissions: DeliveryMissionService,
+    private val deliveryPins: DeliveryPinService,
     private val orders: CustomerOrderRecordRepository,
     private val lines: CustomerOrderLineRecordRepository,
     private val events: CustomerOrderEventRecordRepository,
@@ -69,8 +73,9 @@ class OrderFulfillmentPersistenceServiceTest @Autowired constructor(
         expected.forEach { (status, label) ->
             record.orderStatus = status
             orders.saveAndFlush(record)
-            assertEquals(label, service.getForCustomer(record.id, request.customerId)?.order?.customerFacingStatus)
-            assertEquals(label, service.listForCustomer(request.customerId).single().order.customerFacingStatus)
+            val buyerLabel = if (status == CustomerOrderStatus.REFUNDED) "Refund confirmation is unavailable." else label
+            assertEquals(buyerLabel, service.getForCustomer(record.id, request.customerId)?.order?.customerFacingStatus)
+            assertEquals(buyerLabel, service.listForCustomer(request.customerId).single().order.customerFacingStatus)
             assertEquals(label, record.toAdminDto().customerFacingStatus)
             assertEquals(originalCopy, orders.findById(record.id).orElseThrow().customerFacingStatus)
         }
@@ -114,7 +119,7 @@ class OrderFulfillmentPersistenceServiceTest @Autowired constructor(
         val detail = service.getForCustomer(accepted.order.orderId, request.customerId)
         assertEquals(listed.single().order.id, detail?.order?.id)
         assertEquals(3, detail?.lines?.size)
-        assertEquals(second.pricingSnapshot, detail?.pricingSnapshot)
+        assertEquals(second.pricingSnapshot, service.loadPersisted(requireNotNull(orders.findByCheckoutId(request.checkoutId))).pricingSnapshot)
         assertEquals(2, detail?.merchantSubOrders?.size)
         assertEquals(listOf(CustomerOrderEventType.ACCEPTED_FOR_FULFILLMENT), detail?.timeline?.map { it.eventType })
         assertEquals(null, service.getForCustomer(accepted.order.orderId, "another-customer"))
@@ -327,12 +332,17 @@ class OrderFulfillmentPersistenceServiceTest @Autowired constructor(
         deliveryMissions.transition(mission.id, "admin-lifecycle", DeliveryMissionEvent.OfferToCourier)
         deliveryMissions.transition(mission.id, "courier-lifecycle", DeliveryMissionEvent.CourierAccepts)
         deliveryMissions.transition(mission.id, "courier-lifecycle", DeliveryMissionEvent.CourierPicksUpFromSeller, proof = "pickup")
+        val proofAt = Instant.parse("2026-09-09T12:00:00Z")
+        val pin = "385012"
+        deliveryPins.create(CreateDeliveryPinCommand(mission.id, pin, proofAt.plusSeconds(60), proofAt.minusSeconds(60)))
+        assertTrue(deliveryPins.verify(mission.id, pin, proofAt) is DeliveryPinResult.Accepted)
         val delivered = deliveryMissions.transition(
             mission.id,
             "courier-lifecycle",
             DeliveryMissionEvent.CourierDeliversToCustomer,
             proof = "dropoff",
-            at = Instant.parse("2026-09-09T12:00:00Z"),
+            deliveryPinValidated = true,
+            at = proofAt,
         ) as DeliveryMissionServiceResult.Success
 
         val first = lifecycle.markDeliveredFromMission(delivered.mission, "courier-lifecycle")

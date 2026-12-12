@@ -6,6 +6,18 @@ import dev.orestegabo.sequo_api.domain.auth.AuthProviderRequiredException
 import dev.orestegabo.sequo_api.domain.auth.EmailAlreadyRegisteredException
 import dev.orestegabo.sequo_api.domain.auth.InvalidGoogleTokenException
 import dev.orestegabo.sequo_api.domain.auth.RateLimitExceededException
+import dev.orestegabo.sequo_api.domain.catalog.CatalogCameraConflict
+import dev.orestegabo.sequo_api.domain.catalog.CatalogCameraRejected
+import dev.orestegabo.sequo_api.domain.catalog.CatalogCameraStorageUnavailable
+import dev.orestegabo.sequo_api.domain.catalog.CatalogGalleryError
+import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
+import dev.orestegabo.sequo_api.domain.commerce.BargainingInvalidOffer
+import dev.orestegabo.sequo_api.domain.commerce.BargainingOfferStale
+import dev.orestegabo.sequo_api.domain.commerce.BargainingUnavailable
+import dev.orestegabo.sequo_api.domain.commerce.MerchantCatalogStaleProduct
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationFailure
+import dev.orestegabo.sequo_api.domain.store.MerchantNotAcceptingOrders
+import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
@@ -24,6 +36,40 @@ data class ApiErrorResponse(
 
 @RestControllerAdvice
 class ApiExceptionHandler {
+    @ExceptionHandler(CatalogPurchaseUnavailable::class)
+    internal fun purchaseUnavailable(error: CatalogPurchaseUnavailable): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.BAD_REQUEST, error.reason.apiCode, requireNotNull(error.message),
+            mapOf("productId" to error.productId, "optionIds" to error.optionIds))
+
+    @ExceptionHandler(MerchantNotAcceptingOrders::class)
+    internal fun storePaused(error: MerchantNotAcceptingOrders): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.BAD_REQUEST, "merchant_not_accepting_orders", requireNotNull(error.message))
+
+    @ExceptionHandler(MerchantCancellationFailure::class)
+    fun merchantCancellation(error: MerchantCancellationFailure): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.status(error.status).cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse(error.code, requireNotNull(error.message)))
+
+    @ExceptionHandler(MerchantCatalogStaleProduct::class)
+    fun staleProduct(): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.CONFLICT, "catalog_product_stale", "This product changed after you opened the editor.")
+
+    @ExceptionHandler(CatalogGalleryError::class)
+    fun catalogGallery(error: CatalogGalleryError): ResponseEntity<ApiErrorResponse> =
+        errorResponse(error.status, error.code, requireNotNull(error.message))
+
+    @ExceptionHandler(CatalogCameraRejected::class)
+    fun cameraRejected(error: CatalogCameraRejected): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.BAD_REQUEST, error.code, requireNotNull(error.message))
+
+    @ExceptionHandler(CatalogCameraConflict::class)
+    fun cameraConflict(): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.CONFLICT, "camera_photo_conflict", "This photo changed before the upload could be saved.")
+
+    @ExceptionHandler(CatalogCameraStorageUnavailable::class)
+    fun cameraStorageUnavailable(): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.SERVICE_UNAVAILABLE, "camera_storage_unavailable", "Photo storage is temporarily unavailable.")
+
     @ExceptionHandler(dev.orestegabo.sequo_api.domain.payment.PaymentWebhookReceiptConflict::class)
     fun paymentWebhookConflict(error: dev.orestegabo.sequo_api.domain.payment.PaymentWebhookReceiptConflict): ResponseEntity<ApiErrorResponse> =
         errorResponse(HttpStatus.CONFLICT, "payment_webhook_conflict", requireNotNull(error.message))
@@ -35,6 +81,18 @@ class ApiExceptionHandler {
     @ExceptionHandler(dev.orestegabo.sequo_api.domain.commerce.BargainingRetryConflict::class)
     fun bargainingConflict(error: dev.orestegabo.sequo_api.domain.commerce.BargainingRetryConflict): ResponseEntity<ApiErrorResponse> =
         errorResponse(HttpStatus.CONFLICT, "bargaining_conflict", requireNotNull(error.message))
+
+    @ExceptionHandler(BargainingOfferStale::class)
+    internal fun bargainingOfferStale(error: BargainingOfferStale): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.CONFLICT, "bargaining_offer_stale", requireNotNull(error.message))
+
+    @ExceptionHandler(BargainingUnavailable::class)
+    internal fun bargainingUnavailable(error: BargainingUnavailable): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.BAD_REQUEST, "bargaining_unavailable", requireNotNull(error.message))
+
+    @ExceptionHandler(BargainingInvalidOffer::class)
+    internal fun bargainingInvalidOffer(error: BargainingInvalidOffer): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.BAD_REQUEST, "bargaining_offer_invalid", requireNotNull(error.message))
 
     @ExceptionHandler(IllegalArgumentException::class)
     fun illegalArgument(error: IllegalArgumentException): ResponseEntity<ApiErrorResponse> =

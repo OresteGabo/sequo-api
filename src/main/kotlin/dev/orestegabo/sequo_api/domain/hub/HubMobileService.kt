@@ -347,7 +347,7 @@ class HubMobileService(
                 "Occupied custody must be recorded by the guarded parcel deposit workflow."
             }
             require(existing?.status != HubLockerStatus.OCCUPIED && parcels.findByRelayPointIdOrderByUpdatedAtDesc(command.relayPointId).none {
-                it.lockerId == command.lockerId && it.status !in setOf(RelayParcelStatus.PickedUp, RelayParcelStatus.ReturnedToSeller, RelayParcelStatus.CollectedBySequo)
+                it.lockerId == command.lockerId && !it.status.hasClearedRelayCustody
             }) { "Resolve current parcel custody through pickup or collection before changing this logical slot." }
         }
         val locker = existing ?: RelayLockerRecord(

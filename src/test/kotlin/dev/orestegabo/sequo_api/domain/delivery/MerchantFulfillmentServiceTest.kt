@@ -30,28 +30,27 @@ class MerchantFulfillmentServiceTest @Autowired constructor(
     }
 
     @Test
-    fun persistsSellerAcceptPreparePackAndCourierHandoffFlow() {
+    fun persistsSellerPreparationAndRequiresTheCourierReceiptForHandoff() {
         val subOrder = service.create(sampleCommand("SC-FLOW"))
         val acceptedAt = Instant.parse("2026-08-02T10:00:00Z")
         val preparingAt = Instant.parse("2026-08-02T10:05:00Z")
         val packedAt = Instant.parse("2026-08-02T10:20:00Z")
-        val handedOffAt = Instant.parse("2026-08-02T10:30:00Z")
 
         service.accept(subOrder.id, "merchant-1", acceptedAt)
         service.startPreparation(subOrder.id, "merchant-1", preparingAt)
         service.markPacked(subOrder.id, "merchant-1", packageCount = 2, occurredAt = packedAt)
-        val result = service.confirmCourierHandoff(subOrder.id, "merchant-1", handedOffAt)
+        val result = service.confirmCourierHandoff(subOrder.id, "merchant-1")
 
-        assertTrue(result is MerchantFulfillmentServiceResult.Success)
-        assertEquals(MerchantSubOrderStatus.HANDED_TO_COURIER, result.subOrder.status)
+        assertTrue(result is MerchantFulfillmentServiceResult.Rejected)
+        assertEquals("merchant_handoff_custody_required", result.code)
 
         val persisted = repository.findById(subOrder.id).orElseThrow()
-        assertEquals(MerchantSubOrderStatus.HANDED_TO_COURIER, persisted.status)
+        assertEquals(MerchantSubOrderStatus.PACKED_READY, persisted.status)
         assertEquals(2, persisted.packageCount)
         assertEquals(acceptedAt, persisted.acceptedAt)
         assertEquals(preparingAt, persisted.preparingAt)
         assertEquals(packedAt, persisted.packedReadyAt)
-        assertEquals(handedOffAt, persisted.handedToCourierAt)
+        assertEquals(null, persisted.handedToCourierAt)
     }
 
     @Test
@@ -98,12 +97,15 @@ class MerchantFulfillmentServiceTest @Autowired constructor(
         val subOrder = service.create(sampleCommand("SC-TERMINAL"))
         service.accept(subOrder.id, "merchant-1")
         service.markPacked(subOrder.id, "merchant-1", packageCount = 1)
-        service.confirmCourierHandoff(subOrder.id, "merchant-1")
+        val legacy = repository.findById(subOrder.id).orElseThrow()
+        legacy.status = MerchantSubOrderStatus.HANDED_TO_COURIER
+        legacy.handedToCourierAt = Instant.now()
+        repository.saveAndFlush(legacy)
 
         val result = service.reject(subOrder.id, "merchant-1", "Too late.")
 
         assertTrue(result is MerchantFulfillmentServiceResult.Rejected)
-        assertEquals("invalid_merchant_fulfillment_transition", result.code)
+        assertEquals("merchant_response_conflict", result.code)
         assertEquals(MerchantSubOrderStatus.HANDED_TO_COURIER, repository.findById(subOrder.id).orElseThrow().status)
     }
 

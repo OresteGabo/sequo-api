@@ -11,20 +11,32 @@ import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.auth.merchantScopeIds
+import dev.orestegabo.sequo_api.domain.catalog.CatalogCameraConflict
 import dev.orestegabo.sequo_api.domain.catalog.CatalogCameraMedia
+import dev.orestegabo.sequo_api.domain.catalog.CatalogCameraRejected
 import dev.orestegabo.sequo_api.domain.catalog.CatalogGallery
+import dev.orestegabo.sequo_api.domain.catalog.CatalogGalleryError
+import dev.orestegabo.sequo_api.domain.catalog.MerchantCatalogGalleryDto
+import dev.orestegabo.sequo_api.domain.catalog.SaveCatalogGalleryRequest
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
+import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
+import dev.orestegabo.sequo_api.domain.catalog.CatalogUnavailabilityCode
 import dev.orestegabo.sequo_api.domain.catalog.ProductMediaModerationStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductMediaSource
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
+import dev.orestegabo.sequo_api.domain.catalog.MAX_CATALOG_CAPTURE_AGE_SECONDS
+import dev.orestegabo.sequo_api.domain.catalog.MAX_PUBLIC_JPEG_BYTES
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.catalog.catalogProductImagePath
 import dev.orestegabo.sequo_api.domain.platform.PlatformCommerceService
 import dev.orestegabo.sequo_api.domain.platform.ProductCustomizationGroupDto
 import dev.orestegabo.sequo_api.domain.platform.measuredDeliveryWeightGrams
 import dev.orestegabo.sequo_api.domain.platform.QuoteProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.platform.ReplaceProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import dev.orestegabo.sequo_api.domain.store.MerchantStorefrontProfileService
+import dev.orestegabo.sequo_api.domain.store.merchantStorefrontImageUrl
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelPolicy
 import dev.orestegabo.sequo_api.domain.relay.catalogRelayCategory
 import jakarta.persistence.Column
@@ -45,7 +57,6 @@ import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Pageable
-import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.CacheControl
 import org.springframework.http.MediaType
 import org.springframework.http.HttpStatus
@@ -68,9 +79,10 @@ import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.multipart.MultipartFile
-import java.net.URI
+import tools.jackson.databind.annotation.JsonDeserialize
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.format.DateTimeParseException
 import java.util.UUID
 
 @Entity
@@ -92,7 +104,7 @@ class MerchantStorefrontRecord(
     @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "merchant_id", insertable = false, updatable = false, foreignKey = ForeignKey(name = "fk_merchant_storefronts_merchant"))
     val merchant: MerchantRecord? = null,
-    @Column val area: String? = null,
+    @Column(length = 160) var area: String? = null,
     @Column val kind: String? = null,
     @Column(name = "distance_km") val distanceKm: Double? = null,
     @Column val eta: String? = null,
@@ -105,6 +117,11 @@ class MerchantStorefrontRecord(
     @Column(name = "created_at", nullable = false) val createdAt: Instant = Instant.now(),
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant = createdAt,
     @Version @Column(nullable = false) var version: Long = 0,
+    @Column(length = 1000) var description: String? = null,
+    @Column(name = "contact_email", length = 254) var contactEmail: String? = null,
+    @Column(name = "contact_phone", length = 16) var contactPhone: String? = null,
+    @Column(name = "logo_asset_id", length = 36) var logoAssetId: String? = null,
+    @Column(name = "cover_asset_id", length = 36) var coverAssetId: String? = null,
 )
 
 @Entity
@@ -142,6 +159,7 @@ class CustomerCartItemRecord(
     @Column(name = "created_at", nullable = false) val createdAt: Instant = Instant.now(),
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant = Instant.now(),
     @Column(nullable = false) var version: Long = 0,
+    @Column(name = "preparation_note", length = MAX_FOOD_PREPARATION_NOTE_LENGTH) val preparationNote: String? = null,
 )
 
 enum class BargainingThreadStatus { OPEN, ACCEPTED, REJECTED, EXPIRED, CANCELLED, LOCKED_ATTEMPTS_EXHAUSTED }
@@ -197,10 +215,23 @@ interface CatalogCategoryRepository : JpaRepository<CatalogCategoryRecord, Strin
 interface CommerceProductRepository : JpaRepository<ProductRecord, String> {
     fun findByStatusOrderBySortOrderAscCreatedAtDesc(status: CatalogProductStatus): List<ProductRecord>
     fun findByIdAndStatus(id: String, status: CatalogProductStatus): ProductRecord?
+    fun findByIdAndMerchantId(id: String, merchantId: String): ProductRecord?
+    fun findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(merchantId: String): List<ProductRecord>
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from ProductRecord p where p.id = :id")
     fun lockForCustomization(id: String): ProductRecord?
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from ProductRecord p where p.id = :id and p.merchantId = :merchantId")
+    fun lockMerchantProduct(id: String, merchantId: String): ProductRecord?
+
+    @Query("select distinct p.merchantId from ProductRecord p where p.id in :ids and p.merchantId is not null")
+    fun merchantIdsForProducts(ids: Collection<String>): List<String>
+
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("select p from ProductRecord p where p.id in :ids order by p.id")
+    fun lockCheckoutProducts(ids: Collection<String>): List<ProductRecord>
 
     @Lock(LockModeType.PESSIMISTIC_READ)
     @Query("select p from ProductRecord p where p.id = :id and p.status = dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus.ACTIVE")
@@ -213,6 +244,10 @@ interface CommerceProductRepository : JpaRepository<ProductRecord, String> {
         where target.id = :targetId
           and related.id <> target.id
           and related.status = dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus.ACTIVE
+          and (related.merchantId is null or exists (
+              select shop.id from MerchantRecord shop where shop.id = related.merchantId and shop.status = 'ACTIVE'
+              and not exists (select sf.merchantId from MerchantStorefrontRecord sf where sf.merchantId = shop.id and sf.active = false)
+          ))
           and ((target.productReferenceId is not null and related.productReferenceId = target.productReferenceId)
                or (related.category is not null and related.category = target.category))
         order by
@@ -274,7 +309,7 @@ interface BargainingThreadRepository : JpaRepository<BargainingThreadRecord, Str
 }
 
 interface BargainingOfferRepository : JpaRepository<BargainingOfferRecord, String> {
-    fun findByThreadIdOrderByCreatedAtAsc(threadId: String): List<BargainingOfferRecord>
+    fun findByThreadIdOrderByCreatedAtAscIdAsc(threadId: String): List<BargainingOfferRecord>
     fun findByActorUserIdAndIdempotencyKey(actorUserId: String, idempotencyKey: String): BargainingOfferRecord?
     fun findByThreadIdInOrderByCreatedAtAsc(threadIds: Collection<String>): List<BargainingOfferRecord>
 }
@@ -302,6 +337,13 @@ data class MerchantStorefrontDto(
     val consolidation: String?,
     val products: List<CatalogProductDto> = emptyList(),
     val publicReference: String? = null,
+    val description: String? = null,
+    val contactEmail: String? = null,
+    val contactPhone: String? = null,
+    val logoUrl: String? = null,
+    val coverUrl: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val canAcceptOrders: Boolean? = null,
 )
 
 data class CatalogProductDto(
@@ -331,6 +373,14 @@ data class CatalogProductDto(
     val bulky: Boolean = false,
     @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
     val imageUrls: List<String> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val revision: Long? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    val preparationNotesAllowed: Boolean = false,
+    @get:JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    val outOfStock: Boolean = false,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val canAcceptOrders: Boolean? = null,
 )
 
 data class CatalogPromotionDto(
@@ -362,12 +412,19 @@ data class CommerceCartItemDto(
     val unavailableReason: String? = null,
     val unitDeliveryWeightGrams: Int? = product.unitDeliveryWeightGrams,
     val relayRestriction: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val preparationNote: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val unavailabilityCode: CatalogUnavailabilityCode? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val unavailableOptionIds: List<String> = emptyList(),
 )
 data class UpsertCartItemRequest(
     val productId: String,
     val quantity: Int,
     val selections: List<FoodCustomizationSelection>? = null,
     val bargainingThreadId: String? = null,
+    val preparationNote: String? = null,
 )
 
 data class ManageCatalogProductRequest(
@@ -378,18 +435,23 @@ data class ManageCatalogProductRequest(
     val category: String? = null,
     val subcategory: String? = null,
     val detail: String? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val basePriceCfa: Int? = null,
     val optionHint: String? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val originalPriceCfa: Int? = null,
     val bargainingEnabled: Boolean? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val bargainFloorCfa: Int? = null,
     val cameraVerified: Boolean? = null,
     val capturedAtLabel: String? = null,
     val sortOrder: Int? = null,
     val idempotencyKey: String? = null,
     val productReferenceId: String? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val unitDeliveryWeightGrams: Int? = null,
     val bulky: Boolean? = null,
+    val outOfStock: Boolean? = null,
 )
 
 data class PatchCatalogProductRequest(
@@ -398,17 +460,25 @@ data class PatchCatalogProductRequest(
     val category: String? = null,
     val subcategory: String? = null,
     val detail: String? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val basePriceCfa: Int? = null,
     val optionHint: String? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val originalPriceCfa: Int? = null,
     val bargainingEnabled: Boolean? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val bargainFloorCfa: Int? = null,
     val cameraVerified: Boolean? = null,
     val capturedAtLabel: String? = null,
     val sortOrder: Int? = null,
     val productReferenceId: String? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val unitDeliveryWeightGrams: Int? = null,
     val bulky: Boolean? = null,
+    @param:JsonDeserialize(using = CatalogRevisionDeserializer::class)
+    val expectedRevision: Long? = null,
+    val clearFields: Set<String>? = null,
+    val outOfStock: Boolean? = null,
 )
 
 data class MerchantProductPhotoRequest(
@@ -419,6 +489,8 @@ data class MerchantProductPhotoRequest(
     val contentHash: String? = null,
     val catalogImageId: String? = null,
     val sourceUrl: String? = null,
+    @param:JsonDeserialize(using = CatalogRevisionDeserializer::class)
+    val expectedRevision: Long? = null,
 )
 
 data class MerchantProductPhotoStatusDto(
@@ -433,12 +505,24 @@ data class MerchantProductPhotoStatusDto(
     val storageReady: Boolean,
     val uploadRequired: Boolean,
     val status: String,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val revision: Long? = null,
 )
 
-data class CreateBargainingThreadRequest(val productId: String, val amountCfa: Int, val message: String? = null, val idempotencyKey: String? = null)
+data class CreateBargainingThreadRequest(
+    val productId: String,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
+    val amountCfa: Int,
+    val message: String? = null,
+    val idempotencyKey: String? = null,
+)
 data class CreateBargainingOfferRequest(
-    val amountCfa: Int? = null, val message: String? = null, val offerType: BargainingOfferType? = null,
-    val expectedOfferId: String? = null, val idempotencyKey: String? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
+    val amountCfa: Int? = null,
+    val message: String? = null,
+    val offerType: BargainingOfferType? = null,
+    val expectedOfferId: String? = null,
+    val idempotencyKey: String? = null,
 )
 data class BargainingThreadDto(
     val id: String,
@@ -464,7 +548,15 @@ data class BargainingThreadDto(
     val customerReference: String? = null,
     val merchantReference: String? = null,
     val productReference: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val merchantActions: MerchantBargainingActionsDto? = null,
 )
+
+data class MerchantBargainingActionsDto(
+    val pendingOfferId: String?,
+    val allowedActions: List<BargainingOfferType>,
+)
+
 data class BargainingOfferDto(
     val id: String,
     val actorUserId: String,
@@ -491,50 +583,72 @@ class CommerceService(
     private val catalogGallery: CatalogGallery,
     private val platformCommerce: PlatformCommerceService,
     private val merchantStores: dev.orestegabo.sequo_api.domain.store.MerchantStoreService,
-    @Value("\${sequo.catalog.approved-generic-image-url:}") private val approvedGenericImageUrl: String,
+    private val publication: CatalogPublication,
+    private val merchantProfiles: MerchantStorefrontProfileService,
     private val publicReferences: PublicReferenceRegistry? = null,
     private val productReferences: dev.orestegabo.sequo_api.domain.catalog.ProductReferenceService? = null,
 ) {
-    private fun ProductRecord.toDto(showConfiguredBargaining: Boolean = true, reference: dev.orestegabo.sequo_api.domain.catalog.ProductReferenceDto? = productReferences?.get(productReferenceId)): CatalogProductDto =
-        toCatalogDto(showConfiguredBargaining).copy(
-            publicReference = publicReferences?.reference(PublicReferenceKind.PRODUCT, id),
-            merchantReference = merchantId?.let { publicReferences?.reference(PublicReferenceKind.MERCHANT, it) },
-            productReference = reference,
+    private fun ProductRecord.toDto(
+        showConfiguredBargaining: Boolean = true,
+        reference: dev.orestegabo.sequo_api.domain.catalog.ProductReferenceDto? = productReferences?.get(productReferenceId),
+        issueReferences: Boolean = true,
+    ): CatalogProductDto = toCatalogDto(showConfiguredBargaining).copy(
+        publicReference = catalogReference(PublicReferenceKind.PRODUCT, id, issueReferences),
+        merchantReference = merchantId?.let { catalogReference(PublicReferenceKind.MERCHANT, it, issueReferences) },
+        productReference = reference,
+    )
+
+    private fun catalogReference(kind: PublicReferenceKind, id: String, issue: Boolean): String? =
+        if (issue) publicReferences?.reference(kind, id) else publicReferences?.findReference(kind, id)
+
+    private fun storefrontDto(
+        shop: PublicCatalogShop,
+        storeProducts: List<CatalogProductDto>,
+        openStatus: String?,
+        issueReferences: Boolean = true,
+    ): MerchantStorefrontDto? {
+        if (storeProducts.isEmpty()) return null
+        val merchant = shop.merchant
+        val profile = shop.storefront
+        val dto = profile?.toStorefrontDto(merchant, storeProducts)?.copy(openStatus = openStatus ?: profile.openStatus)
+            ?: merchant.toMerchantStorefrontDto(storeProducts, openStatus)
+        return dto.copy(
+            publicReference = catalogReference(PublicReferenceKind.MERCHANT, merchant.id, issueReferences),
+            canAcceptOrders = openStatus != "Closed",
         )
+    }
 
-    private fun MerchantStorefrontRecord.toDto(merchantRecord: MerchantRecord, storeProducts: List<CatalogProductDto>): MerchantStorefrontDto =
-        toStorefrontDto(merchantRecord, storeProducts).copy(publicReference = publicReferences?.reference(PublicReferenceKind.MERCHANT, merchantId))
+    private fun List<ProductRecord>.visibleOffers(shops: Map<String, PublicCatalogShop>): List<ProductRecord> =
+        filter { it.status == CatalogProductStatus.ACTIVE && (it.merchantId == null || it.merchantId in shops) }
 
-    private fun MerchantRecord.toPublicStorefrontDto(storeProducts: List<CatalogProductDto>, effectiveOpenStatus: String?): MerchantStorefrontDto =
-        toMerchantStorefrontDto(storeProducts, effectiveOpenStatus).copy(publicReference = publicReferences?.reference(PublicReferenceKind.MERCHANT, id))
+    private fun publicCatalogDtos(
+        records: List<ProductRecord>,
+        openStatuses: Map<String, String>,
+        issueReferences: Boolean = true,
+    ): List<CatalogProductDto> = catalogDtos(records, showConfiguredBargaining = false, issueReferences = issueReferences).map { dto ->
+        dto.copy(canAcceptOrders = dto.merchantId != null && openStatuses[dto.merchantId] != "Closed" && dto.canSell())
+    }
+
+    private fun publicId(kind: PublicReferenceKind, raw: String, field: String): String {
+        val id = ApiInputPolicy.requiredIdentifier(raw, field)
+        return publicReferences?.resolve(kind, id) ?: id
+    }
 
     @Transactional(readOnly = true)
     fun home(category: String? = null, subcategory: String? = null): CommerceHomeDto {
-        val activeProducts = products.findByStatusOrderBySortOrderAscCreatedAtDesc(CatalogProductStatus.ACTIVE)
-            .filter { category == null || it.category == category }
-            .filter { subcategory == null || it.subcategory == subcategory }
-        val catalogProducts = catalogDtos(activeProducts, showConfiguredBargaining = false)
+        val candidates = products.findByStatusOrderBySortOrderAscCreatedAtDesc(CatalogProductStatus.ACTIVE)
+            .filter { (category == null || it.category == category) && (subcategory == null || it.subcategory == subcategory) }
+        val merchantIds = candidates.mapNotNull { it.merchantId }.distinct()
+        val shops = publication.visibleShops(merchantIds)
+        val activeProducts = candidates.visibleOffers(shops)
+        val storeOpenStatuses = merchantStores.publicOpenStatuses(shops.keys)
+        val catalogProducts = publicCatalogDtos(activeProducts, storeOpenStatuses)
         val productsByMerchant = catalogProducts.groupBy { it.merchantId }
-        val merchantIds = activeProducts.mapNotNull { it.merchantId }.distinct()
-        val storefrontDtos = if (merchantIds.isEmpty()) {
-            emptyList()
-        } else {
-            val merchantsById = merchants.findAllById(merchantIds).associateBy { it.id }
-            val storeOpenStatuses = merchantStores.publicOpenStatuses(merchantIds)
-            val configuredStorefronts = storefronts.findByMerchantIdIn(merchantIds).associateBy { it.merchantId }
-            val configured = configuredStorefronts.values
-                .filter { it.active && merchantsById[it.merchantId]?.status == "ACTIVE" }
-                .sortedBy { it.sortOrder }
-                .map { storefront -> storefront.toDto(requireNotNull(merchantsById[storefront.merchantId]), productsByMerchant[storefront.merchantId].orEmpty()).let { dto ->
-                    dto.copy(openStatus = storeOpenStatuses[storefront.merchantId] ?: dto.openStatus)
-                } }
-            // A storefront is optional display metadata, not publication/ownership authority.
-            // Retain an explicit inactive storefront decision; never invent a missing merchant.
-            val withoutStorefront = merchantIds.filterNot(configuredStorefronts::containsKey)
-                .mapNotNull(merchantsById::get).filter { it.status == "ACTIVE" }
-                .map { merchant -> merchant.toPublicStorefrontDto(productsByMerchant[merchant.id].orEmpty(), storeOpenStatuses[merchant.id]) }
-            configured + withoutStorefront
-        }
+        val storefrontDtos = merchantIds.mapNotNull(shops::get)
+            .sortedBy { it.storefront?.sortOrder ?: Int.MAX_VALUE }
+            .mapNotNull { shop ->
+                storefrontDto(shop, productsByMerchant[shop.merchant.id].orEmpty(), storeOpenStatuses[shop.merchant.id])
+            }
 
         return CommerceHomeDto(
             categories = categories.findByActiveTrueOrderBySortOrderAsc().map { it.toDto() },
@@ -573,8 +687,99 @@ class CommerceService(
             .filter { subcategory == null || it.subcategory == subcategory }
             .filter { merchantId == null || it.merchantId == merchantId }
             .sortedWith(compareBy<ProductRecord> { it.sortOrder }.thenByDescending { it.createdAt })
-        return catalogDtos(visible, showConfiguredBargaining = includeArchived)
+        if (includeArchived) return catalogDtos(visible, showConfiguredBargaining = true)
+        val shops = publication.visibleShops(visible.mapNotNull { it.merchantId }.distinct())
+        return publicCatalogDtos(visible.visibleOffers(shops), merchantStores.publicOpenStatuses(shops.keys))
     }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun publicProduct(productId: String): CatalogProductDto? {
+        val id = publicId(PublicReferenceKind.PRODUCT, productId, "productId")
+        val product = products.findByIdAndStatus(id, CatalogProductStatus.ACTIVE) ?: return null
+        if (!publication.visible(product)) return null
+        return publicCatalogDtos(listOf(product), merchantStores.publicOpenStatuses(listOfNotNull(product.merchantId))).single()
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun publicStorefront(merchantId: String): MerchantStorefrontDto? {
+        val id = publicId(PublicReferenceKind.MERCHANT, merchantId, "merchantId")
+        val shop = publication.visibleShops(listOf(id))[id] ?: return null
+        val published = products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(id)
+            .filter { it.status == CatalogProductStatus.ACTIVE }
+        if (published.isEmpty()) return null
+        val statuses = merchantStores.publicOpenStatuses(listOf(id))
+        return storefrontDto(shop, publicCatalogDtos(published, statuses), statuses[id])
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun firstShopReadiness(actor: String, merchantId: String): FirstShopReadinessDto? {
+        val merchant = merchants.findById(merchantId).orElse(null) ?: return null
+        val profile = storefronts.findById(merchantId).orElse(null)
+        val store = merchantStores.readinessState(merchant)
+        val approved = merchant.status == "ACTIVE"
+        val visibleShop = approved && profile?.active != false
+        val records = products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(merchantId)
+        val publicRecords = if (visibleShop) records.filter { it.status == CatalogProductStatus.ACTIVE } else emptyList()
+        val shopOpenStatus = if (!store.configured) null else if (store.canAcceptOrders) "Open" else "Closed"
+        val openStatuses = if (shopOpenStatus == null) emptyMap() else mapOf(merchantId to shopOpenStatus)
+        val publicProducts = publicCatalogDtos(publicRecords, openStatuses, issueReferences = false)
+        val storefront = storefrontDto(PublicCatalogShop(merchant, profile), publicProducts, shopOpenStatus, issueReferences = false)
+        val published = publicProducts.associateBy { it.id }
+        val galleries = catalogGallery.galleries(records)
+        val optionGroups = platformCommerce.customizationsByProduct(records.map { it.id })
+        return FirstShopReadinessDto(
+            merchantId = merchant.id,
+            publicReference = catalogReference(PublicReferenceKind.MERCHANT, merchant.id, issue = false),
+            approvalStatus = if (approved) "APPROVED" else "NOT_APPROVED",
+            storefrontProfileConfigured = merchant.name.isNotBlank(),
+            canEditStorefrontProfile = merchantProfiles.canEdit(actor, merchant),
+            storefrontVisible = storefront != null,
+            storeConfigured = store.configured,
+            storeStatus = store.openStatus,
+            canAcceptOrders = visibleShop && store.canAcceptOrders,
+            requirements = buildList {
+                if (!approved) add("APPROVAL_REQUIRED")
+                if (profile?.active == false) add("STOREFRONT_HIDDEN")
+                if (merchant.name.isBlank()) add("PROFILE_NAME_REQUIRED")
+                if (!store.configured) add("STORE_SETTINGS_REVIEW")
+                if (approved && !store.canAcceptOrders) add("STORE_NOT_ACCEPTING_ORDERS")
+                if (records.isEmpty()) add("FIRST_PRODUCT_REQUIRED")
+                else if (visibleShop && storefront == null) add("FIRST_PRODUCT_NOT_PUBLISHED")
+            },
+            storefront = storefront,
+            products = records.map { record ->
+                val gallery = galleries.getValue(record.id)
+                val photoReady = if (record.photoRequired) catalogGallery.canPublish(record, gallery)
+                    else gallery.cover?.moderationStatus == ProductMediaModerationStatus.Approved
+                val customerProduct = published[record.id]
+                FirstShopProductReadinessDto(
+                    productId = record.id,
+                    publicReference = catalogReference(PublicReferenceKind.PRODUCT, record.id, issue = false),
+                    name = record.name,
+                    revision = record.version,
+                    status = record.status,
+                    photoRequired = record.photoRequired,
+                    photoReady = photoReady,
+                    canActivate = visibleShop && record.status != CatalogProductStatus.ACTIVE && (!record.photoRequired || photoReady),
+                    published = customerProduct != null,
+                    orderable = customerProduct?.canAcceptOrders == true,
+                    requirements = buildList {
+                        if (record.photoRequired && !photoReady) add("CAMERA_PHOTO_REQUIRED")
+                        if (!record.hasPurchasablePrice()) add("PRICE_REQUIRED")
+                        if (record.status != CatalogProductStatus.ACTIVE) add("NOT_PUBLISHED")
+                        if (record.outOfStock) add("OUT_OF_STOCK")
+                        if (optionGroups[record.id].orEmpty().hasUnavailableRequiredChoices()) add("REQUIRED_CHOICES_UNAVAILABLE")
+                    },
+                )
+            },
+        )
+    }
+
+    @Transactional(readOnly = true)
+    fun listMerchantProducts(merchantId: String): List<CatalogProductDto> = catalogDtos(
+        products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(merchantId),
+        showConfiguredBargaining = true,
+    )
 
     @Transactional(readOnly = true)
     fun relatedProducts(productId: String, limit: Int): List<CatalogProductDto> {
@@ -582,21 +787,34 @@ class CommerceService(
         require(limit in 1..MAX_RELATED_PRODUCTS_LIMIT) {
             "limit must be between 1 and $MAX_RELATED_PRODUCTS_LIMIT."
         }
-        return catalogDtos(products.findRelatedActiveProductsByCategory(safeProductId, PageRequest.of(0, limit)), false)
+        val targetId = publicId(PublicReferenceKind.PRODUCT, safeProductId, "productId")
+        val target = products.findByIdAndStatus(targetId, CatalogProductStatus.ACTIVE) ?: return emptyList()
+        if (!publication.visible(target)) return emptyList()
+        val related = products.findRelatedActiveProductsByCategory(targetId, PageRequest.of(0, limit))
+        return publicCatalogDtos(related, merchantStores.publicOpenStatuses(related.mapNotNull { it.merchantId }.distinct()))
     }
 
-    private fun catalogDtos(records: List<ProductRecord>, showConfiguredBargaining: Boolean): List<CatalogProductDto> {
+    private fun catalogDtos(
+        records: List<ProductRecord>,
+        showConfiguredBargaining: Boolean,
+        issueReferences: Boolean = true,
+    ): List<CatalogProductDto> {
         val sharedReferences = productReferences?.byIds(records.mapNotNull { it.productReferenceId }).orEmpty()
         val productIds = records.map { it.id }
         val menus = platformCommerce.customizationsByProduct(productIds)
-        val galleryImages = catalogGallery.approvedImages(productIds)
+        val galleries = catalogGallery.galleries(records)
         return records.map { record ->
             val groups = menus[record.id].orEmpty()
-            val cover = record.imageUrl?.takeIf { it.isNotBlank() }
-            val additionalImages = galleryImages[record.id].orEmpty().filterNot { it == cover }
-            record.toDto(showConfiguredBargaining, sharedReferences[record.productReferenceId]).copy(
+            val gallery = galleries.getValue(record.id)
+            val coverUrl = gallery.cover?.publicUrl
+            val hasPrimaryCover = record.gallerySelection == null || (coverUrl != null && coverUrl == record.imageUrl)
+            val galleryUrls = gallery.images.mapNotNull { it.publicUrl }
+            record.toDto(showConfiguredBargaining, sharedReferences[record.productReferenceId], issueReferences).copy(
                 customizations = if (showConfiguredBargaining) groups else groups.filter { it.active },
-                imageUrls = if (additionalImages.isEmpty()) emptyList() else listOfNotNull(cover) + additionalImages,
+                imageUrl = coverUrl,
+                imageUrls = if (galleryUrls.size == 1 && coverUrl != null) emptyList() else galleryUrls,
+                cameraVerified = hasPrimaryCover && record.cameraVerified,
+                capturedAtLabel = record.capturedAtLabel.takeIf { hasPrimaryCover },
             )
         }
     }
@@ -604,7 +822,7 @@ class CommerceService(
     @Transactional
     fun createProduct(request: ManageCatalogProductRequest): CatalogProductDto =
         saveNewProduct(
-            request.copy(cameraVerified = null, capturedAtLabel = null),
+            request.copy(cameraVerified = null, capturedAtLabel = null, idempotencyKey = null),
             UUID.randomUUID().toString(),
             photoRequired = (request.kind ?: CatalogProductKind.SellerSpecific) == CatalogProductKind.SellerSpecific,
         )
@@ -613,6 +831,7 @@ class CommerceService(
         request: ManageCatalogProductRequest,
         productId: String,
         photoRequired: Boolean = false,
+        merchantCanPublish: Boolean = true,
     ): CatalogProductDto {
         val merchantId = ApiInputPolicy.optionalIdentifier(request.merchantId, "merchantId")
         merchantId?.let {
@@ -624,22 +843,46 @@ class CommerceService(
         request.bargainFloorCfa?.let { require(it >= 0) { "bargainFloorCfa must be non-negative." } }
         request.unitDeliveryWeightGrams?.let { require(it > 0) { "unitDeliveryWeightGrams must be positive." } }
 
+        val name = ApiInputPolicy.requiredShortText(request.name, "name", 180)
+        val kind = request.kind ?: CatalogProductKind.SellerSpecific
+        val requestedStatus = request.status ?: CatalogProductStatus.ACTIVE
+        val category = ApiInputPolicy.optionalIdentifier(request.category, "category")
+        val subcategory = ApiInputPolicy.optionalShortText(request.subcategory, "subcategory", 128)
+        val detail = ApiInputPolicy.optionalLongText(request.detail, "detail", 500)
+        val optionHint = ApiInputPolicy.optionalShortText(request.optionHint, "optionHint", 240)
+        val referenceId = request.productReferenceId?.trim()
+        val fingerprint = request.idempotencyKey?.let {
+            val fields = listOf(
+                name, kind.name, requestedStatus.name, category, subcategory, detail, price, optionHint,
+                request.originalPriceCfa, request.bargainingEnabled ?: false, request.bargainFloorCfa,
+                request.sortOrder ?: 0, referenceId, request.unitDeliveryWeightGrams, request.bulky ?: false,
+            )
+            // Legacy requests and explicit in-stock creation have the same default intent.
+            merchantCatalogCreateFingerprint(if (request.outOfStock == true) fields + true else fields)
+        }
+        val existing = products.findById(productId).orElse(null)
+        if (existing?.merchantCreateFingerprint != null) {
+            if (existing.merchantCreateFingerprint != fingerprint) throw MerchantCatalogCreateConflict()
+            return catalogDtos(listOf(existing), true).single()
+        }
+
         val now = Instant.now()
         val candidate = ProductRecord(
             id = productId,
             merchantId = merchantId,
-            name = ApiInputPolicy.requiredShortText(request.name, "name", 180),
-            kind = request.kind ?: CatalogProductKind.SellerSpecific,
-            status = when {
-                photoRequired && (request.status == null || request.status == CatalogProductStatus.ACTIVE) -> CatalogProductStatus.INACTIVE
-                else -> request.status ?: CatalogProductStatus.ACTIVE
+            name = name,
+            kind = kind,
+            status = if ((photoRequired || !merchantCanPublish) && requestedStatus == CatalogProductStatus.ACTIVE) {
+                CatalogProductStatus.INACTIVE
+            } else {
+                requestedStatus
             },
             photoRequired = photoRequired,
-            category = ApiInputPolicy.optionalIdentifier(request.category, "category"),
-            subcategory = ApiInputPolicy.optionalShortText(request.subcategory, "subcategory", 128),
-            detail = ApiInputPolicy.optionalLongText(request.detail, "detail", 500),
+            category = category,
+            subcategory = subcategory,
+            detail = detail,
             basePriceCfa = price,
-            optionHint = ApiInputPolicy.optionalShortText(request.optionHint, "optionHint", 240),
+            optionHint = optionHint,
             originalPriceCfa = request.originalPriceCfa,
             bargainingEnabled = request.bargainingEnabled ?: false,
             bargainFloorCfa = request.bargainFloorCfa,
@@ -648,38 +891,49 @@ class CommerceService(
             sortOrder = request.sortOrder ?: 0,
             createdAt = now,
             updatedAt = now,
-            productReferenceId = productReferences?.resolve(request.productReferenceId, request.name, ApiInputPolicy.optionalIdentifier(request.category, "category")),
+            productReferenceId = productReferences?.resolve(referenceId, name, category),
             unitDeliveryWeightGrams = request.unitDeliveryWeightGrams,
             bulky = request.bulky ?: false,
+            merchantCreateFingerprint = fingerprint,
+            outOfStock = request.outOfStock ?: false,
         )
-        val existing = products.findById(productId).orElse(null)
         if (existing != null) {
-            if (existing.toDto() != candidate.toDto() || existing.sortOrder != candidate.sortOrder) {
+            // Legacy keyed offers did not save the original request fingerprint.
+            if (existing.toDto().copy(revision = null) != candidate.toDto().copy(revision = null) || existing.sortOrder != candidate.sortOrder) {
                 throw MerchantCatalogCreateConflict()
             }
-            return existing.toDto()
+            return catalogDtos(listOf(existing), true).single()
         }
         return products.save(candidate).toDto()
     }
 
     @Transactional
-    fun updateProduct(productId: String, request: PatchCatalogProductRequest): CatalogProductDto {
-        val safeProductId = ApiInputPolicy.requiredIdentifier(productId, "productId")
-        val product = products.findById(safeProductId).orElseThrow {
-            IllegalArgumentException("productId does not reference an existing product.")
-        }
+    fun updateProduct(productId: String, request: PatchCatalogProductRequest): CatalogProductDto =
+        applyProductUpdate(lockProduct(productId), request)
+
+    private fun applyProductUpdate(product: ProductRecord, request: PatchCatalogProductRequest): CatalogProductDto {
+        val optionalNumericFields = mapOf(
+            "originalPriceCfa" to request.originalPriceCfa,
+            "bargainFloorCfa" to request.bargainFloorCfa,
+            "unitDeliveryWeightGrams" to request.unitDeliveryWeightGrams,
+        )
+        val clearing = request.clearFields.orEmpty()
+        require(clearing.all { it in optionalNumericFields }) { "clearFields contains an unsupported field." }
+        require(clearing.none { optionalNumericFields[it] != null }) { "A field cannot be set and cleared together." }
+
         val renamed = request.name != null && request.name != product.name
         request.name?.let { product.name = ApiInputPolicy.requiredShortText(it, "name", 180) }
-        if (request.productReferenceId != null || renamed) {
-            product.productReferenceId = productReferences?.resolve(request.productReferenceId, product.name, request.category?.let { ApiInputPolicy.optionalIdentifier(it, "category") } ?: product.category)
+        request.category?.let { product.category = ApiInputPolicy.optionalIdentifier(it, "category") }
+        if (request.productReferenceId != null || (request.expectedRevision == null && renamed)) {
+            product.productReferenceId = productReferences?.resolve(request.productReferenceId, product.name, product.category)
         }
         request.status?.let {
-            require(it != CatalogProductStatus.ACTIVE || !product.photoRequired || product.imageUrl != null) {
+            require(it != CatalogProductStatus.ACTIVE || product.status == CatalogProductStatus.ACTIVE ||
+                !product.photoRequired || catalogGallery.canPublish(product)) {
                 "Capture and upload a camera photo before publishing this product."
             }
             product.status = it
         }
-        request.category?.let { product.category = ApiInputPolicy.optionalIdentifier(it, "category") }
         request.subcategory?.let { product.subcategory = ApiInputPolicy.optionalShortText(it, "subcategory", 128) }
         request.detail?.let { product.detail = ApiInputPolicy.optionalLongText(it, "detail", 500) }
         request.basePriceCfa?.let {
@@ -700,10 +954,15 @@ class CommerceService(
             require(it > 0) { "unitDeliveryWeightGrams must be positive." }
             product.unitDeliveryWeightGrams = it
         }
+        if ("originalPriceCfa" in clearing) product.originalPriceCfa = null
+        if ("bargainFloorCfa" in clearing) product.bargainFloorCfa = null
+        if ("unitDeliveryWeightGrams" in clearing) product.unitDeliveryWeightGrams = null
         request.bulky?.let { product.bulky = it }
+        request.outOfStock?.let { product.outOfStock = it }
         // Capture verification is written only by the validated upload path, never client metadata.
         request.sortOrder?.let { product.sortOrder = it }
         product.updatedAt = Instant.now()
+        products.flush()
         return catalogDtos(listOf(product), true).single()
     }
 
@@ -720,25 +979,55 @@ class CommerceService(
         val scopedRequest = request.copy(merchantId = safeMerchantId, cameraVerified = null, capturedAtLabel = null)
         val photoRequired = (request.kind ?: CatalogProductKind.SellerSpecific) == CatalogProductKind.SellerSpecific
         val key = request.idempotencyKey?.let { ApiInputPolicy.requiredIdempotencyKey(it) }
-            ?: return saveNewProduct(scopedRequest, UUID.randomUUID().toString(), photoRequired)
-        requireNotNull(merchants.lockForCatalogCreate(safeMerchantId)) { "merchantId does not reference an existing merchant." }
-        val productId = UUID.nameUUIDFromBytes("merchant-catalog:$safeMerchantId\u0000$key".toByteArray()).toString()
-        return saveNewProduct(scopedRequest, productId, photoRequired)
+        val productId = if (key == null) UUID.randomUUID().toString() else {
+            requireNotNull(merchants.lockForCatalogCreate(safeMerchantId)) { "merchantId does not reference an existing merchant." }
+            UUID.nameUUIDFromBytes("merchant-catalog:$safeMerchantId\u0000$key".toByteArray()).toString()
+        }
+        return saveNewProduct(scopedRequest, productId, photoRequired, publication.visibleShops(listOf(safeMerchantId)).isNotEmpty())
     }
 
     @Transactional
     fun updateMerchantProduct(merchantId: String, productId: String, request: PatchCatalogProductRequest): CatalogProductDto {
-        requireMerchantProductOwnership(merchantId, productId)
-        return updateProduct(productId, request.copy(cameraVerified = null, capturedAtLabel = null))
+        val product = lockMerchantProduct(merchantId, productId)
+        val expected = request.expectedRevision
+        require(expected == null || expected >= 0) { "expectedRevision must be non-negative." }
+        if (request.alreadyAppliedAvailability(product)) return catalogDtos(listOf(product), true).single()
+        if (expected != null && product.version != expected) throw MerchantCatalogStaleProduct()
+        if (request.status == CatalogProductStatus.ACTIVE && product.status != CatalogProductStatus.ACTIVE) {
+            require(publication.visibleShops(listOf(merchantId)).isNotEmpty()) {
+                "This shop must be approved and publicly visible before publishing a product."
+            }
+        }
+        return applyProductUpdate(product, request)
     }
 
     @Transactional
-    fun deactivateMerchantProduct(merchantId: String, productId: String): CatalogProductDto =
-        updateMerchantProduct(merchantId, productId, PatchCatalogProductRequest(status = CatalogProductStatus.INACTIVE))
+    fun deactivateMerchantProduct(merchantId: String, productId: String, expectedRevision: Long? = null): CatalogProductDto =
+        updateMerchantProduct(merchantId, productId, PatchCatalogProductRequest(status = CatalogProductStatus.INACTIVE, expectedRevision = expectedRevision))
 
     @Transactional
-    fun activateMerchantProduct(merchantId: String, productId: String): CatalogProductDto =
-        updateMerchantProduct(merchantId, productId, PatchCatalogProductRequest(status = CatalogProductStatus.ACTIVE))
+    fun activateMerchantProduct(merchantId: String, productId: String, expectedRevision: Long? = null): CatalogProductDto =
+        updateMerchantProduct(merchantId, productId, PatchCatalogProductRequest(status = CatalogProductStatus.ACTIVE, expectedRevision = expectedRevision))
+
+    @Transactional(readOnly = true)
+    fun merchantGallery(merchantId: String, productId: String): MerchantCatalogGalleryDto {
+        val product = products.findByIdAndMerchantId(ApiInputPolicy.requiredIdentifier(productId, "productId"), merchantId)
+            ?: throw galleryUnavailable()
+        return catalogGallery.forMerchant(product)
+    }
+
+    @Transactional
+    fun saveMerchantGallery(merchantId: String, productId: String, request: SaveCatalogGalleryRequest): MerchantCatalogGalleryDto {
+        val product = products.lockMerchantProduct(ApiInputPolicy.requiredIdentifier(productId, "productId"), merchantId)
+            ?: throw galleryUnavailable()
+        if (catalogGallery.replace(product, request)) {
+            product.updatedAt = Instant.now()
+            products.flush()
+        }
+        return catalogGallery.forMerchant(product)
+    }
+
+    private fun galleryUnavailable() = CatalogGalleryError(HttpStatus.NOT_FOUND, "catalog_gallery_unavailable", "Product gallery is unavailable.")
 
     @Transactional
     fun prepareMerchantProductPhoto(
@@ -746,7 +1035,7 @@ class CommerceService(
         productId: String,
         request: MerchantProductPhotoRequest,
     ): MerchantProductPhotoStatusDto {
-        val product = merchantProduct(merchantId, productId)
+        val product = lockMerchantProduct(merchantId, productId)
         request.merchantId?.let {
             require(ApiInputPolicy.requiredIdentifier(it, "merchantId") == product.merchantId) {
                 "merchantId must match the authenticated merchant scope."
@@ -758,9 +1047,7 @@ class CommerceService(
 
     @Transactional
     fun prepareAdminProductPhoto(productId: String, request: MerchantProductPhotoRequest): MerchantProductPhotoStatusDto {
-        val product = products.findById(ApiInputPolicy.requiredIdentifier(productId, "productId")).orElseThrow {
-            IllegalArgumentException("Product was not found.")
-        }
+        val product = lockProduct(productId)
         require(request.merchantId == null || request.merchantId == product.merchantId) { "merchantId does not own this product." }
         return prepareProductPhoto(product, request)
     }
@@ -797,23 +1084,22 @@ class CommerceService(
             }
 
             ProductMediaSource.GenericCatalogReference -> {
-                require(product.kind == CatalogProductKind.GenericSealedItem) {
-                    "Generic catalog references are allowed only for generic sealed products."
+                val reference = catalogGallery.references(product).firstOrNull { it.id == request.catalogImageId }
+                if (reference == null || (request.sourceUrl != null && request.sourceUrl.trim() != reference.publicUrl)) {
+                    throw CatalogGalleryError(HttpStatus.BAD_REQUEST, "catalog_gallery_reference_unavailable", "No approved generic image matches this product and reference.")
                 }
-                val catalogImageId = ApiInputPolicy.requiredIdentifier(request.catalogImageId ?: "", "catalogImageId")
-                val sourceUrl = approvedGenericImageUrl.trim()
-                val uri = runCatching { URI.create(sourceUrl) }.getOrNull()
-                require(catalogImageId == "standard" && sourceUrl.length <= 500 &&
-                    uri?.scheme == "https" && uri.host != null && uri.userInfo == null) {
-                    "No approved generic image matches this catalog reference."
+                if (request.expectedRevision != null && request.expectedRevision < 0) {
+                    throw CatalogGalleryError(HttpStatus.BAD_REQUEST, "catalog_gallery_invalid", "Use a valid gallery revision.")
                 }
-                require(request.sourceUrl == null || request.sourceUrl.trim() == sourceUrl) {
-                    "The generic image URL is managed by SEQUO."
+                if (product.imageUrl != reference.publicUrl || !catalogGallery.isPrimaryCover(product)) {
+                    catalogGallery.verifyRevision(product, request.expectedRevision)
+                    product.imageUrl = reference.publicUrl
+                    product.cameraVerified = false
+                    product.capturedAtLabel = "Approved generic catalog image"
+                    catalogGallery.primaryReplaced(product)
+                    product.updatedAt = now
+                    products.flush()
                 }
-                product.imageUrl = sourceUrl
-                product.cameraVerified = false
-                product.capturedAtLabel = "Approved generic catalog image"
-                product.updatedAt = now
                 MerchantProductPhotoStatusDto(
                     productId = product.id,
                     productKind = product.kind,
@@ -821,11 +1107,12 @@ class CommerceService(
                     cameraVerified = product.cameraVerified,
                     moderationStatus = ProductMediaModerationStatus.Approved,
                     capturedAt = null,
-                    catalogImageId = catalogImageId,
-                    publicUrl = sourceUrl,
+                    catalogImageId = reference.id,
+                    publicUrl = reference.publicUrl,
                     storageReady = true,
                     uploadRequired = false,
                     status = "GENERIC_REFERENCE_APPROVED",
+                    revision = product.version,
                 )
             }
 
@@ -841,30 +1128,45 @@ class CommerceService(
         file: MultipartFile,
         capturedAt: Instant,
         deviceId: String,
+        expectedRevision: Long? = null,
     ): CatalogProductDto {
-        return uploadProductCameraPhoto(merchantProduct(merchantId, productId), file, capturedAt, deviceId)
+        return uploadProductCameraPhoto(lockMerchantProduct(merchantId, productId), file, capturedAt, deviceId, expectedRevision)
     }
 
     @Transactional
     fun uploadAdminCameraPhoto(productId: String, file: MultipartFile, capturedAt: Instant, deviceId: String): CatalogProductDto {
-        val product = products.findById(ApiInputPolicy.requiredIdentifier(productId, "productId")).orElseThrow {
-            IllegalArgumentException("Product was not found.")
-        }
-        return uploadProductCameraPhoto(product, file, capturedAt, deviceId)
+        return uploadProductCameraPhoto(lockProduct(productId), file, capturedAt, deviceId)
     }
 
-    private fun uploadProductCameraPhoto(product: ProductRecord, file: MultipartFile, capturedAt: Instant, deviceId: String): CatalogProductDto {
+    private fun uploadProductCameraPhoto(
+        product: ProductRecord,
+        file: MultipartFile,
+        capturedAt: Instant,
+        deviceId: String,
+        expectedRevision: Long? = null,
+    ): CatalogProductDto {
         require(product.kind == CatalogProductKind.SellerSpecific) { "This product uses generic catalog images." }
-        require(file.size in 1..(8L * 1024 * 1024)) { "Camera photos must be at most 8 MiB." }
-        require(!capturedAt.isBefore(Instant.now().minusSeconds(900))) { "Capture a new photo before uploading." }
-        val media = cameraMedia.upload(
+        require(file.size in 1..MAX_PUBLIC_JPEG_BYTES.toLong()) { "Camera photos must be at most 8 MiB." }
+        require(expectedRevision == null || expectedRevision >= 0) { "expectedRevision must be non-negative." }
+        if (capturedAt.isBefore(Instant.now().minusSeconds(MAX_CATALOG_CAPTURE_AGE_SECONDS))) {
+            throw CatalogCameraRejected("camera_capture_stale", "Capture a new photo before uploading.")
+        }
+        val previousCapture = product.cameraCaptureInstant()
+        if (previousCapture != null && capturedAt.isBefore(previousCapture)) throw CatalogCameraConflict()
+        val write = cameraMedia.upload(
             product, file.originalFilename.orEmpty(), file.contentType.orEmpty(), file.bytes, capturedAt,
             ApiInputPolicy.requiredIdentifier(deviceId, "deviceId"),
-        )
-        product.imageUrl = requireNotNull(media.publicUrl)
+            compareWithSaved = capturedAt == previousCapture,
+        ) {
+            if (expectedRevision != null && expectedRevision != product.version) throw CatalogCameraConflict()
+        }
+        if (!write.changed) return catalogDtos(listOf(product), true).single()
+        product.imageUrl = requireNotNull(write.snapshot.publicUrl)
         product.cameraVerified = true
         product.capturedAtLabel = capturedAt.toString()
+        catalogGallery.primaryReplaced(product)
         product.updatedAt = Instant.now()
+        products.flush()
         return catalogDtos(listOf(product), true).single()
     }
 
@@ -872,50 +1174,82 @@ class CommerceService(
     fun cameraPhoto(productId: String): ByteArray? {
         val id = ApiInputPolicy.requiredIdentifier(productId, "productId")
         val product = products.findByIdAndStatus(id, CatalogProductStatus.ACTIVE) ?: return null
-        if (product.imageUrl != "/api/catalog/products/$id/image") return null
-        return cameraMedia.read(id)
+        return if (publication.visible(product)) storedCatalogPhoto(product) else null
     }
 
     @Transactional(readOnly = true)
-    fun requireMerchantProductOwnership(merchantId: String, productId: String) {
-        merchantProduct(merchantId, productId)
+    fun merchantCatalogPhoto(merchantId: String, productId: String): ByteArray? {
+        val id = ApiInputPolicy.requiredIdentifier(productId, "productId")
+        val product = products.findByIdAndMerchantId(id, merchantId) ?: return null
+        return storedCatalogPhoto(product)
     }
 
-    private fun merchantProduct(merchantId: String, productId: String): ProductRecord {
+    private fun storedCatalogPhoto(product: ProductRecord): ByteArray? =
+        if (product.imageUrl == catalogProductImagePath(product.id) && catalogGallery.primaryVisible(product)) cameraMedia.read(product.id) else null
+
+    private fun ProductRecord.cameraCaptureInstant(): Instant? {
+        if (!cameraVerified || imageUrl != catalogProductImagePath(id)) return null
+        val saved = capturedAtLabel ?: return null
+        return try {
+            Instant.parse(saved)
+        } catch (_: DateTimeParseException) {
+            null // Old imported labels can be descriptive text.
+        }
+    }
+
+    private fun lockProduct(productId: String): ProductRecord =
+        requireNotNull(products.lockForCustomization(ApiInputPolicy.requiredIdentifier(productId, "productId"))) {
+            "productId does not reference an existing product."
+        }
+
+    private fun lockMerchantProduct(merchantId: String, productId: String): ProductRecord {
         val safeMerchantId = ApiInputPolicy.requiredIdentifier(merchantId, "merchantId")
         val safeProductId = ApiInputPolicy.requiredIdentifier(productId, "productId")
-        val product = products.findById(safeProductId).orElseThrow {
-            IllegalArgumentException("productId does not reference an existing product.")
-        }
-        require(product.merchantId == safeMerchantId) {
+        return requireNotNull(products.lockMerchantProduct(safeProductId, safeMerchantId)) {
             "productId does not belong to the authenticated merchant."
         }
-        return product
     }
 
     private val cartSelectionsMapper = ObjectMapper()
     private val relayPolicy = RelayParcelPolicy()
 
+    /** The caller holds the customer's checkout lock. Store and product locks stay held through submission. */
+    internal fun lockCheckoutCatalog(userId: String) {
+        val productIds = cartItems.findByUserIdAndSavedForLaterFalseOrderByCreatedAtDescIdAsc(userId)
+            .map { it.productId }.distinct()
+        if (productIds.isEmpty()) return
+        merchantStores.lockForNewCheckout(products.merchantIdsForProducts(productIds))
+        products.lockCheckoutProducts(productIds)
+    }
+
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun cart(userId: String, includeSaved: Boolean = true): CommerceCartDto {
         val records = if (includeSaved) cartItems.findByUserIdOrderByCreatedAtDescIdAsc(userId)
             else cartItems.findByUserIdAndSavedForLaterFalseOrderByCreatedAtDescIdAsc(userId)
-        val menus = platformCommerce.customizationsByProduct(records.map { it.productId }.distinct())
+        val cartProducts = products.findAllById(records.map { it.productId }.distinct())
+        val bargainingShops = publication.visibleShops(cartProducts.filter { it.acceptsNewBargaining() }.mapNotNull { it.merchantId }.distinct())
+        val catalogProducts = catalogDtos(cartProducts, showConfiguredBargaining = false).associate { product ->
+            product.id to product.copy(bargainingEnabled = product.bargainingEnabled && product.merchantId in bargainingShops)
+        }
+        val productsById = cartProducts.associateBy { it.id }
 
         fun describe(item: CustomerCartItemRecord): CommerceCartItemDto? {
-            val product = item.product ?: products.findById(item.productId).orElse(null) ?: return null
+            val product = productsById[item.productId] ?: return null
             val selections = cartSelectionsMapper.readTree(item.selectionsJson).map { selection ->
                 FoodCustomizationSelection(selection["groupId"].asText(), selection["optionIds"].map { it.asText() }.toSet())
             }
             var unavailableReason: String? = null
+            var availabilityIssue: CatalogPurchaseUnavailable? = null
             val price = try {
-                platformCommerce.quoteCustomizations(product.id, QuoteProductCustomizationsRequest(selections))
+                product.requirePreparationNotesAllowed(item.preparationNote)
+                platformCommerce.quoteCustomizations(product.id, QuoteProductCustomizationsRequest(selections), checkStoreAvailability = false)
                     .takeIf { it.unitPriceCfa.toLong() * item.quantity <= Int.MAX_VALUE }
             } catch (error: IllegalArgumentException) {
                 unavailableReason = error.message
+                availabilityIssue = error as? CatalogPurchaseUnavailable
                 null
             }
-            val negotiated = item.bargainingThreadId?.let { id ->
+            val negotiated = item.bargainingThreadId?.takeIf { price != null }?.let { id ->
                 try { bargaining.acceptedPrice(userId, product, id) }
                 catch (error: IllegalArgumentException) { unavailableReason = error.message; null }
             }
@@ -926,8 +1260,7 @@ class CommerceService(
             val unitPrice = price?.let { requireNotNull(basePrice) + it.optionPriceCfa }
             return CommerceCartItemDto(
                 id = item.id,
-                product = product.toDto(showConfiguredBargaining = false)
-                    .copy(customizations = menus[product.id].orEmpty().filter { it.active }),
+                product = catalogProducts.getValue(product.id),
                 quantity = item.quantity,
                 lineTotalCfa = unitPrice?.times(item.quantity).takeIf { available },
                 selections = selections,
@@ -940,6 +1273,9 @@ class CommerceService(
                 unavailableReason = unavailableReason ?: "Product or selected options are unavailable.".takeUnless { available },
                 unitDeliveryWeightGrams = price?.measuredDeliveryWeightGrams() ?: product.unitDeliveryWeightGrams,
                 relayRestriction = relayPolicy.relayPickupRestriction(catalogRelayCategory(product.category)),
+                preparationNote = item.preparationNote,
+                unavailabilityCode = availabilityIssue?.reason,
+                unavailableOptionIds = availabilityIssue?.optionIds.orEmpty(),
             )
         }
         val (savedRecords, activeRecords) = records.partition { it.savedForLater }
@@ -955,14 +1291,20 @@ class CommerceService(
         val productId = ApiInputPolicy.requiredIdentifier(request.productId, "productId")
         require(request.quantity in 1..99) { "quantity must be between 1 and 99." }
         val product = requireNotNull(products.lockForCustomization(productId)) { "Product is unavailable." }
-        request.bargainingThreadId?.let { bargaining.acceptedPrice(userId, product, it) }
+        val preparationNote = normalizeFoodPreparationNote(request.preparationNote)
+        product.requirePreparationNotesAllowed(preparationNote)
         val selections = request.selections.orEmpty().sortedBy { it.groupId }
             .map { it.copy(optionIds = it.optionIds.toSortedSet()) }
         val price = platformCommerce.quoteCustomizations(productId, QuoteProductCustomizationsRequest(selections))
+        request.bargainingThreadId?.let { bargaining.acceptedPrice(userId, product, it) }
         require(price.unitPriceCfa.toLong() * request.quantity <= Int.MAX_VALUE) { "Cart line total is too large." }
         val json = cartSelectionsMapper.writeValueAsString(selections)
-        val configurationIdentity = request.bargainingThreadId?.let { cartSelectionsMapper.writeValueAsString(listOf(selections, it)) } ?: json
-        val configurationKey = if (selections.isEmpty() && request.bargainingThreadId == null) "" else
+        val configurationIdentity = when {
+            preparationNote != null -> cartSelectionsMapper.writeValueAsString(listOf(selections, request.bargainingThreadId, preparationNote))
+            request.bargainingThreadId != null -> cartSelectionsMapper.writeValueAsString(listOf(selections, request.bargainingThreadId))
+            else -> json
+        }
+        val configurationKey = if (selections.isEmpty() && request.bargainingThreadId == null && preparationNote == null) "" else
             MessageDigest.getInstance("SHA-256").digest(configurationIdentity.toByteArray()).toHexString()
 
         cartItems.findByUserIdAndProductIdAndConfigurationKey(userId, productId, configurationKey)?.also {
@@ -979,6 +1321,7 @@ class CommerceService(
                 configurationKey = configurationKey,
                 selectionsJson = json,
                 bargainingThreadId = request.bargainingThreadId,
+                preparationNote = preparationNote,
             )
         )
         return cart(userId)
@@ -992,11 +1335,12 @@ class CommerceService(
         require(quantity in 1..99) { "quantity must be between 1 and 99." }
         val item = requireNotNull(cartItems.findByIdAndUserId(safeItemId, userId)) { "Cart item is unavailable." }
         val product = requireNotNull(products.lockForCustomization(item.productId)) { "Product is unavailable." }
-        item.bargainingThreadId?.let { bargaining.acceptedPrice(userId, product, it) }
+        product.requirePreparationNotesAllowed(item.preparationNote)
         val selections = cartSelectionsMapper.readTree(item.selectionsJson).map {
             FoodCustomizationSelection(it["groupId"].asText(), it["optionIds"].map { option -> option.asText() }.toSet())
         }
-        val price = platformCommerce.quoteCustomizations(item.productId, QuoteProductCustomizationsRequest(selections))
+        val price = platformCommerce.quoteCustomizations(item.productId, QuoteProductCustomizationsRequest(selections), checkStoreAvailability = false)
+        item.bargainingThreadId?.let { bargaining.acceptedPrice(userId, product, it) }
         require(price.unitPriceCfa.toLong() * quantity <= Int.MAX_VALUE) { "Cart line total is too large." }
         item.quantity = quantity
         item.updatedAt = Instant.now()
@@ -1053,12 +1397,6 @@ class CommerceService(
     fun addCustomerBargainingOffer(userId: String, threadId: String, request: CreateBargainingOfferRequest): BargainingThreadDto =
         bargaining.customerOffer(userId, threadId, request)
 
-    private fun requireBargainingProduct(productId: String): ProductRecord {
-        val product = products.findActiveForBargaining(productId)
-            ?: throw IllegalArgumentException("productId does not reference an active product.")
-        require(product.acceptsBargaining()) { "This product does not accept bargaining." }
-        return product
-    }
 }
 
 private const val MAX_RELATED_PRODUCTS_LIMIT = 6
@@ -1113,12 +1451,19 @@ class CatalogController(private val commerce: CommerceService) {
         )
     }
 
+    @GetMapping("/merchants/{merchantId}")
+    fun storefront(@PathVariable merchantId: String): ResponseEntity<MerchantStorefrontDto> =
+        commerce.publicStorefront(merchantId)?.let { ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(it) }
+            ?: ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build()
+
+    @GetMapping("/products/{productId}")
+    fun product(@PathVariable productId: String): ResponseEntity<CatalogProductDto> =
+        commerce.publicProduct(productId)?.let { ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(it) }
+            ?: ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build()
+
     @GetMapping("/products/{productId}/image", produces = [MediaType.IMAGE_JPEG_VALUE])
-    fun productImage(@PathVariable productId: String): ResponseEntity<ByteArray> {
-        val bytes = commerce.cameraPhoto(productId) ?: return ResponseEntity.notFound().build()
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .header("X-Content-Type-Options", "nosniff").contentType(MediaType.IMAGE_JPEG).body(bytes)
-    }
+    fun productImage(@PathVariable productId: String): ResponseEntity<ByteArray> =
+        catalogImageResponse(commerce.cameraPhoto(productId))
 
     @GetMapping("/products/{productId}/related")
     fun relatedProducts(
@@ -1141,9 +1486,49 @@ class CatalogController(private val commerce: CommerceService) {
 
 private class MerchantCatalogCreateConflict : RuntimeException()
 
+internal class MerchantCatalogStaleProduct : RuntimeException()
+
+private val catalogCreateFingerprintMapper = ObjectMapper()
+
+private fun merchantCatalogCreateFingerprint(values: List<Any?>): String =
+    MessageDigest.getInstance("SHA-256").digest(catalogCreateFingerprintMapper.writeValueAsBytes(values)).toHexString()
+
 @RestController
 @RequestMapping("/api/merchant/catalog")
 class MerchantCatalogController(private val commerce: CommerceService, private val platformCommerce: PlatformCommerceService) {
+    @GetMapping("/readiness")
+    fun readiness(authentication: Authentication?, @RequestParam merchantId: String): ResponseEntity<FirstShopReadinessDto> =
+        scopedMerchantCatalogResponse(authentication, merchantId) {
+            commerce.firstShopReadiness(requireNotNull(authentication).name, it)
+                ?.let { readiness -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(readiness) }
+                ?: ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build()
+        }
+
+    @GetMapping("/products")
+    fun products(authentication: Authentication?, @RequestParam merchantId: String): ResponseEntity<Any> =
+        merchantCatalogAccess(authentication, merchantId) { commerce.listMerchantProducts(it) }
+
+    @GetMapping("/products/{productId}/image")
+    fun productImage(
+        authentication: Authentication?,
+        @PathVariable productId: String,
+        @RequestParam merchantId: String,
+    ): ResponseEntity<ByteArray> = scopedMerchantCatalogResponse(authentication, merchantId) {
+        catalogImageResponse(commerce.merchantCatalogPhoto(it, productId))
+    }
+
+    @GetMapping("/products/{productId}/gallery")
+    fun gallery(authentication: Authentication?, @PathVariable productId: String, @RequestParam merchantId: String): ResponseEntity<Any> =
+        merchantCatalogAccess(authentication, merchantId) { commerce.merchantGallery(it, productId) }
+
+    @PutMapping("/products/{productId}/gallery")
+    fun saveGallery(
+        authentication: Authentication?,
+        @PathVariable productId: String,
+        @RequestParam merchantId: String,
+        @RequestBody request: SaveCatalogGalleryRequest,
+    ): ResponseEntity<Any> = merchantCatalogAccess(authentication, merchantId) { commerce.saveMerchantGallery(it, productId, request) }
+
     @ExceptionHandler(MerchantCatalogCreateConflict::class)
     fun createConflict(): ResponseEntity<ApiErrorResponse> =
         ResponseEntity.status(HttpStatus.CONFLICT).body(
@@ -1172,9 +1557,10 @@ class MerchantCatalogController(private val commerce: CommerceService, private v
         authentication: Authentication?,
         @PathVariable productId: String,
         @RequestParam(required = false) merchantId: String?,
+        @RequestParam(required = false) expectedRevision: Long?,
     ): ResponseEntity<Any> =
         merchantCatalogAccess(authentication, merchantId) { merchantId ->
-            commerce.deactivateMerchantProduct(merchantId, productId)
+            commerce.deactivateMerchantProduct(merchantId, productId, expectedRevision)
         }
 
     @PostMapping("/products/{productId}/activate")
@@ -1182,9 +1568,10 @@ class MerchantCatalogController(private val commerce: CommerceService, private v
         authentication: Authentication?,
         @PathVariable productId: String,
         @RequestParam(required = false) merchantId: String?,
+        @RequestParam(required = false) expectedRevision: Long?,
     ): ResponseEntity<Any> =
         merchantCatalogAccess(authentication, merchantId) { merchantId ->
-            commerce.activateMerchantProduct(merchantId, productId)
+            commerce.activateMerchantProduct(merchantId, productId, expectedRevision)
         }
 
     @PutMapping("/products/{productId}/customizations")
@@ -1193,8 +1580,9 @@ class MerchantCatalogController(private val commerce: CommerceService, private v
         @PathVariable productId: String,
         @RequestParam merchantId: String,
         @RequestBody request: ReplaceProductCustomizationsRequest,
-    ): ResponseEntity<Any> = merchantCatalogAccess(authentication, merchantId) {
-        platformCommerce.replaceCustomizations(productId, request, it)
+    ): ResponseEntity<Any> = scopedMerchantCatalogResponse(authentication, merchantId) {
+        val saved = platformCommerce.replaceMerchantCustomizations(productId, request, it)
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Catalog-Revision", saved.revision.toString()).body(saved.groups)
     }
 
     @PostMapping("/products/{productId}/photos/camera", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
@@ -1205,8 +1593,9 @@ class MerchantCatalogController(private val commerce: CommerceService, private v
         @RequestParam file: MultipartFile,
         @RequestParam capturedAt: Instant,
         @RequestParam deviceId: String,
+        @RequestParam(required = false) expectedRevision: Long?,
     ): ResponseEntity<Any> = merchantCatalogAccess(authentication, merchantId) {
-        commerce.uploadMerchantCameraPhoto(it, productId, file, capturedAt, deviceId)
+        commerce.uploadMerchantCameraPhoto(it, productId, file, capturedAt, deviceId, expectedRevision)
     }
 
     @PostMapping("/products/{productId}/photos")
@@ -1272,22 +1661,25 @@ class CommerceCartController(private val commerce: CommerceService) {
 class BargainingController(private val bargaining: PersistedBargainingService) {
     @GetMapping("/threads")
     fun threads(authentication: Authentication?, @RequestParam(required = false) merchantId: String?): ResponseEntity<Any> =
-        if (authentication == null) ResponseEntity.status(401).build() else ok { bargaining.list(authentication, merchantId) }
+        if (!authentication.isLoggedIn()) ResponseEntity.status(401).build()
+        else ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(bargaining.list(requireNotNull(authentication), merchantId))
 
     @GetMapping("/threads/{threadId}")
     fun thread(authentication: Authentication?, @PathVariable threadId: String): ResponseEntity<Any> =
-        if (authentication == null) ResponseEntity.status(401).build() else ok { bargaining.get(authentication, threadId) }
+        if (!authentication.isLoggedIn()) ResponseEntity.status(401).build()
+        else ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(bargaining.get(requireNotNull(authentication), threadId))
 
     @PostMapping("/threads")
     fun createThread(authentication: Authentication?, @RequestBody request: CreateBargainingThreadRequest): ResponseEntity<Any> =
-        if (authentication == null) ResponseEntity.status(401).build()
-        else if (!authentication.hasAnyRole(setOf(RoleCode.CUSTOMER))) ResponseEntity.status(403).build()
-        else ok { bargaining.create(authentication.name, request) }
+        if (!authentication.isLoggedIn()) ResponseEntity.status(401).build()
+        else if (!requireNotNull(authentication).hasAnyRole(setOf(RoleCode.CUSTOMER))) ResponseEntity.status(403).build()
+        else ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(bargaining.create(authentication.name, request))
 
     @PostMapping("/threads/{threadId}/offers")
     fun addOffer(authentication: Authentication?, @PathVariable threadId: String,
         @RequestBody request: CreateBargainingOfferRequest): ResponseEntity<Any> =
-        if (authentication == null) ResponseEntity.status(401).build() else ok { bargaining.act(authentication, threadId, request) }
+        if (!authentication.isLoggedIn()) ResponseEntity.status(401).build()
+        else ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(bargaining.act(requireNotNull(authentication), threadId, request))
 }
 
 private val merchantCatalogRoles = setOf(RoleCode.MERCHANT_OWNER, RoleCode.MERCHANT_STAFF)
@@ -1301,7 +1693,15 @@ private fun merchantCatalogAccess(
     authentication: Authentication?,
     requestedMerchantId: String?,
     block: (String) -> Any,
-): ResponseEntity<Any> {
+): ResponseEntity<Any> = scopedMerchantCatalogResponse(authentication, requestedMerchantId) {
+    ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(block(it))
+}
+
+private fun <T : Any> scopedMerchantCatalogResponse(
+    authentication: Authentication?,
+    requestedMerchantId: String?,
+    block: (String) -> ResponseEntity<T>,
+): ResponseEntity<T> {
     if (authentication == null || !authentication.isAuthenticated || authentication is AnonymousAuthenticationToken) {
         return ResponseEntity.status(401).build()
     }
@@ -1314,8 +1714,13 @@ private fun merchantCatalogAccess(
     if (merchantId == null || merchantId !in scopes) {
         return ResponseEntity.status(403).build()
     }
-    return ok { block(merchantId) }
+    return block(merchantId)
 }
+
+private fun catalogImageResponse(jpeg: ByteArray?): ResponseEntity<ByteArray> =
+    if (jpeg == null) ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore()).build()
+    else ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        .header("X-Content-Type-Options", "nosniff").contentType(MediaType.IMAGE_JPEG).body(jpeg)
 
 private fun ok(block: () -> Any): ResponseEntity<Any> = ResponseEntity.ok(block())
 
@@ -1344,6 +1749,11 @@ private fun MerchantStorefrontRecord.toStorefrontDto(merchantRecord: MerchantRec
         rating = rating,
         consolidation = consolidation,
         products = storeProducts,
+        description = description,
+        contactEmail = contactEmail,
+        contactPhone = contactPhone,
+        logoUrl = logoAssetId?.let { merchantStorefrontImageUrl(merchantId, "logo", it) },
+        coverUrl = coverAssetId?.let { merchantStorefrontImageUrl(merchantId, "cover", it) },
     )
 
 private fun MerchantRecord.toMerchantStorefrontDto(storeProducts: List<CatalogProductDto>, effectiveOpenStatus: String?): MerchantStorefrontDto =
@@ -1353,8 +1763,33 @@ private fun MerchantRecord.toMerchantStorefrontDto(storeProducts: List<CatalogPr
         openStatus = effectiveOpenStatus, rating = null, consolidation = null, products = storeProducts,
     )
 
-private fun ProductRecord.acceptsBargaining(): Boolean =
-    status == CatalogProductStatus.ACTIVE && bargainingEnabled && merchantId != null
+private fun PatchCatalogProductRequest.alreadyAppliedAvailability(product: ProductRecord): Boolean =
+    (status != null || outOfStock != null) && (status == null || status == product.status) &&
+        (outOfStock == null || outOfStock == product.outOfStock) && clearFields.isNullOrEmpty() &&
+        copy(status = null, outOfStock = null, expectedRevision = null, clearFields = null) == PatchCatalogProductRequest()
+
+private fun ProductRecord.hasPurchasablePrice(): Boolean = basePriceCfa?.let { it > 0 } == true
+
+private fun List<ProductCustomizationGroupDto>.hasUnavailableRequiredChoices(): Boolean =
+    any { it.active && it.options.count { option -> option.active } < it.minChoices }
+
+private fun CatalogProductDto.canSell(): Boolean =
+    !outOfStock && priceCfa?.let { it > 0 } == true && !customizations.hasUnavailableRequiredChoices()
+
+internal const val MAX_FOOD_PREPARATION_NOTE_LENGTH = 240
+
+private fun normalizeFoodPreparationNote(raw: String?): String? {
+    require(raw?.none { it.isISOControl() || it == '\u2028' || it == '\u2029' } != false) {
+        "preparationNote must be on one line and cannot contain control characters."
+    }
+    return ApiInputPolicy.optionalShortText(raw, "preparationNote", MAX_FOOD_PREPARATION_NOTE_LENGTH)
+}
+
+private fun ProductRecord.preparationNotesAllowed(): Boolean = "food".equals(category, ignoreCase = true)
+
+private fun ProductRecord.requirePreparationNotesAllowed(note: String?) {
+    require(note == null || preparationNotesAllowed()) { "This item does not accept a preparation note." }
+}
 
 private fun ProductRecord.toCatalogDto(showConfiguredBargaining: Boolean = true): CatalogProductDto =
     CatalogProductDto(
@@ -1370,7 +1805,7 @@ private fun ProductRecord.toCatalogDto(showConfiguredBargaining: Boolean = true)
         optionHint = optionHint?.takeUnless { !showConfiguredBargaining && it.contains("historical minimum", ignoreCase = true) },
         originalPriceCfa = originalPriceCfa,
         hasDiscount = originalPriceCfa?.let { original -> basePriceCfa?.let { original > it } } ?: false,
-        bargainingEnabled = if (showConfiguredBargaining) bargainingEnabled else acceptsBargaining(),
+        bargainingEnabled = if (showConfiguredBargaining) bargainingEnabled else acceptsNewBargaining(),
         bargainFloorCfa = bargainFloorCfa.takeIf { showConfiguredBargaining },
         cameraVerified = cameraVerified,
         capturedAtLabel = capturedAtLabel,
@@ -1378,6 +1813,9 @@ private fun ProductRecord.toCatalogDto(showConfiguredBargaining: Boolean = true)
         imageUrl = imageUrl,
         unitDeliveryWeightGrams = unitDeliveryWeightGrams,
         bulky = bulky,
+        revision = version.takeIf { showConfiguredBargaining },
+        preparationNotesAllowed = preparationNotesAllowed(),
+        outOfStock = outOfStock,
     )
 
 private fun CatalogPromotionRecord.toDto(): CatalogPromotionDto =

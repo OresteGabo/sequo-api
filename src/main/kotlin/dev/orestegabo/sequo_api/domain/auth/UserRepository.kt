@@ -28,6 +28,10 @@ interface UserIdentityRepository : JpaRepository<UserIdentity, String> {
 
 interface MerchantMembershipRepository : JpaRepository<MerchantMembership, String> {
     fun findAllByUserIdAndActiveTrue(userId: String): List<MerchantMembership>
+
+    @Query("select m from MerchantMembership m join fetch m.merchant where m.userId = :userId and m.active = true")
+    fun findWorkspaceMemberships(userId: String): List<MerchantMembership>
+
     fun existsByUserIdAndMerchantIdAndActiveTrue(userId: String, merchantId: String): Boolean
 }
 

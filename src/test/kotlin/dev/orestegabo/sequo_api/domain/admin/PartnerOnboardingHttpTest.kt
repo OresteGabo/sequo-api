@@ -38,6 +38,143 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
     private fun submit(kind: String, details: Map<String, Any?>) = call("partner-applications", method = "POST", body = mapOf("kind" to kind, "details" to details, "acknowledged" to true, "idempotencyKey" to UUID.randomUUID().toString())).also { assertEquals(200, it.statusCode(), it.body()) }
     private fun preview(actor: User, kind: String, details: Map<String, Any?>) = call("admin/web/onboarding/preview", actor, "POST", mapOf("kind" to kind, "details" to details)).also { assertEquals(200, it.statusCode(), it.body()) }
     private fun request(details: Map<String, Any?>, revision: String? = null) = mutableMapOf<String, Any?>("details" to details, "reason" to "Reviewed application and confirmed identity/contact", "idempotencyKey" to UUID.randomUUID().toString(), "expectedUserUpdatedAt" to revision)
+    private val vendorApplication = "partner-applications/vendor/me"
+    private val vendorDetails = mapOf("displayName" to "Fixture applicant", "businessName" to "Synthetic shop", "city" to "Lomé",
+        "neighborhood" to "Tokoin", "landmark" to "Fixture landmark", "acknowledged" to true)
+    private fun vendorSubmit(actor: User, body: Map<String, Any?> = vendorDetails) = call(vendorApplication, actor, "POST", body)
+
+    @Test fun signedVendorApplicationIsPrivateAndConcurrentSubmissionsResumeOneRecord() {
+        val applicant = user(RoleCode.CUSTOMER)
+        val reviewer = user(RoleCode.STAFF_MANAGER)
+        val outsider = user(RoleCode.CUSTOMER)
+        val legacy = tree(submit("VENDOR", details("VENDOR", applicant.email!!)))["id"].asText()
+        assertEquals(401, call(vendorApplication).statusCode())
+        assertEquals(401, call(vendorApplication, method = "POST", body = vendorDetails).statusCode())
+        val initial = call(vendorApplication, applicant)
+        assertEquals(200, initial.statusCode())
+        assertEquals("no-store", initial.headers().firstValue("cache-control").orElse(null))
+        assertEquals("NEW", tree(initial)["state"].asText())
+        assertTrue(tree(initial)["contactAvailable"].asBoolean())
+        assertEquals(400, vendorSubmit(applicant, vendorDetails + ("acknowledged" to false)).statusCode())
+
+        val pool = Executors.newFixedThreadPool(2)
+        val results = try {
+            pool.invokeAll(List(2) { Callable { vendorSubmit(applicant) } }).map { it.get() }
+        } finally { pool.shutdownNow() }
+        assertTrue(results.all { it.statusCode() == 200 }, results.map { it.body() }.toString())
+        val id = tree(results.first())["applicationId"].asText()
+        assertNotEquals(legacy, id)
+        results.forEach {
+            assertEquals(id, tree(it)["applicationId"].asText())
+            assertEquals("PENDING", tree(it)["state"].asText())
+            assertFalse(tree(it).has("reviewReason"))
+        }
+        assertEquals(applicant.id, applications.findById(id).orElseThrow().applicantUserId)
+        assertEquals(applicant.email, json.readTree(applications.findById(id).orElseThrow().submittedJson)["email"].asText())
+        assertEquals(listOf("SUBMIT"), operations.findTop50ByApplicationIdOrderByCreatedAtAsc(id).map { it.action })
+        assertTrue(auth.accountSession(users.findById(applicant.id!!).orElseThrow()).merchantScopeIds.isEmpty())
+        val otherView = tree(call("$vendorApplication?applicationId=$id&userId=${applicant.id}", outsider))
+        assertEquals("NEW", otherView["state"].asText())
+        assertTrue(otherView.path("applicationId").isMissingNode || otherView.path("applicationId").isNull)
+        assertEquals(403, call("admin/web/partner-applications/$id", outsider).statusCode())
+
+        val pending = applications.findById(id).orElseThrow()
+        val reject = mapOf("reason" to "Internal reviewer note", "idempotencyKey" to UUID.randomUUID().toString(), "expectedApplicationUpdatedAt" to pending.updatedAt.toString())
+        assertEquals(403, call("admin/web/partner-applications/$id/reject", applicant, "POST", reject).statusCode())
+        assertEquals(200, call("admin/web/partner-applications/$id/reject", reviewer, "POST", reject).statusCode())
+        val rejected = call(vendorApplication, applicant)
+        assertEquals("REJECTED", tree(rejected)["state"].asText())
+        assertFalse(rejected.body().contains("Internal reviewer note"))
+        assertFalse(rejected.body().contains(reviewer.id!!))
+        val repeat = tree(vendorSubmit(applicant, vendorDetails + ("businessName" to "Different details")))
+        assertEquals(id, repeat["applicationId"].asText())
+        assertEquals("REJECTED", repeat["state"].asText())
+        assertEquals(listOf("SUBMIT", "REJECT"), operations.findTop50ByApplicationIdOrderByCreatedAtAsc(id).map { it.action })
+    }
+
+    @Test fun signedVendorApprovalPinsApplicantAndRequiresReauthenticationForNewShopScope() {
+        val reviewer = user(RoleCode.STAFF_MANAGER)
+        val applicant = user(RoleCode.CUSTOMER)
+        val other = user(RoleCode.CUSTOMER)
+        val userId = applicant.id!!
+        val device = DeviceBinding(UUID.randomUUID().toString(), AppSource.SEQUO_HUB, fcmToken = null)
+        val priorSession = assertNotNull(auth.issueTokensForExistingUser(userId, applicant.provider, device))
+        val submitted = call(vendorApplication, method = "POST", body = vendorDetails, token = priorSession.accessToken)
+        assertEquals(200, submitted.statusCode(), submitted.body())
+        val id = tree(submitted)["applicationId"].asText()
+        val application = applications.findById(id).orElseThrow()
+        val originalDetails = json.readValue(application.submittedJson, Map::class.java)
+        fun approval(details: Map<*, *>, revision: String) = mapOf("details" to details, "reason" to "Confirmed fixture application",
+            "idempotencyKey" to UUID.randomUUID().toString(), "expectedUserUpdatedAt" to revision, "expectedApplicationUpdatedAt" to application.updatedAt.toString())
+        val approvalPath = "admin/web/partner-applications/$id/approve"
+        val substituted = call(approvalPath, reviewer, "POST", approval(originalDetails + ("email" to other.email), other.updatedAt.toString()))
+        assertEquals(409, substituted.statusCode(), substituted.body())
+        assertEquals("partner_applicant_mismatch", tree(substituted)["code"].asText())
+        assertEquals(PartnerApplicationState.PENDING, applications.findById(id).orElseThrow().state)
+        assertEquals(setOf(RoleCode.CUSTOMER), users.findById(other.id!!).orElseThrow().roles)
+
+        applicant.email = "${UUID.randomUUID()}@fixture.invalid"
+        val updatedApplicant = users.saveAndFlush(applicant)
+        val staleContact = call(approvalPath, reviewer, "POST", approval(originalDetails, updatedApplicant.updatedAt.toString()))
+        assertEquals(409, staleContact.statusCode(), staleContact.body())
+        assertEquals("partner_applicant_mismatch", tree(staleContact)["code"].asText())
+
+        val currentDetails = originalDetails + ("email" to updatedApplicant.email)
+        val approved = call(approvalPath, reviewer, "POST", approval(currentDetails, updatedApplicant.updatedAt.toString()))
+        assertEquals(200, approved.statusCode(), approved.body())
+        assertEquals(userId, tree(approved)["userId"].asText())
+        val merchantId = tree(approved)["entityId"].asText()
+        assertEquals(401, call(vendorApplication, token = priorSession.accessToken).statusCode())
+        assertNull(auth.refreshTokens(priorSession.refreshToken, device.deviceId))
+
+        val nextSession = assertNotNull(auth.issueTokensForExistingUser(userId, applicant.provider, device))
+        val account = tree(call("auth/me", token = nextSession.accessToken))
+        assertTrue(account["roles"].any { it.asText() == "MERCHANT_OWNER" })
+        assertEquals(listOf(merchantId), account["merchantScopeIds"].map { it.asText() })
+        assertEquals(applicant.name, account["displayName"].asText())
+        val status = tree(call(vendorApplication, token = nextSession.accessToken))
+        assertEquals("APPROVED", status["state"].asText())
+        assertEquals(id, status["applicationId"].asText())
+        assertEquals(merchantId, status["approvedMerchantId"].asText())
+        assertEquals(vendorDetails["businessName"], status["businessName"].asText())
+        assertEquals("Lomé · Tokoin", status["area"].asText())
+        val store = call("merchant/store?merchantId=$merchantId", token = nextSession.accessToken)
+        assertEquals(200, store.statusCode(), store.body())
+        assertFalse(tree(store)["configured"].asBoolean())
+        assertEquals(listOf("SUBMIT", "APPROVE"), operations.findTop50ByApplicationIdOrderByCreatedAtAsc(id).map { it.action })
+    }
+
+    @Test fun directlyProvisionedVendorUsesExistingAccessWithoutSubmittingAnApplication() {
+        val reviewer = user(RoleCode.STAFF_MANAGER)
+        fun enroll(applicant: User): User {
+            val enrolled = call("admin/web/enrollment/merchants", reviewer, "POST", mapOf(
+                "userId" to applicant.id, "name" to "Fixture provisioned shop", "expectedUserUpdatedAt" to applicant.updatedAt.toString(),
+                "reason" to "Verified synthetic shop", "idempotencyKey" to UUID.randomUUID().toString(),
+            ))
+            assertEquals(200, enrolled.statusCode(), enrolled.body())
+            return users.findById(applicant.id!!).orElseThrow()
+        }
+        val applicant = user(RoleCode.MERCHANT_OWNER)
+        assertEquals("NEW", tree(call(vendorApplication, applicant))["state"].asText())
+        val current = enroll(applicant)
+        assertEquals("ALREADY_PROVISIONED", tree(call(vendorApplication, current))["state"].asText())
+        assertEquals("ALREADY_PROVISIONED", tree(vendorSubmit(current))["state"].asText())
+        assertNull(applications.findByKindAndApplicantUserId(PartnerKind.VENDOR, applicant.id!!))
+
+        val pending = user(RoleCode.MERCHANT_OWNER)
+        val pendingId = tree(vendorSubmit(pending))["applicationId"].asText()
+        val existing = enroll(pending)
+        assertEquals("ALREADY_PROVISIONED", tree(call(vendorApplication, existing))["state"].asText())
+        val application = applications.findById(pendingId).orElseThrow()
+        val approval = call("admin/web/partner-applications/$pendingId/approve", reviewer, "POST", mapOf(
+            "details" to json.readValue(application.submittedJson, Map::class.java), "reason" to "Stale review",
+            "idempotencyKey" to UUID.randomUUID().toString(), "expectedUserUpdatedAt" to existing.updatedAt.toString(),
+            "expectedApplicationUpdatedAt" to application.updatedAt.toString(),
+        ))
+        assertEquals(409, approval.statusCode(), approval.body())
+        assertEquals("partner_applicant_already_provisioned", tree(approval)["code"].asText())
+        assertEquals(1, auth.accountSession(existing).merchantScopeIds.size)
+    }
 
     @Test fun publicFormCorsIsAllowedWithoutOpeningPrivateReviewAccess() {
         fun preflight(origin: String) = client.send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/partner-applications")).method("OPTIONS", HttpRequest.BodyPublishers.noBody()).header("Origin", origin).header("Access-Control-Request-Method", "POST").header("Access-Control-Request-Headers", "content-type").build(), HttpResponse.BodyHandlers.ofString())

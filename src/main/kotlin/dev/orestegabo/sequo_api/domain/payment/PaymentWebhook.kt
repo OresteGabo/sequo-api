@@ -15,7 +15,9 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import org.springframework.context.ApplicationEventPublisher
+import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Query
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -93,6 +95,18 @@ class PaymentWebhookEventRecord(
 interface PaymentWebhookEventRepository : JpaRepository<PaymentWebhookEventRecord, String> {
     fun findByProviderAndEventId(provider: String, eventId: String): PaymentWebhookEventRecord?
     fun findTop100ByCheckoutIdOrderByReceivedAtDesc(checkoutId: String): List<PaymentWebhookEventRecord>
+
+    @Query("""
+        select e from PaymentWebhookEventRecord e
+        where e.reconciliationStatus in (
+            dev.orestegabo.sequo_api.domain.payment.PaymentWebhookReconciliationStatus.PENDING,
+            dev.orestegabo.sequo_api.domain.payment.PaymentWebhookReconciliationStatus.ERROR
+        )
+        and coalesce(e.reconciledAt, e.receivedAt) <= :readyBefore
+        order by coalesce(e.reconciledAt, e.receivedAt), e.receivedAt, e.id
+    """)
+    fun findReadyForReconciliation(readyBefore: Instant, pageable: Pageable): List<PaymentWebhookEventRecord>
+
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select e from PaymentWebhookEventRecord e where e.id = :id")
     fun lockForReconciliation(id: String): PaymentWebhookEventRecord?

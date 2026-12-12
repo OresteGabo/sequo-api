@@ -43,6 +43,7 @@ class AdminPartyChangeRecord(
 
 interface AdminPartyChangeRepository : JpaRepository<AdminPartyChangeRecord, String> {
     fun findByIdempotencyKey(idempotencyKey: String): AdminPartyChangeRecord?
+    fun existsByDomainAndEntityIdAndAction(domain: String, entityId: String, action: String): Boolean
     fun findTop50ByDomainAndEntityIdOrderByCreatedAtDesc(domain: String, entityId: String): List<AdminPartyChangeRecord>
 }
 

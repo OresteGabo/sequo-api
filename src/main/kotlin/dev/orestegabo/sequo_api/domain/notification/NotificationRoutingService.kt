@@ -57,6 +57,8 @@ class NotificationRoutingService {
             }
             NotificationEventType.MERCHANT_ACCEPTED_ORDER,
             NotificationEventType.MERCHANT_REJECTED_ORDER,
+            NotificationEventType.MERCHANT_CANCELLED_ORDER,
+            NotificationEventType.MERCHANT_CANCELLATION_REVIEW_REQUESTED,
             NotificationEventType.ORDER_PREPARING,
             NotificationEventType.RIDER_PICKED_UP,
             NotificationEventType.RIDER_ARRIVED,
@@ -75,7 +77,8 @@ class NotificationRoutingService {
                 addSupport(recipients, context)
                 addOperations(recipients, context)
             }
-            NotificationEventType.RIDER_MISSION_OFFERED -> addRiders(recipients, context)
+            NotificationEventType.RIDER_MISSION_OFFERED,
+            NotificationEventType.RIDER_MISSION_UPDATED -> addRiders(recipients, context)
             NotificationEventType.RIDER_ACCEPTED_MISSION -> {
                 addCustomer(recipients, context)
                 addMerchants(recipients, context)

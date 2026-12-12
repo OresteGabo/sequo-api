@@ -162,6 +162,7 @@ class CustomerReturnHttpTest @Autowired constructor(
         val eligibility = read("/api/returns/orders/${after.orderId}/eligibility", after.owner.token)
         assertFalse(eligibility["eligible"].asBoolean())
         assertEquals("return_window_expired", eligibility["code"].asText())
+        assertNoMerchantReturn(after)
     }
 
     @Test
@@ -182,6 +183,7 @@ class CustomerReturnHttpTest @Autowired constructor(
             assertEquals(400, result.statusCode(), result.body())
             assertEquals(expectedCode, json.readTree(result.body())["code"].asText())
             assertTrue(returns.findByOrderIdOrderByCreatedAtDesc(fixture.orderId).isEmpty())
+            assertNoMerchantReturn(fixture)
         }
         ReturnJourneyFixtures.relay(context)
         val manual = ReturnJourneyFixtures.order(context, deliveredAt, OrderProductCategory.Sensitive)
@@ -278,6 +280,13 @@ class CustomerReturnHttpTest @Autowired constructor(
         assertEquals(pin, restored["returnPin"].asText())
     }
 
+    private fun assertNoMerchantReturn(fixture: ReturnJourneyOrder) {
+        val merchantId = context.getBean(CustomerOrderLineRecordRepository::class.java)
+            .findByOrderIdOrderByLineIndexAsc(fixture.orderId).single().sellerId
+        val vendor = ReturnCustodyFixtures.actor(context, RoleCode.MERCHANT_OWNER, merchantId)
+        assertTrue(read("/api/returns/merchant?merchantId=$merchantId", vendor.token).isEmpty)
+    }
+
     private fun setTime(at: Instant) {
         Mockito.`when`(returnClock.instant()).thenReturn(at)
         Mockito.`when`(returnClock.zone).thenReturn(ZoneOffset.UTC)
@@ -301,7 +310,8 @@ internal object ReturnJourneyFixtures {
     private val client = HttpClient.newHttpClient()
 
     fun order(context: ApplicationContext, deliveredAt: Instant, category: OrderProductCategory = OrderProductCategory.GeneralGoods,
-        delivered: Boolean = true, route: OrderRoute = OrderRoute.FastDelivery, relayCategory: RelayParcelCategory? = null): ReturnJourneyOrder {
+        delivered: Boolean = true, route: OrderRoute = OrderRoute.FastDelivery, relayCategory: RelayParcelCategory? = null,
+        mixed: Boolean = false): ReturnJourneyOrder {
         val users = context.getBean(UserRepository::class.java)
         val user = users.save(User(email = "return-${UUID.randomUUID()}@fixture.invalid", provider = AuthProvider.EMAIL))
         val customerId = requireNotNull(user.id)
@@ -312,10 +322,23 @@ internal object ReturnJourneyFixtures {
             name = "Fixture return product", kind = CatalogProductKind.GenericSealedItem, basePriceCfa = 3000,
             category = if (category == OrderProductCategory.GenericSealedItem && relayCategory == RelayParcelCategory.Food) "grocery" else category.name.lowercase(),
             imageUrl = "https://fixture.invalid/approved.jpg"))
+        val photo = ProductPhotoEvidence.LiveCameraCapture(deliveredAt.toEpochMilli())
+        val paidLines = buildList {
+            add(OrderLineRequest(productId, merchantId, "Fixture return merchant", "Fixture return product", category,
+                1, 3000, photoEvidence = photo, relayCategory = relayCategory))
+            if (mixed) {
+                val secondShop = "second-return-shop-${UUID.randomUUID()}"
+                val secondProduct = "second-return-product-${UUID.randomUUID()}"
+                context.getBean(CommerceMerchantRepository::class.java).save(MerchantRecord(id = secondShop, name = "Fixture second shop"))
+                context.getBean(CommerceProductRepository::class.java).save(ProductRecord(id = secondProduct, merchantId = secondShop,
+                    name = "Fixture second product", kind = CatalogProductKind.GenericSealedItem, basePriceCfa = 2200,
+                    category = "general", imageUrl = "https://fixture.invalid/approved.jpg"))
+                add(OrderLineRequest(secondProduct, secondShop, "Fixture second shop", "Fixture second product",
+                    OrderProductCategory.GeneralGoods, 2, 2200, photoEvidence = photo, optionLabel = "Fixture two-pack"))
+            }
+        }
         val checkoutId = "return-checkout-${UUID.randomUUID()}"
-        val request = OrderProcessingRequest(checkoutId, customerId, OrderServiceLevel.Regular, route,
-            listOf(OrderLineRequest(productId, merchantId, "Fixture return merchant", "Fixture return product", category,
-                1, 3000, photoEvidence = ProductPhotoEvidence.LiveCameraCapture(deliveredAt.toEpochMilli()), relayCategory = relayCategory)),
+        val request = OrderProcessingRequest(checkoutId, customerId, OrderServiceLevel.Regular, route, paidLines,
             1.0, paymentProvider = SequoPaymentProviders.YasTogo, paymentReference = checkoutId)
         val processor = RegularOrderProcessor(PaymentProcessor(listOf(YasTogoPaymentMethod(validateHandler = {
             PaymentValidationResult.validated(it.paymentReference)

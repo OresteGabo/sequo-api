@@ -1,6 +1,8 @@
 package dev.orestegabo.sequo_api.domain.commerce
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
+import dev.orestegabo.sequo_api.api.ApiErrorResponse
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryModeChoice
 import dev.orestegabo.sequo_api.domain.order.HomeDeliveryDestination
@@ -15,13 +17,17 @@ import dev.orestegabo.sequo_api.domain.pricing.ScheduledDeliveryPricingService
 import dev.orestegabo.sequo_api.domain.routing.GeoPoint
 import dev.orestegabo.sequo_api.domain.routing.RoutingDistanceRequest
 import dev.orestegabo.sequo_api.domain.routing.StraightLineRoutingDistanceProvider
+import dev.orestegabo.sequo_api.domain.store.MerchantNotAcceptingOrders
 import dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitReview
 import dev.orestegabo.sequo_api.domain.subscription.SubscriptionDeliveryMode
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.http.CacheControl
+import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
@@ -109,7 +115,10 @@ class CartDeliveryQuoteService(
         val testCart = testOrders?.enabled == true && cart.items.isNotEmpty() && cart.items.all { testOrders.testProduct(it.product.id,it.product.merchantId) }
         val dispatchOrigin = requireNotNull(testOrders?.quoteOrigin(origin,testCart) ?: origin) { "Delivery estimates are unavailable." }
         require(cart.items.isNotEmpty()) { "Cart is empty." }
-        require(cart.items.all { it.available }) { "Remove or replace unavailable cart items." }
+        cart.items.firstOrNull { !it.available }?.let { item ->
+            item.unavailabilityCode?.let { throw CatalogPurchaseUnavailable(it, item.product.id, item.unavailableOptionIds) }
+            throw IllegalArgumentException("Remove or replace unavailable cart items.")
+        }
         val storeRevisions = merchantStores.quoteRevisions(cart.items.mapNotNull { it.product.merchantId })
         val relay = relayPointId?.let {
             require(dev.orestegabo.sequo_api.domain.relay.relayCategoriesAllowed(cart.items.map { item ->
@@ -159,8 +168,9 @@ class CartDeliveryQuoteService(
         val snapshot = listOf(
             destination, relay, selectedOption, orderPricing, meters, benefitReview.revisionContext, benefitReview.points.points, storeRevisions,
             cart.items.sortedBy { it.id }.map {
-                listOf(it.id, it.product, it.quantity, it.productTotalCfa, it.optionTotalCfa, it.selections,
+                val line = listOf(it.id, it.product, it.quantity, it.productTotalCfa, it.optionTotalCfa, it.selections,
                     it.bargainingThreadId, it.negotiatedPriceExpiresAt?.toString())
+                it.preparationNote?.let { note -> line + note } ?: line
             },
             welcomeCredit.pendingCheckoutId ?: welcomeCredit.lastFailedCheckoutId,
         )
@@ -205,4 +215,9 @@ class CartDeliveryQuoteController(private val quotes: CartDeliveryQuoteService) 
         @RequestParam(required = false) deliveryMode: String?,
         @RequestParam(defaultValue = "false") redeemLoyaltyPoints: Boolean,
     ) = authenticated(userId) { quotes.quote(it, addressId, relayPointId, deliveryMode, redeemLoyaltyPoints) }
+
+    @ExceptionHandler(MerchantNotAcceptingOrders::class)
+    internal fun storePaused(error: MerchantNotAcceptingOrders): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse("merchant_not_accepting_orders", requireNotNull(error.message)))
 }

@@ -40,6 +40,12 @@ class OrderController(
         require(request.lines.none { catalogProducts.existsById(it.productId) }) {
             "Use the basket quote and checkout endpoints for catalog products."
         }
+        require(request.lines.none { it.preparationNote != null }) {
+            "Use the basket checkout endpoint for food preparation notes."
+        }
+        require(request.lines.none { it.packingSnapshot != null }) {
+            "Use the basket checkout endpoint for packing selections."
+        }
         require(request.referralCreditCfa == 0 && !request.serviceLevel.isPrime) {
             "Use the authenticated basket quote and checkout endpoints for delivery benefits."
         }
@@ -49,12 +55,11 @@ class OrderController(
         val result = processor.process(secureRequest)
         
         return when (result) {
-            is OrderProcessingResult.AcceptedForFulfillment -> ResponseEntity.ok(
-                OrderFulfillmentResponse(
-                    processing = result,
-                    fulfillment = fulfillmentPersistence.persistAcceptedOrder(secureRequest, result),
-                )
-            )
+            is OrderProcessingResult.AcceptedForFulfillment -> {
+                val stored = fulfillmentPersistence.persistAcceptedOrder(secureRequest, result)
+                val customerDetails = checkNotNull(fulfillmentPersistence.getForCustomer(stored.order.id, userId))
+                ResponseEntity.ok(OrderFulfillmentResponse(result, customerDetails))
+            }
             is OrderProcessingResult.AwaitingPaymentValidation -> {
                 pendingPaymentCheckouts.recordAwaitingWebhook(secureRequest, result)
                 ResponseEntity.accepted().body(result)
