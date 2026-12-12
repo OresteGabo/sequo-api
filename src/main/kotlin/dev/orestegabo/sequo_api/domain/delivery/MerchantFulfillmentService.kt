@@ -4,17 +4,25 @@ import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.notification.NotificationEventType
 import dev.orestegabo.sequo_api.domain.notification.NotificationSeverity
 import dev.orestegabo.sequo_api.domain.notification.NotificationWorkflowEvent
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderLineRecordRepository
 import dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
+import dev.orestegabo.sequo_api.domain.order.OrderRoute
+import dev.orestegabo.sequo_api.domain.order.PaidOrderOption
+import dev.orestegabo.sequo_api.domain.order.readPaidLinePacking
+import dev.orestegabo.sequo_api.domain.order.readStoredPackingTree
+import dev.orestegabo.sequo_api.domain.platform.ProductMeasureUnit
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Duration
 import java.time.Instant
@@ -38,6 +46,8 @@ data class CreateMerchantSubOrderCommand(
         require(merchantNetCfa >= 0) { "merchantNetCfa must be non-negative." }
     }
 }
+
+enum class MerchantFulfillmentMode { HOME_DELIVERY, RELAY_PICKUP, SEQUO_CONSOLIDATION, CUSTOMER_PICKUP }
 
 data class MerchantSubOrderSnapshot(
     val id: String,
@@ -74,6 +84,10 @@ data class MerchantSubOrderSnapshot(
     val responseExpiryDisposition: String? = null,
     val responseDisposition: String? = null,
     val serverNow: Instant? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val fulfillmentMode: MerchantFulfillmentMode? = null,
+    val orderUnderReview: Boolean = false,
+    val testOrder: Boolean = false,
 )
 
 data class MerchantOrderLineSnapshot(
@@ -85,6 +99,13 @@ data class MerchantOrderLineSnapshot(
     val lineTotalCfa: Int,
     val optionLabel: String?,
     val productReference: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val preparationNote: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val measurementAmount: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val measurementUnit: ProductMeasureUnit? = null,
+    val selectedOptions: List<PaidOrderOption> = emptyList(),
 )
 
 data class MerchantFulfillmentSlaSnapshot(
@@ -123,6 +144,9 @@ class MerchantFulfillmentService(
     private val pendingCheckouts: PendingPaymentCheckoutRepository,
     private val workflow: MerchantFulfillmentWorkflow,
     private val publisher: ApplicationEventPublisher,
+    private val deliveryMissions: DeliveryMissionRepository,
+    private val handoffs: MerchantHandoffService,
+    private val merchantCancellations: MerchantCancellationRepository,
     private val sellerResponseSla: Duration = Duration.ofHours(24),
     private val packingSla: Duration = Duration.ofHours(48),
     private val references: PublicReferenceRegistry? = null,
@@ -144,7 +168,8 @@ class MerchantFulfillmentService(
         responseDeadlineEligible: Boolean = false,
     ): MerchantSubOrderSnapshot {
         val now = createdAt
-        val parent = orders.findById(command.orderId).orElse(null)
+        val parent = orders.lockForCompletion(command.orderId)
+        require(parent?.orderStatus != CustomerOrderStatus.CANCELLED) { "A cancelled order cannot receive a new merchant part." }
         val timed = responseDeadlineEligible && responsePolicy?.enabled == true && parent?.paymentStatus == PaymentValidationStatus.Validated &&
             parent.orderStatus == CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT
         val subOrder = MerchantSubOrder(
@@ -192,7 +217,7 @@ class MerchantFulfillmentService(
         val parentOrders = orders.findAllById(subOrders.map { it.orderId }.distinct()).associateBy { it.id }
         return subOrders.filter { subOrder ->
             val parent = parentOrders[subOrder.orderId]
-            parent?.paymentStatus == PaymentValidationStatus.Validated || (history && parent == null)
+            merchantCanReadPayment(parent?.paymentStatus, subOrder.status, history)
         }.map(::snapshot)
     }
 
@@ -201,6 +226,12 @@ class MerchantFulfillmentService(
         require(orderId.isNotBlank()) { "orderId cannot be blank." }
         return repository.findByOrderId(orderId).map(::snapshot)
     }
+
+    internal fun orderUnderReview(order: CustomerOrderRecord?): Boolean =
+        order?.orderStatus == CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT &&
+            order.paymentStatus == PaymentValidationStatus.Validated &&
+            (repository.existsByOrderIdAndResponseDisposition(order.id, MerchantResponseDeadlineService.OPERATIONS_REVIEW_REQUIRED) ||
+                merchantCancellations.existsByOrderIdAndOutcome(order.id, MerchantCancellationOutcome.REVIEW_REQUESTED))
 
     @Transactional(readOnly = true)
     fun sla(subOrderId: String, at: Instant = Instant.now()): MerchantFulfillmentSlaSnapshot? {
@@ -301,18 +332,37 @@ class MerchantFulfillmentService(
             occurredAt = occurredAt,
         )
 
-    @Transactional
-    fun confirmCourierHandoff(
-        subOrderId: String,
-        merchantId: String,
-        occurredAt: Instant? = null,
-    ): MerchantFulfillmentServiceResult =
-        transition(
-            subOrderId = subOrderId,
-            merchantId = merchantId,
-            event = MerchantFulfillmentEvent.CourierCollectsPackage,
-            occurredAt = occurredAt,
+    /** Legacy merchant clients can acknowledge custody already recorded by the authorized rider. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun confirmCourierHandoff(subOrderId: String, merchantId: String): MerchantFulfillmentServiceResult {
+        val handoff = when (val result = handoffs.get(subOrderId, merchantId)) {
+            is MerchantHandoffLookup.Found -> result.snapshot
+            MerchantHandoffLookup.NotFound -> return MerchantFulfillmentServiceResult.Rejected(
+                "merchant_sub_order_not_found", "A verified paid merchant sub-order was not found.",
+            )
+            MerchantHandoffLookup.Forbidden -> return MerchantFulfillmentServiceResult.Rejected(
+                "merchant_scope_mismatch", "This merchant cannot access this sub-order.",
+            )
+        }
+        if (handoff.mode == MerchantFulfillmentMode.CUSTOMER_PICKUP) return MerchantFulfillmentServiceResult.Rejected(
+            "customer_pickup_confirmation_required", "The customer confirms collection separately.",
         )
+        if (handoff.state == MerchantHandoffState.COLLECTED) {
+            val part = repository.findById(subOrderId).orElseThrow()
+            return MerchantFulfillmentServiceResult.Success(snapshot(part), "The assigned rider's custody receipt was already recorded.")
+        }
+        return when (handoff.reasonCode) {
+            "CANCELLATION_REVIEW" -> MerchantFulfillmentServiceResult.Rejected(
+                "merchant_cancellation_review_pending", "SEQUO is reviewing the cancellation request.",
+            )
+            "ORDER_INACTIVE" -> MerchantFulfillmentServiceResult.Rejected(
+                "order_not_paid_or_active", "A verified paid and active order is required for pickup.",
+            )
+            else -> MerchantFulfillmentServiceResult.Rejected(
+                "merchant_handoff_custody_required", "The assigned rider must first record pickup.",
+            )
+        }
+    }
 
     @Transactional
     fun reject(
@@ -333,7 +383,7 @@ class MerchantFulfillmentService(
             merchantId = merchantId,
             event = MerchantFulfillmentEvent.SellerRejects,
             occurredAt = occurredAt,
-            rejectionReason = reason,
+            rejectionReason = reason.trim(),
             actorUserId = actorUserId,
         )
     }
@@ -365,11 +415,36 @@ class MerchantFulfillmentService(
         }
 
         val effectiveAt = occurredAt ?: Instant.now()
-        if (event == MerchantFulfillmentEvent.SellerRejects && subOrder.responseDeadlineAt != null &&
-            subOrder.status == MerchantSubOrderStatus.REJECTED && subOrder.responseDisposition != null &&
-            subOrder.rejectionReason == rejectionReason) return MerchantFulfillmentServiceResult.Success(snapshot(subOrder), "Merchant refusal was already recorded.")
         if (subOrder.responseExpiredAt != null) return MerchantFulfillmentServiceResult.Rejected(
             "merchant_response_deadline_expired", "Merchant confirmation expired. Refresh the order and contact SEQUO if review is required.")
+        val alreadyApplied = when (event) {
+            MerchantFulfillmentEvent.SellerAccepts -> subOrder.acceptedAt != null
+            MerchantFulfillmentEvent.SellerStartsPreparing -> subOrder.preparingAt != null &&
+                subOrder.status in setOf(MerchantSubOrderStatus.PREPARING, MerchantSubOrderStatus.PACKED_READY,
+                    MerchantSubOrderStatus.HANDED_TO_COURIER)
+            MerchantFulfillmentEvent.SellerMarksPacked -> subOrder.packedReadyAt != null &&
+                subOrder.packageCount == packageCount &&
+                subOrder.status in setOf(MerchantSubOrderStatus.PACKED_READY, MerchantSubOrderStatus.HANDED_TO_COURIER)
+            MerchantFulfillmentEvent.CourierCollectsPackage -> subOrder.handedToCourierAt != null &&
+                subOrder.status == MerchantSubOrderStatus.HANDED_TO_COURIER
+            MerchantFulfillmentEvent.SellerRejects -> subOrder.status == MerchantSubOrderStatus.REJECTED &&
+                subOrder.rejectionReason?.trim() == rejectionReason
+            MerchantFulfillmentEvent.CustomerCancels -> subOrder.status == MerchantSubOrderStatus.CANCELLED
+        }
+        val isResponse = event == MerchantFulfillmentEvent.SellerAccepts || event == MerchantFulfillmentEvent.SellerRejects
+        if (order?.paymentStatus == PaymentValidationStatus.Validated && isResponse) {
+            // A timed-out client can recover a recorded response after the order advances or closes.
+            if (alreadyApplied) {
+                return MerchantFulfillmentServiceResult.Success(snapshot(subOrder), "Merchant action was already recorded.")
+            }
+            if (subOrder.status != MerchantSubOrderStatus.MERCHANT_PENDING ||
+                order.orderStatus != CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT
+            ) {
+                return MerchantFulfillmentServiceResult.Rejected(
+                    "merchant_response_conflict", "The order response changed. Refresh the order before responding.",
+                )
+            }
+        }
         if (order?.paymentStatus != PaymentValidationStatus.Validated ||
             order.orderStatus != CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT
         ) {
@@ -381,26 +456,18 @@ class MerchantFulfillmentService(
         if (responseDeadlines?.expireLocked(order, subOrder, effectiveAt) != null)
             return MerchantFulfillmentServiceResult.Rejected("merchant_response_deadline_expired",
                 "Merchant confirmation expired. The verified payment has not been refunded automatically.")
-        val alreadyApplied = when (event) {
-            MerchantFulfillmentEvent.SellerAccepts -> subOrder.acceptedAt != null &&
-                subOrder.status in setOf(MerchantSubOrderStatus.ACCEPTED, MerchantSubOrderStatus.PREPARING,
-                    MerchantSubOrderStatus.PACKED_READY, MerchantSubOrderStatus.HANDED_TO_COURIER)
-            MerchantFulfillmentEvent.SellerStartsPreparing -> subOrder.preparingAt != null &&
-                subOrder.status in setOf(MerchantSubOrderStatus.PREPARING, MerchantSubOrderStatus.PACKED_READY,
-                    MerchantSubOrderStatus.HANDED_TO_COURIER)
-            MerchantFulfillmentEvent.SellerMarksPacked -> subOrder.packedReadyAt != null &&
-                subOrder.packageCount == packageCount &&
-                subOrder.status in setOf(MerchantSubOrderStatus.PACKED_READY, MerchantSubOrderStatus.HANDED_TO_COURIER)
-            MerchantFulfillmentEvent.CourierCollectsPackage -> subOrder.handedToCourierAt != null &&
-                subOrder.status == MerchantSubOrderStatus.HANDED_TO_COURIER
-            MerchantFulfillmentEvent.SellerRejects -> subOrder.status == MerchantSubOrderStatus.REJECTED &&
-                subOrder.rejectionReason == rejectionReason
-            MerchantFulfillmentEvent.CustomerCancels -> subOrder.status == MerchantSubOrderStatus.CANCELLED
-        }
         if (alreadyApplied) {
             return MerchantFulfillmentServiceResult.Success(snapshot(subOrder), "Merchant action was already recorded.")
         }
 
+        if (!isResponse && merchantCancellations.existsBySubOrderIdAndOutcome(
+                subOrderId, MerchantCancellationOutcome.REVIEW_REQUESTED,
+            )
+        ) {
+            return MerchantFulfillmentServiceResult.Rejected(
+                "merchant_cancellation_review_pending", "SEQUO is reviewing this merchant's cancellation request.",
+            )
+        }
         val transition = workflow.transition(
             MerchantFulfillmentTransitionRequest(
                 currentStatus = subOrder.status.toWorkflowStatus(),
@@ -440,14 +507,23 @@ class MerchantFulfillmentService(
     private fun snapshot(subOrder: MerchantSubOrder): MerchantSubOrderSnapshot {
         val records = orderLines.findByOrderIdAndSellerIdOrderByLineIndexAsc(subOrder.orderId, subOrder.merchantId)
         val order = orders.findById(subOrder.orderId).orElse(null)
-        val payload = order?.checkoutId?.let { pendingCheckouts.findById(it).orElse(null)?.requestPayload }
-        val pendingLines = payload?.let { objectMapper.readTree(it).path("lines") }
+        val legacyLines by lazy {
+            order?.checkoutId?.let { pendingCheckouts.findById(it).orElse(null)?.requestPayload }
+                ?.let { objectMapper.readStoredPackingTree(it)?.path("lines") }
+        }
         val lines = records.map { line ->
-            val unitPrice = line.negotiatedUnitPriceCfa ?: line.unitPriceCfa
+            val packing = line.packingSnapshot?.let(objectMapper::readStoredPackingTree)?.readPaidLinePacking()
+            val optionLabel = line.optionLabel ?: legacyLines?.get(line.lineIndex)?.takeIf {
+                it.path("productId").textValue() == line.productId && it.path("sellerId").textValue() == line.sellerId
+            }?.path("optionLabel")?.textValue()
             MerchantOrderLineSnapshot(
-                line.id, line.productId, line.productName, line.quantity, unitPrice, unitPrice * line.quantity,
-                pendingLines?.get(line.lineIndex)?.path("optionLabel")?.takeIf { it.isTextual }?.asText(),
+                line.id, line.productId, line.productName, line.quantity, line.effectiveUnitPriceCfa, line.lineTotalCfa,
+                optionLabel,
                 productReference = references.referenceOrNull(PublicReferenceKind.PRODUCT, line.productId),
+                preparationNote = line.preparationNote,
+                measurementAmount = packing?.measurementAmount,
+                measurementUnit = packing?.measurementUnit,
+                selectedOptions = packing?.selectedOptions.orEmpty(),
             )
         }
         return subOrder.toSnapshot(references).copy(
@@ -456,6 +532,13 @@ class MerchantFulfillmentService(
             orderPaymentStatus = order?.paymentStatus,
             orderCreatedAt = order?.createdAt,
             deliveredAt = order?.deliveredAt,
+            orderUnderReview = orderUnderReview(order),
+            testOrder = order?.paymentReference?.let { dev.orestegabo.sequo_api.domain.testaccess.isNoFundsTestOrder(it) } == true,
+            fulfillmentMode = order?.merchantFulfillmentMode(
+                if (order.route == OrderRoute.FastDelivery && order.requiresConsolidation) {
+                    deliveryMissions.findByMerchantSubOrderId(requireNotNull(subOrder.id))?.destinationType
+                } else null,
+            ),
         )
     }
 
@@ -504,7 +587,12 @@ class MerchantFulfillmentService(
                         "title" to eventType.merchantFulfillmentTitle(),
                         "body" to if (event == MerchantFulfillmentEvent.SellerRejects && subOrder.responseDisposition != null)
                             order.customerFacingStatus else eventType.merchantFulfillmentBody(),
-                        "actionUrl" to "sequo://merchant/sub-orders/$subOrderId",
+                        "actionUrl" to when (eventType) {
+                            NotificationEventType.MERCHANT_ACCEPTED_ORDER,
+                            NotificationEventType.MERCHANT_REJECTED_ORDER,
+                            NotificationEventType.ORDER_PREPARING -> "sequo://orders/${order.id}"
+                            else -> "sequo://merchant/sub-orders/$subOrderId"
+                        },
                         "severity" to if (eventType == NotificationEventType.ORDER_READY_FOR_PICKUP) {
                             NotificationSeverity.ACTION_REQUIRED.name
                         } else {
@@ -599,6 +687,13 @@ class MerchantFulfillmentService(
     }
 }
 
+internal fun merchantCanReadPayment(
+    paymentStatus: PaymentValidationStatus?,
+    status: MerchantSubOrderStatus,
+    history: Boolean,
+): Boolean = paymentStatus == PaymentValidationStatus.Validated ||
+    (history && paymentStatus == null && status !in MerchantFulfillmentService.activeMerchantStatuses)
+
 private fun MerchantSubOrder.toSlaSnapshot(at: Instant): MerchantFulfillmentSlaSnapshot {
     val responseOverdue = status == MerchantSubOrderStatus.MERCHANT_PENDING &&
         (responseDeadlineAt ?: sellerResponseDueAt)?.isBefore(at) == true
@@ -641,7 +736,7 @@ private fun String.toEscalationReason(): MerchantFulfillmentEscalationReason =
         else -> MerchantFulfillmentEscalationReason.MANUAL_SUPPORT_REVIEW
     }
 
-private fun MerchantSubOrder.applyTransition(
+internal fun MerchantSubOrder.applyTransition(
     nextStatus: MerchantSubOrderStatus,
     event: MerchantFulfillmentEvent,
     packageCount: Int,
@@ -657,7 +752,7 @@ private fun MerchantSubOrder.applyTransition(
             this.packageCount = packageCount
             packedReadyAt = occurredAt
         }
-        MerchantFulfillmentEvent.CourierCollectsPackage -> handedToCourierAt = occurredAt
+        MerchantFulfillmentEvent.CourierCollectsPackage -> handedToCourierAt = handedToCourierAt ?: occurredAt
         MerchantFulfillmentEvent.SellerRejects -> this.rejectionReason = rejectionReason
         MerchantFulfillmentEvent.CustomerCancels -> Unit
     }
@@ -710,15 +805,17 @@ private fun MerchantSubOrder.toSnapshot(references: PublicReferenceRegistry? = n
         responseExpiredAt = responseExpiredAt,
         responseDisposition = responseDisposition,
         responseExpiryDisposition = responseDisposition.takeIf { responseExpiredAt != null },
-        responseState = when {
-            responseExpiredAt != null -> "EXPIRED"
-            status == MerchantSubOrderStatus.MERCHANT_PENDING -> if (responseDeadlineAt == null) "LEGACY_UNTIMED" else "PENDING"
-            status == MerchantSubOrderStatus.REJECTED -> "REJECTED"
-            status == MerchantSubOrderStatus.CANCELLED -> "CANCELLED"
-            else -> "ACCEPTED"
-        },
+        responseState = responseState(),
         serverNow = Instant.now(),
     )
+
+internal fun MerchantSubOrder.responseState(): String = when {
+    responseExpiredAt != null -> "EXPIRED"
+    status == MerchantSubOrderStatus.MERCHANT_PENDING -> if (responseDeadlineAt == null) "LEGACY_UNTIMED" else "PENDING"
+    status == MerchantSubOrderStatus.REJECTED -> "REJECTED"
+    status == MerchantSubOrderStatus.CANCELLED -> "CANCELLED"
+    else -> "ACCEPTED"
+}
 
 private fun MerchantSubOrderStatus.toWorkflowStatus(): MerchantFulfillmentStatus =
     when (this) {

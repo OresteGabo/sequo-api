@@ -3,6 +3,8 @@ package dev.orestegabo.sequo_api.domain.admin
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.commission.MerchantCommissionMerchantRepository
+import dev.orestegabo.sequo_api.domain.hub.AccountDeletionRequestRepository
+import dev.orestegabo.sequo_api.domain.hub.blocksAccountAccess
 import jakarta.persistence.*
 import org.springframework.boot.ApplicationArguments
 import org.springframework.boot.ApplicationRunner
@@ -80,7 +82,8 @@ class AdminUserAccessService(
     private val merchants: MerchantCommissionMerchantRepository,
     private val scopes: AdminAccessScopeRepository,
     private val changes: AdminAccessChangeRepository,
-    private val sessions: RefreshSessionRepository,
+    private val accessRevocation: AccountAccessRevocation,
+    private val deletionRequests: AccountDeletionRequestRepository,
     private val relayPoints: dev.orestegabo.sequo_api.domain.relay.RelayPointRepository,
     private val entityManager: EntityManager,
 ) {
@@ -105,10 +108,13 @@ class AdminUserAccessService(
         authorizePersonnelTarget(actor, target, requirePersonnel = true)
         replay(command)?.let { return AdminPartyMutationDto(userDto(target), changeDto(it)) }
         fresh(target.updatedAt, command.expected)
+        if (active && status.canAuthenticate() && deletionRequests.blocksAccountAccess(id)) {
+            conflict("account_deletion_access_blocked", "A deletion request blocks this account's access.")
+        }
         if (!active || !status.canAuthenticate()) { protectLastSuper(target); protectOwners(target); protectRelayOperator(target) }
         val before = accessValue(target)
         target.active = active; target.status = status
-        invalidate(target)
+        accessRevocation.invalidate(target)
         val at = tick(global, target.updatedAt)
         val operation = append(command, before, accessValue(target), at)
         return AdminPartyMutationDto(userDto(target), changeDto(operation))
@@ -132,7 +138,7 @@ class AdminUserAccessService(
         }
         val before = roleValue(target)
         if (grant) target.roles.add(role) else target.roles.remove(role)
-        invalidate(target)
+        accessRevocation.invalidate(target)
         val operation = append(command, before, roleValue(target), tick(global, target.updatedAt))
         return AdminPartyMutationDto(userDto(target), changeDto(operation))
     }
@@ -161,7 +167,7 @@ class AdminUserAccessService(
         record.active = active; record.updatedAt = at
         memberships.saveAndFlush(record)
         scopes.save(AdminAccessScopeRecord(scopeId, at))
-        invalidate(target)
+        accessRevocation.invalidate(target)
         val operation = append(command, before, "merchant=$merchantId;role=$role;active=$active", at)
         return AdminPartyMutationDto(requireNotNull(this.merchant(merchantId)), changeDto(operation))
     }
@@ -210,18 +216,6 @@ class AdminUserAccessService(
                 users.findById(membership.userId).orElse(null)?.let { it.active && it.status.canAuthenticate() && RoleCode.MERCHANT_OWNER in it.roles } == true
         }
         if (!another) conflict("sole_owner_review_required", "Add another active, authorized merchant owner before removing this owner's access. The merchant ownership identity is not changed here.")
-    }
-    private fun invalidate(user: User) {
-        val now = Instant.now()
-        user.updatedAt = maxOf(now.truncatedTo(ChronoUnit.MICROS), user.updatedAt.plusNanos(1000))
-        users.saveAndFlush(user)
-        val id = requireNotNull(user.id)
-        check(users.rotateAuthorizationVersion(id, UUID.randomUUID().toString()) == 1)
-        entityManager.refresh(user)
-        entityManager.createQuery("update UserDevice d set d.revokedAt = :at where d.userId = :userId and d.revokedAt is null")
-            .setParameter("at", now).setParameter("userId", id).executeUpdate()
-        sessions.findAllByUserIdAndRevokedAtIsNull(id).forEach { it.revokedAt = now }
-        // Version enforcement covers every access token, independently of whether it has a session ID.
     }
     private data class Command(val domain: String, val user: String, val merchant: String?, val action: String, val actor: String, val reason: String, val expected: Instant, val key: String, val hash: String)
     private fun command(domain: String, user: String, merchant: String?, action: String, actor: String, value: String, reason: String?, expected: Instant?, key: String?): Command {

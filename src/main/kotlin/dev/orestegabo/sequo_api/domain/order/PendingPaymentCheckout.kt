@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.order
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.payment.PaymentProviderId
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationResult
@@ -29,7 +30,9 @@ import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
 import jakarta.persistence.Table
 import dev.orestegabo.sequo_api.domain.auth.User
 import java.time.Instant
+import org.springframework.data.domain.PageRequest
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
@@ -62,12 +65,35 @@ class PendingPaymentCheckoutRecord(
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant,
     @Column(name = "completed_at") var completedAt: Instant? = null,
     @Column(name = "provider_reference") var providerReference: String? = null,
+    @Column(name = "welcome_credit_applied_cfa", nullable = false) val welcomeCreditAppliedCfa: Int = 0,
 )
 
 interface PendingPaymentCheckoutRepository : JpaRepository<PendingPaymentCheckoutRecord, String> {
     fun findByStatus(status: PendingPaymentCheckoutStatus): List<PendingPaymentCheckoutRecord>
     fun findByCheckoutIdAndCustomerId(checkoutId: String, customerId: String): PendingPaymentCheckoutRecord?
     fun findByCustomerIdOrderByCreatedAtDesc(customerId: String): List<PendingPaymentCheckoutRecord>
+    fun findFirstByCustomerIdAndWelcomeCreditAppliedCfaGreaterThanAndStatusOrderByCreatedAtDesc(
+        customerId: String,
+        welcomeCreditAppliedCfa: Int,
+        status: PendingPaymentCheckoutStatus,
+    ): PendingPaymentCheckoutRecord?
+    fun findFirstByCustomerIdAndWelcomeCreditAppliedCfaGreaterThanAndStatusInOrderByCreatedAtDesc(
+        customerId: String,
+        welcomeCreditAppliedCfa: Int,
+        statuses: Collection<PendingPaymentCheckoutStatus>,
+    ): PendingPaymentCheckoutRecord?
+    @Query("""
+        select count(p) > 0 from PendingPaymentCheckoutRecord p
+        where p.customerId = :customerId and p.status = :status
+          and substring(p.paymentReference, 1, length(:testPaymentPrefix)) <> :testPaymentPrefix
+          and substring(p.paymentReference, 1, length(:sandboxPaymentPrefix)) <> :sandboxPaymentPrefix
+    """)
+    fun hasPendingRealPayment(
+        customerId: String,
+        status: PendingPaymentCheckoutStatus,
+        testPaymentPrefix: String,
+        sandboxPaymentPrefix: String,
+    ): Boolean
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from PendingPaymentCheckoutRecord p where p.checkoutId = :checkoutId")
@@ -128,12 +154,15 @@ class PendingPaymentCheckoutService(
             createdAt = now,
             updatedAt = now,
             completedAt = now.takeUnless { status == PendingPaymentCheckoutStatus.AWAITING_WEBHOOK },
+            welcomeCreditAppliedCfa = pricing.welcomeCreditAppliedCfa,
         ))
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = [Exception::class])
-    fun reconcile(event: PaymentWebhookAcceptedEvent): PaymentReconciliationResult {
+    fun reconcile(event: PaymentWebhookAcceptedEvent, readyBefore: Instant? = null): PaymentReconciliationResult {
         val receipt = events.lockForReconciliation("${event.provider.value}:${event.eventId}")
             ?: return PaymentReconciliationResult.Ignored("verified_receipt_not_found")
+        if (readyBefore != null && (receipt.reconciledAt ?: receipt.receivedAt).isAfter(readyBefore))
+            return PaymentReconciliationResult.Ignored("verified_receipt_not_due")
         if (receipt.reconciliationStatus == PaymentWebhookReconciliationStatus.LEGACY_REVIEW_REQUIRED)
             return PaymentReconciliationResult.Ignored("legacy_event_review_required")
         val canonical = receipt.toAcceptedEvent()
@@ -163,8 +192,7 @@ class PendingPaymentCheckoutService(
 
     private fun existingFulfillment(checkoutId: String): PersistedOrderFulfillment? {
         val stored = orders.findByCheckoutId(checkoutId) ?: return null
-        val details = fulfillmentPersistence.getForCustomer(stored.id, stored.customerId) ?: return null
-        return PersistedOrderFulfillment(details.order, details.lines, details.pricingSnapshot, details.merchantSubOrders)
+        return fulfillmentPersistence.loadPersisted(stored)
     }
 
     private fun reconcileVerified(event: PaymentWebhookAcceptedEvent): PaymentReconciliationResult {
@@ -248,14 +276,31 @@ class PendingPaymentCheckoutService(
 class PaymentWebhookReconciliationListener(
     private val pendingPaymentCheckouts: PendingPaymentCheckoutService,
     private val failureRecorder: PaymentReconciliationFailureRecorder,
+    private val receipts: PaymentWebhookEventRepository,
 ) {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-    fun onPaymentWebhookAccepted(event: PaymentWebhookAcceptedEvent) {
+    fun onPaymentWebhookAccepted(event: PaymentWebhookAcceptedEvent) = reconcileSafely(event)
+
+    @Scheduled(
+        initialDelayString = "\${sequo.payments.reconciliation.fixed-delay-ms:30000}",
+        fixedDelayString = "\${sequo.payments.reconciliation.fixed-delay-ms:30000}",
+    )
+    fun recoverVerifiedReceipts() = recoverVerifiedReceipts(Instant.now())
+
+    internal fun recoverVerifiedReceipts(at: Instant) {
+        // Give the after-commit listener time to run. The locked recheck also skips a receipt
+        // another worker recently attempted, even if both workers selected it.
+        val readyBefore = at.minusSeconds(30)
+        receipts.findReadyForReconciliation(readyBefore, PageRequest.of(0, 32)).forEach {
+            reconcileSafely(it.toAcceptedEvent(), readyBefore)
+        }
+    }
+
+    private fun reconcileSafely(event: PaymentWebhookAcceptedEvent, readyBefore: Instant? = null) {
         try {
-            pendingPaymentCheckouts.reconcile(event)
+            pendingPaymentCheckouts.reconcile(event, readyBefore)
         } catch (_: Exception) {
-            // Receipt acceptance is durable already. Keep a safe processing outcome visible and
-            // allow the same verified provider event to retry without exposing exception details.
+            // Keep the durable verified receipt available for retry without exposing payment evidence.
             failureRecorder.record(event)
         }
     }
@@ -293,6 +338,10 @@ data class PendingOrderLineRequestPayload(
     val optionLabel: String? = null,
     val relayCategory: dev.orestegabo.sequo_api.domain.relay.RelayParcelCategory? = null,
     val bargainingLockId: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val preparationNote: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val packingSnapshot: PaidOrderLinePacking? = null,
 )
 
 private fun OrderProcessingRequest.toPendingPayload() = PendingOrderProcessingRequestPayload(
@@ -333,6 +382,8 @@ private fun OrderLineRequest.toPendingPayload() = PendingOrderLineRequestPayload
     selections = selections,
     optionLabel = optionLabel,
     relayCategory = relayCategory,
+    preparationNote = preparationNote,
+    packingSnapshot = packingSnapshot,
 )
 
 private fun PendingOrderProcessingRequestPayload.toRequest() = OrderProcessingRequest(
@@ -365,6 +416,8 @@ private fun PendingOrderLineRequestPayload.toRequest() = OrderLineRequest(
     selections = selections,
     optionLabel = optionLabel,
     relayCategory = relayCategory,
+    preparationNote = preparationNote,
+    packingSnapshot = packingSnapshot,
     photoEvidence = when (photoEvidenceType) {
         "LIVE_CAMERA_CAPTURE" -> ProductPhotoEvidence.LiveCameraCapture(capturedAtEpochMillis ?: 0)
         "GENERIC_CATALOG_IMAGE" -> ProductPhotoEvidence.GenericCatalogImage
@@ -397,6 +450,8 @@ internal fun ObjectMapper.readPendingRequest(payload: String): OrderProcessingRe
                 capturedAtEpochMillis = line.optionalLong("capturedAtEpochMillis"),
                 relayCategory = line.path("relayCategory").takeIf { it.isTextual }?.asText()?.let { dev.orestegabo.sequo_api.domain.relay.RelayParcelCategory.valueOf(it) },
                 optionLabel = line.path("optionLabel").takeIf { it.isTextual }?.asText(),
+                preparationNote = line.path("preparationNote").takeIf { it.isTextual }?.asText(),
+                packingSnapshot = line.get("packingSnapshot")?.readPaidLinePacking(),
                 selections = line.path("selections").map { selection ->
                     FoodCustomizationSelection(selection.requiredText("groupId"), selection.path("optionIds").map { it.asText() }.toSet())
                 },
@@ -434,6 +489,7 @@ internal fun ObjectMapper.readPricingSnapshot(payload: String): OrderPricingSnap
             loyaltyDiscountCfa = delivery.path("loyaltyDiscountCfa").asInt(0),
         ),
         totalCfa = root.requiredInt("totalCfa"),
+        welcomeCreditAppliedCfa = root.optionalInt("welcomeCreditAppliedCfa") ?: 0,
     )
 }
 

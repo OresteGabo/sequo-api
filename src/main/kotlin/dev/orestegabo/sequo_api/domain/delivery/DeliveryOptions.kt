@@ -1,8 +1,8 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
 import com.fasterxml.jackson.databind.ObjectMapper
-import dev.orestegabo.sequo_api.domain.platform.CustomerSubscriptionRepository
-import dev.orestegabo.sequo_api.domain.platform.CustomerSubscriptionStatus
+import dev.orestegabo.sequo_api.domain.pricing.ScheduledDeliveryItemCharge
+import dev.orestegabo.sequo_api.domain.pricing.ScheduledDeliveryPricingBreakdown
 import java.time.Instant
 import org.springframework.core.env.Environment
 import org.springframework.stereotype.Service
@@ -10,12 +10,22 @@ import org.springframework.stereotype.Service
 enum class DeliveryModeChoice { EXPRESS, CLASSIC, DEFERRED }
 
 data class DeliveryModeOffer(val id: DeliveryModeChoice, val missionMode: DeliveryMissionRecordMode,
-    val etaMinMinutes: Int, val etaMaxMinutes: Int, val zoneId: String, val deliveryFeeCfa: Int)
+    val etaMinMinutes: Int, val etaMaxMinutes: Int, val zoneId: String, val deliveryFeeCfa: Int,
+    val scheduledPricing: ScheduledDeliveryPricingBreakdown? = null)
 
 fun readDeliveryModeOffer(payload: String): DeliveryModeOffer {
     val n = ObjectMapper().readTree(payload)
+    val scheduled = n.path("scheduledPricing").takeIf { it.isObject }?.let { pricing ->
+        ScheduledDeliveryPricingBreakdown(
+            pricing["distanceBaseFeeCfa"].asInt(), pricing["distanceFeeCfa"].asInt(),
+            pricing["standardWeightGrams"].asLong(), pricing["chargedWeightGrams"].asLong(), pricing["weightFeeCfa"].asInt(),
+            pricing["specialItems"].map {
+                ScheduledDeliveryItemCharge(it["cartItemId"].asText(), it["productId"].asText(), it["quantity"].asInt(), it["unitFeeCfa"].asInt())
+            },
+        )
+    }
     return DeliveryModeOffer(DeliveryModeChoice.valueOf(n["id"].asText()), DeliveryMissionRecordMode.valueOf(n["missionMode"].asText()),
-        n["etaMinMinutes"].asInt(), n["etaMaxMinutes"].asInt(), n["zoneId"].asText(), n["deliveryFeeCfa"].asInt())
+        n["etaMinMinutes"].asInt(), n["etaMaxMinutes"].asInt(), n["zoneId"].asText(), n["deliveryFeeCfa"].asInt(), scheduled)
 }
 
 @Service

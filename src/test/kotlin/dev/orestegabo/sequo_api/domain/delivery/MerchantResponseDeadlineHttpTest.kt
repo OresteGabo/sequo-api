@@ -1,7 +1,9 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
 import dev.orestegabo.sequo_api.support.assertPersistentJsonEquals
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.sun.net.httpserver.HttpServer
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
@@ -19,16 +21,24 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import java.net.InetSocketAddress
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.*
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
     "spring.datasource.url=jdbc:h2:mem:merchant_response_deadlines;DB_CLOSE_DELAY=-1",
-    "spring.jpa.hibernate.ddl-auto=validate", "spring.flyway.enabled=true",
     "sequo.merchant-fulfillment.response-deadline.scheduler.enabled=false",
 ])
 class MerchantResponseDeadlineHttpTest @Autowired constructor(
@@ -53,6 +63,23 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
     private val jdbc: JdbcTemplate,
     private val limiter: InMemoryRateLimiter,
 ) {
+    companion object {
+        @JvmStatic @DynamicPropertySource
+        fun isolatedPostgres(registry: DynamicPropertyRegistry) {
+            val url = System.getenv("SEQUO_MERCHANT_RESPONSE_TEST_URL") ?: return
+            require(url.matches(Regex("jdbc:postgresql://127\\.0\\.0\\.1:[0-9]+/sequo_response_fixture_[a-z0-9_]+"))) {
+                "Use a disposable local merchant response fixture database."
+            }
+            registry.add("spring.datasource.url") { url }
+            registry.add("spring.datasource.username") { "sequo_fixture" }
+            registry.add("spring.datasource.password") { "" }
+            registry.add("spring.datasource.driver-class-name") { "org.postgresql.Driver" }
+            registry.add("spring.jpa.database-platform") { "org.hibernate.dialect.PostgreSQLDialect" }
+            registry.add("spring.jpa.hibernate.ddl-auto") { "validate" }
+            registry.add("spring.flyway.enabled") { "true" }
+        }
+    }
+
     @LocalServerPort private var port = 0
     private val json = ObjectMapper()
     @BeforeEach fun resetLimiter() { limiter.resetForTests() }
@@ -250,7 +277,13 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
         assertPersistentJsonEquals(refused["updatedAt"], json.readTree(repeated.body())["updatedAt"])
         assertEquals(1, events.findByOrderIdOrderByCreatedAtAsc(fixture.orderId).count { it.eventType == CustomerOrderEventType.MERCHANT_RESPONSE_REJECTED })
         val changed = json.writeValueAsString(mapOf("merchantId" to row.merchantId, "reason" to "Changed refusal."))
-        assertEquals(400, call("POST", path, fixture.owners.single(), changed).statusCode())
+        val conflict = call("POST", path, fixture.owners.single(), changed)
+        assertEquals(409, conflict.statusCode())
+        assertEquals("merchant_response_conflict", json.readTree(conflict.body()).path("code").asText())
+        val sameReason = json.writeValueAsString(mapOf("merchantId" to row.merchantId, "reason" to "  Cannot fulfil this order.  "))
+        val normalized = call("POST", path, fixture.owners.single(), sameReason)
+        assertEquals(200, normalized.statusCode())
+        assertPersistentJsonEquals(refused.path("updatedAt"), json.readTree(normalized.body()).path("updatedAt"))
     }
 
     @Test fun partialRefusalPreservesAcceptedWorkAndBlocksFurtherReadinessDispatch() {
@@ -270,6 +303,30 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
         assertEquals(PaymentValidationStatus.Validated, parent.paymentStatus)
         assertTrue(parent.customerFacingStatus.contains("was refused; SEQUO review"))
         assertTrue(dispatch.dispatchReadySubOrders().createdMissions.none { it.orderId == fixture.orderId })
+        val history = read("/api/orders", fixture.customer).single()
+        assertEquals("ACCEPTED_FOR_FULFILLMENT", history.path("order").path("orderStatus").asText())
+        assertTrue(history.path("orderUnderReview").asBoolean())
+        assertEquals(setOf("PACKED_READY", "REJECTED"), history.path("merchantSubOrders").map { it.path("status").asText() }.toSet())
+        assertTrue(history.path("merchantSubOrders").none { it.has("rejectionReason") })
+        assertEquals("NOT_RECORDED", history.path("refundStatus").asText())
+        val ownPart = read("/api/merchant/sub-orders/${confirmed.id}", fixture.owners[0])
+        assertTrue(ownPart.path("orderUnderReview").asBoolean())
+        assertEquals("PACKED_READY", ownPart.path("status").asText())
+        assertFalse(ownPart.toString().contains(declined.merchantId))
+        assertEquals(403, call("GET", "/api/merchant/sub-orders/${declined.id}", fixture.owners[0]).statusCode())
+        assertTrue(history.path("timeline").any { it.path("eventType").asText() == "MERCHANT_RESPONSE_REJECTED" })
+        dispatchCustomerNotifications()
+        val notice = buyerNotices(fixture).single { it.path("eventType").asText() == "MERCHANT_REJECTED_ORDER" }
+        assertEquals("sequo://orders/${fixture.orderId}", notice.path("actionUrl").asText())
+        val payload = json.readTree(notice.path("payload").asText()) as com.fasterxml.jackson.databind.node.ObjectNode
+        assertEquals("OPERATIONS_REVIEW_REQUIRED", payload.path("responseDisposition").asText())
+        assertFalse(payload.has("rejectionReason"))
+        val noticeId = notice.path("id").asText()
+        // Simulate an inbox record already persisted before the buyer projection changed.
+        jdbc.update("update notification_messages set payload = ? where id = ?",
+            payload.put("rejectionReason", "Legacy internal refusal note").toString(), noticeId)
+        val legacyRead = read("/api/notifications/inbox/$noticeId?appFamily=SEQUO_CUSTOMER", fixture.customer)
+        assertFalse(json.readTree(legacyRead.path("payload").asText()).has("rejectionReason"))
         assertEquals(1, events.findByOrderIdOrderByCreatedAtAsc(fixture.orderId).count { it.eventType == CustomerOrderEventType.MERCHANT_RESPONSE_REJECTED })
     }
 
@@ -277,11 +334,20 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
         val fixture = paidOrder()
         val row = fixture.parts.single()
         val gate = CountDownLatch(1)
-        val accept = CompletableFuture.supplyAsync { gate.await(); service.accept(row.id, row.merchantId) }
-        val refuse = CompletableFuture.supplyAsync { gate.await(); service.reject(row.id, row.merchantId, "Cannot fulfil") }
+        val path = "/api/merchant/sub-orders/${row.id}"
+        val owner = fixture.owners.single()
+        val accept = CompletableFuture.supplyAsync {
+            gate.await()
+            call("POST", "$path/accept", owner, """{"merchantId":"${row.merchantId}"}""")
+        }
+        val refuse = CompletableFuture.supplyAsync {
+            gate.await()
+            call("POST", "$path/reject", owner, """{"merchantId":"${row.merchantId}","reason":"Cannot fulfil"}""")
+        }
         gate.countDown()
         val results = listOf(accept.join(), refuse.join())
-        assertEquals(1, results.count { it is MerchantFulfillmentServiceResult.Success })
+        assertEquals(listOf(200, 409), results.map { it.statusCode() }.sorted())
+        assertEquals("merchant_response_conflict", json.readTree(results.single { it.statusCode() == 409 }.body()).path("code").asText())
         val stored = service.get(row.id)!!
         val parent = orders.findById(fixture.orderId).orElseThrow()
         if (stored.status == MerchantSubOrderStatus.ACCEPTED) {
@@ -294,6 +360,118 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
         }
         assertEquals(PaymentValidationStatus.Validated, parent.paymentStatus)
     }
+
+    @Test fun committedAcceptWithLostReplyIsRecoverableAndDoesNotNotifyTwice() {
+        val fixture = paidOrder()
+        val row = fixture.parts.single()
+        val owner = fixture.owners.single()
+        val path = "/api/merchant/sub-orders/${row.id}"
+        val body = """{"merchantId":"${row.merchantId}"}"""
+        val proxy = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val actualStatus = CompletableFuture<Int>()
+        val releaseProxy = CountDownLatch(1)
+        proxy.createContext("/accept") { exchange ->
+            try {
+                val forwarded = exchange.requestBody.readBytes().decodeToString()
+                actualStatus.complete(call("POST", "$path/accept", owner, forwarded).statusCode())
+                // The real API has answered the proxy. This client receives no response headers.
+                releaseProxy.await(10, TimeUnit.SECONDS)
+            } catch (failure: Exception) {
+                actualStatus.completeExceptionally(failure)
+            } finally {
+                exchange.close()
+            }
+        }
+        proxy.start()
+        try {
+            val request = HttpRequest.newBuilder(URI("http://127.0.0.1:${proxy.address.port}/accept"))
+                .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString(body)).build()
+            assertFailsWith<HttpTimeoutException> {
+                HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.discarding())
+            }
+            assertEquals(200, actualStatus.get(8, TimeUnit.SECONDS))
+        } finally {
+            releaseProxy.countDown()
+            proxy.stop(0)
+        }
+        val accepted = read(path, owner)
+        assertEquals("ACCEPTED", accepted.path("status").asText())
+        assertTrue(Instant.parse(accepted.path("acceptedAt").asText()) < row.responseDeadlineAt!!)
+        val replays = List(2) { CompletableFuture.supplyAsync { call("POST", "$path/accept", owner, body) } }
+        replays.map { it.join() }.forEach { response ->
+            assertEquals(200, response.statusCode())
+            assertPersistentJsonEquals(accepted.path("acceptedAt"), json.readTree(response.body()).path("acceptedAt"))
+        }
+        assertEquals(200, call("POST", "$path/start-preparation", owner, body).statusCode())
+        assertEquals(200, call("POST", "$path/mark-packed", owner, """{"merchantId":"${row.merchantId}","packageCount":1}""").statusCode())
+        val packedReplay = call("POST", "$path/accept", owner, body)
+        assertEquals(200, packedReplay.statusCode())
+        assertEquals("PACKED_READY", json.readTree(packedReplay.body()).path("status").asText())
+        dispatchCustomerNotifications()
+        val acceptedNotice = buyerNotices(fixture).single { it.path("eventType").asText() == "MERCHANT_ACCEPTED_ORDER" }
+        assertEquals("sequo://orders/${fixture.orderId}", acceptedNotice.path("actionUrl").asText())
+        assertEquals("Validated", read("/api/orders", fixture.customer).single().path("order").path("paymentStatus").asText())
+    }
+
+    @Test fun buyerHistoryAndNotificationsKeepRefusalExpiryAndOtherCancellationDistinct() {
+        val refused = paidOrder()
+        val expired = paidOrder()
+        val manuallyCancelled = paidOrder()
+        val row = refused.parts.single()
+        val owner = refused.owners.single()
+        val path = "/api/merchant/sub-orders/${row.id}/reject"
+        for (invalidReason in listOf("", "   ")) {
+            val invalid = call("POST", path, owner, json.writeValueAsString(mapOf("merchantId" to row.merchantId, "reason" to invalidReason)))
+            assertEquals(400, invalid.statusCode())
+            assertEquals("MERCHANT_PENDING", read("/api/merchant/sub-orders/${row.id}", owner).path("status").asText())
+        }
+        val refusal = call("POST", path, owner, """{"merchantId":"${row.merchantId}","reason":"Cannot fulfil"}""")
+        assertEquals(200, refusal.statusCode())
+        val missed = expired.parts.single()
+        assertIs<MerchantFulfillmentServiceResult.Rejected>(service.reject(missed.id, missed.merchantId, "Too late", missed.responseDeadlineAt!!))
+        // Historical manual cancellation fixture, without any merchant response event.
+        orders.findById(manuallyCancelled.orderId).orElseThrow().also {
+            it.orderStatus = CustomerOrderStatus.CANCELLED
+            it.customerFacingStatus = "Cancelled by Sequo operations in fixture history."
+            orders.saveAndFlush(it)
+        }
+        parts.findById(manuallyCancelled.parts.single().id).orElseThrow().also {
+            it.status = MerchantSubOrderStatus.CANCELLED
+            parts.saveAndFlush(it)
+        }
+        fun history(fixture: Fixture): Set<String> {
+            val detail = read("/api/orders", fixture.customer).single()
+            assertEquals("CANCELLED", detail.path("order").path("orderStatus").asText())
+            assertEquals("Validated", detail.path("order").path("paymentStatus").asText())
+            return detail.path("timeline").map { it.path("eventType").asText() }.filter { it.startsWith("MERCHANT_RESPONSE_") }.toSet()
+        }
+        assertEquals(setOf("MERCHANT_RESPONSE_REJECTED"), history(refused))
+        assertEquals(setOf("MERCHANT_RESPONSE_EXPIRED"), history(expired))
+        assertTrue(history(manuallyCancelled).isEmpty())
+        assertEquals("CANCELLED", read("/api/merchant/sub-orders/${manuallyCancelled.parts.single().id}",
+            manuallyCancelled.owners.single()).path("responseState").asText())
+        assertEquals(404, call("GET", "/api/orders/${refused.orderId}", expired.customer).statusCode())
+        dispatchCustomerNotifications()
+        val refusalNotice = buyerNotices(refused).single { it.path("eventType").asText() == "MERCHANT_REJECTED_ORDER" }
+        assertEquals("sequo://orders/${refused.orderId}", refusalNotice.path("actionUrl").asText())
+        val refusalData = json.readTree(refusalNotice.path("payload").asText())
+        assertEquals("ORDER_CANCELLED", refusalData.path("responseDisposition").asText())
+        assertTrue(refusalData.path("responseExpiredAt").isMissingNode)
+        val expiryNotice = buyerNotices(expired).single { it.path("eventType").asText() == "MERCHANT_SLA_WARNING" }
+        assertEquals("sequo://orders/${expired.orderId}", expiryNotice.path("actionUrl").asText())
+        val expiryData = json.readTree(expiryNotice.path("payload").asText())
+        assertEquals("ORDER_CANCELLED", expiryData.path("disposition").asText())
+        assertEquals(missed.responseDeadlineAt, Instant.parse(expiryData.path("responseExpiredAt").asText()))
+        assertTrue(buyerNotices(manuallyCancelled).none {
+            it.path("eventType").asText() in setOf("MERCHANT_REJECTED_ORDER", "MERCHANT_SLA_WARNING")
+        })
+    }
+
+    private fun dispatchCustomerNotifications() {
+        repeat(12) { if (worker.dispatchReady("merchant-response-buyer-$it", 20).claimedEvents == 0) return }
+    }
+
+    private fun buyerNotices(fixture: Fixture): JsonNode = read("/api/notifications/inbox?appFamily=SEQUO_CUSTOMER", fixture.customer)
 
     @Test fun differentMerchantsAcceptAndTimeoutShareTheParentLock() {
         val fixture = paidOrder(2)
@@ -358,18 +536,22 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
         assertFalse(fixture.owners[1].id in recipients.users(first.merchantId))
         val dispatched = List(5) { worker.dispatchReady("deadline-inbox-fixture-$it", 20) }
         assertTrue(dispatched.all { run -> run.failedEventIds.none { it in setOf("${first.id}:incoming-paid:0", "${second.id}:incoming-paid:0") } })
-        val yawa = read("/api/notifications/inbox", fixture.owners[0])
-        val mawuli = read("/api/notifications/inbox", fixture.owners[1])
-        assertTrue(yawa.any { it["eventId"].asText() == "${first.id}:incoming-paid:0" })
-        assertTrue(yawa.none { it["eventId"].asText() == "${second.id}:incoming-paid:0" })
-        assertTrue(mawuli.any { it["eventId"].asText() == "${second.id}:incoming-paid:0" })
-        assertTrue(read("/api/notifications/inbox", activeStaff).any { it["eventId"].asText() == "${first.id}:incoming-paid:0" })
+        val firstInboxPath = "/api/notifications/inbox?merchantId=${first.merchantId}"
+        val secondInboxPath = "/api/notifications/inbox?merchantId=${second.merchantId}"
+        val firstInbox = read(firstInboxPath, fixture.owners[0])
+        val secondInbox = read(secondInboxPath, fixture.owners[1])
+        assertTrue(firstInbox.any { it["eventId"].asText() == "${first.id}:incoming-paid:0" })
+        assertTrue(firstInbox.none { it["eventId"].asText() == "${second.id}:incoming-paid:0" })
+        assertTrue(secondInbox.any { it["eventId"].asText() == "${second.id}:incoming-paid:0" })
+        assertTrue(read(firstInboxPath, activeStaff).any { it["eventId"].asText() == "${first.id}:incoming-paid:0" })
         assertTrue(inbox.findByRecipientUserIdOrderByCreatedAtDesc(inactiveStaff.id!!).isEmpty())
-        assertTrue(read("/api/notifications/inbox", inactiveMembership).none { it["eventId"].asText() == "${first.id}:incoming-paid:0" })
-        val message = yawa.first { it["eventId"].asText() == "${first.id}:incoming-paid:0" }
-        assertEquals(404, call("PATCH", "/api/notifications/inbox/${message["id"].asText()}/read", fixture.owners[1]).statusCode())
+        assertEquals(403, call("GET", firstInboxPath, inactiveMembership).statusCode())
+        assertTrue(inbox.findByRecipientUserIdOrderByCreatedAtDesc(inactiveMembership.id!!).isEmpty())
+        val message = firstInbox.first { it["eventId"].asText() == "${first.id}:incoming-paid:0" }
+        val messagePath = "/api/notifications/inbox/${message["id"].asText()}/read?merchantId=${second.merchantId}"
+        assertEquals(404, call("PATCH", messagePath, fixture.owners[1]).statusCode())
         worker.dispatchReady("deadline-inbox-fixture-repeat",20)
-        assertEquals(1, read("/api/notifications/inbox", fixture.owners[0]).count { it["eventId"].asText() == "${first.id}:incoming-paid:0" })
+        assertEquals(1, read(firstInboxPath, fixture.owners[0]).count { it["eventId"].asText() == "${first.id}:incoming-paid:0" })
     }
 
     private data class Fixture(val customer: User, val owners: List<User>, val orderId: String, val parts: List<MerchantSubOrderSnapshot>)

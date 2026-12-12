@@ -5,8 +5,12 @@ import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.commerce.CatalogPublication
+import dev.orestegabo.sequo_api.domain.commerce.CatalogRevisionDeserializer
+import dev.orestegabo.sequo_api.domain.commerce.CatalogWholeNumberDeserializer
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceProductRepository
+import dev.orestegabo.sequo_api.domain.commerce.MerchantCatalogStaleProduct
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.EnumType
@@ -15,18 +19,24 @@ import jakarta.persistence.FetchType
 import jakarta.persistence.ForeignKey
 import jakarta.persistence.Id
 import jakarta.persistence.JoinColumn
+import jakarta.persistence.LockModeType
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
 import jakarta.persistence.Version
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Lock
+import org.springframework.data.jpa.repository.Query
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.security.core.Authentication
+import tools.jackson.databind.annotation.JsonDeserialize
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
+import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
+import dev.orestegabo.sequo_api.domain.catalog.CatalogUnavailabilityCode
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationGroup
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationGroupType
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationMenu
@@ -34,6 +44,8 @@ import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationOption
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationResult
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationService
+import dev.orestegabo.sequo_api.domain.referral.customerSignupReferralId
+import dev.orestegabo.sequo_api.domain.store.MerchantStoreService
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.stereotype.Service
 import dev.orestegabo.sequo_api.domain.payment.PaymentConfigurationStatus
@@ -142,6 +154,7 @@ class ReferralDeliveryCreditRecord(
     @Column(name = "expires_at") val expiresAt: Instant? = null,
     @Column(name = "remaining_cfa", nullable = false) var remainingCfa: Int = creditCfa,
     @Column(name = "approval_reference") var approvalReference: String? = null,
+    @Column(name = "qualifying_order_id") var qualifyingOrderId: String? = null,
 )
 
 @Entity
@@ -244,6 +257,16 @@ interface CustomerSubscriptionRepository : JpaRepository<CustomerSubscriptionRec
 interface ReferralDeliveryCreditRepository : JpaRepository<ReferralDeliveryCreditRecord, String> {
     fun findByReferrerUserIdOrReferredUserIdOrderByCreatedAtDesc(referrerUserId: String, referredUserId: String): List<ReferralDeliveryCreditRecord>
     fun findFirstByReferrerUserIdAndReferredUserIdOrderByCreatedAtAsc(referrerUserId: String, referredUserId: String): ReferralDeliveryCreditRecord?
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from ReferralDeliveryCreditRecord c where c.referredUserId = :referredUserId and c.status not in :inactiveStatuses order by c.id")
+    fun lockCurrentForReferredCustomer(
+        referredUserId: String,
+        inactiveStatuses: Collection<ReferralCreditStatus>,
+    ): List<ReferralDeliveryCreditRecord>
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from ReferralDeliveryCreditRecord c where c.id = :id")
+    fun lockForUpdate(id: String): ReferralDeliveryCreditRecord?
 }
 
 interface PaymentProviderConfigurationRepository : JpaRepository<PaymentProviderConfigurationRecord, String> {
@@ -251,12 +274,12 @@ interface PaymentProviderConfigurationRepository : JpaRepository<PaymentProvider
 }
 
 interface ProductCustomizationGroupRepository : JpaRepository<ProductCustomizationGroupRecord, String> {
-    fun findByProductIdInOrderBySortOrderAsc(productIds: Collection<String>): List<ProductCustomizationGroupRecord>
+    fun findByProductIdInOrderBySortOrderAscIdAsc(productIds: Collection<String>): List<ProductCustomizationGroupRecord>
     fun deleteByProductId(productId: String): Long
 }
 
 interface ProductCustomizationOptionRepository : JpaRepository<ProductCustomizationOptionRecord, String> {
-    fun findByGroupIdInOrderBySortOrderAsc(groupIds: Collection<String>): List<ProductCustomizationOptionRecord>
+    fun findByGroupIdInOrderBySortOrderAscIdAsc(groupIds: Collection<String>): List<ProductCustomizationOptionRecord>
     fun deleteByGroupIdIn(groupIds: Collection<String>): Long
 }
 
@@ -297,6 +320,7 @@ data class StartSubscriptionRequest(val planId: String)
 data class CreateReferralCreditRequest(val referredUserId: String, val sourceCode: String? = null)
 data class ProductCustomizationOptionRequest(
     val name: String,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val priceDeltaCfa: Int? = null,
     val sortOrder: Int? = null,
     val active: Boolean? = null,
@@ -306,7 +330,9 @@ data class ProductCustomizationOptionRequest(
 
 data class ProductCustomizationGroupRequest(
     val name: String,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val minChoices: Int? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
     val maxChoices: Int? = null,
     val sortOrder: Int? = null,
     val active: Boolean? = null,
@@ -316,7 +342,13 @@ data class ProductCustomizationGroupRequest(
     val unit: ProductMeasureUnit? = null,
 )
 
-data class ReplaceProductCustomizationsRequest(val groups: List<ProductCustomizationGroupRequest>)
+data class ReplaceProductCustomizationsRequest(
+    val groups: List<ProductCustomizationGroupRequest>,
+    @param:JsonDeserialize(using = CatalogRevisionDeserializer::class)
+    val expectedRevision: Long? = null,
+)
+
+internal data class SavedProductCustomizations(val groups: List<ProductCustomizationGroupDto>, val revision: Long)
 data class QuoteProductCustomizationsRequest(val selections: List<FoodCustomizationSelection> = emptyList())
 data class ProductCustomizationQuote(val productId: String, val basePriceCfa: Int, val optionPriceCfa: Int, val unitPriceCfa: Int,
     val measurementAmount: String? = null, val measurementUnit: ProductMeasureUnit? = null)
@@ -437,6 +469,8 @@ class PlatformCommerceService(
     private val paymentProviders: PaymentProviderConfigurationRepository,
     private val paymentConfiguration: PaymentConfigurationStatus,
     private val products: CommerceProductRepository,
+    private val publication: CatalogPublication,
+    private val merchantStores: MerchantStoreService,
     private val customizationGroups: ProductCustomizationGroupRepository,
     private val customizationOptions: ProductCustomizationOptionRepository,
     private val cooperatives: MerchantCooperativeRepository,
@@ -560,11 +594,14 @@ class PlatformCommerceService(
 
     @Transactional
     fun createReferralCredit(userId: String, request: CreateReferralCreditRequest): ReferralCreditDto {
-        requireCustomerAccount(userId)
         val referredUserId = ApiInputPolicy.requiredIdentifier(request.referredUserId, "referredUserId")
         require(referredUserId != userId) { "A user cannot refer themselves." }
-        require(users.findById(referredUserId).orElse(null)?.active == true) { "Referred account is unavailable." }
+        val accounts = listOf(userId, referredUserId).sorted().associateWith(users::lockCheckoutOwner)
+        val referrer = accounts[userId]
+        require(referrer?.active == true && RoleCode.CUSTOMER in referrer.roles) { "An active customer account is required." }
+        require(accounts[referredUserId]?.active == true) { "Referred account is unavailable." }
         referralCredits.findFirstByReferrerUserIdAndReferredUserIdOrderByCreatedAtAsc(userId, referredUserId)?.let { return it.toDto() }
+        require(!referralCredits.existsById(customerSignupReferralId(referredUserId))) { "The referred account already has an attributed referral." }
         require(referralAwardPolicy.enabled) { "Referral awards are awaiting an approved SEQUO policy." }
         val now = benefitsClock.instant()
         return referralCredits.save(
@@ -615,28 +652,38 @@ class PlatformCommerceService(
     @Transactional(readOnly = true)
     fun publicCustomizations(productId: String): List<ProductCustomizationGroupDto> {
         val id = ApiInputPolicy.requiredIdentifier(productId, "productId")
-        if (products.findByIdAndStatus(id, CatalogProductStatus.ACTIVE) == null) return emptyList()
+        val product = products.findByIdAndStatus(id, CatalogProductStatus.ACTIVE) ?: return emptyList()
+        if (!publication.visible(product)) return emptyList()
         return customizations(id).filter { it.active }
     }
 
     @Transactional(readOnly = true)
     fun customizationsByProduct(productIds: Collection<String>): Map<String, List<ProductCustomizationGroupDto>> {
         if (productIds.isEmpty()) return emptyMap()
-        val groups = customizationGroups.findByProductIdInOrderBySortOrderAsc(productIds)
+        val groups = customizationGroups.findByProductIdInOrderBySortOrderAscIdAsc(productIds)
         if (groups.isEmpty()) return emptyMap()
-        val options = customizationOptions.findByGroupIdInOrderBySortOrderAsc(groups.map { it.id }).groupBy { it.groupId }
+        val options = customizationOptions.findByGroupIdInOrderBySortOrderAscIdAsc(groups.map { it.id }).groupBy { it.groupId }
         return groups.groupBy({ it.productId }, { it.toDto(options[it.id].orEmpty()) })
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, noRollbackFor = [IllegalArgumentException::class])
-    fun quoteCustomizations(productId: String, request: QuoteProductCustomizationsRequest): ProductCustomizationQuote {
-        val product = requireNotNull(products.findByIdAndStatus(
-            ApiInputPolicy.requiredIdentifier(productId, "productId"), CatalogProductStatus.ACTIVE,
-        )) { "Product is unavailable." }
+    fun quoteCustomizations(
+        productId: String,
+        request: QuoteProductCustomizationsRequest,
+        checkStoreAvailability: Boolean = true,
+    ): ProductCustomizationQuote {
+        val id = ApiInputPolicy.requiredIdentifier(productId, "productId")
+        val product = products.findByIdAndStatus(id, CatalogProductStatus.ACTIVE)
+            ?: throw CatalogPurchaseUnavailable(CatalogUnavailabilityCode.OFFER_UNAVAILABLE, id)
+        if (!publication.visible(product)) throw CatalogPurchaseUnavailable(CatalogUnavailabilityCode.OFFER_UNAVAILABLE, id)
+        if (product.outOfStock) throw CatalogPurchaseUnavailable(CatalogUnavailabilityCode.OUT_OF_STOCK, product.id)
+        if (checkStoreAvailability) product.merchantId?.let { merchantStores.quoteRevisions(listOf(it)) }
         val base = requireNotNull(product.basePriceCfa) { "Product has no listed price." }
         val configuredGroups = customizations(product.id).filter { it.active }
         val groups = configuredGroups.mapNotNull { group ->
-            require(group.minChoices <= group.options.size) { "Required options are unavailable." }
+            if (group.minChoices > group.options.size) {
+                throw CatalogPurchaseUnavailable(CatalogUnavailabilityCode.SELECTION_UNAVAILABLE, product.id)
+            }
             if (group.options.isEmpty()) return@mapNotNull null
             FoodCustomizationGroup(
                 group.id, group.name, FoodCustomizationGroupType.OptionalMultiChoice,
@@ -645,10 +692,22 @@ class PlatformCommerceService(
             )
         }
         val result = FoodCustomizationService().validateAndSnapshot(FoodCustomizationMenu(product.id, groups), request.selections)
-        require(result is FoodCustomizationResult.Accepted) {
-            (result as FoodCustomizationResult.Rejected).errors.joinToString(" ") { it.message }
+        val snapshot = when (result) {
+            is FoodCustomizationResult.Accepted -> result.snapshot
+            is FoodCustomizationResult.Rejected -> {
+                val activeOptionIds = configuredGroups.associate { group ->
+                    group.id to group.options.filter { it.active }.map { it.id }.toSet()
+                }
+                val unavailableIds = request.selections.flatMap { selection ->
+                    selection.optionIds - activeOptionIds[selection.groupId].orEmpty()
+                }.distinct().sorted()
+                throw CatalogPurchaseUnavailable(
+                    CatalogUnavailabilityCode.SELECTION_UNAVAILABLE, product.id, unavailableIds,
+                    result.errors.joinToString(" ") { it.message },
+                )
+            }
         }
-        val options = result.snapshot.groups.sumOf { group -> group.selectedOptions.sumOf { it.priceDeltaCfa.toLong() } }
+        val options = snapshot.groups.sumOf { group -> group.selectedOptions.sumOf { it.priceDeltaCfa.toLong() } }
         val measurement = selectedProductMeasurement(configuredGroups, request.selections)
         val measuredBase = priceForProductMeasure(base, measurement?.first)
         require(measuredBase.toLong() + options <= Int.MAX_VALUE) { "Customized product price is too large." }
@@ -661,25 +720,74 @@ class PlatformCommerceService(
         productId: String,
         request: ReplaceProductCustomizationsRequest,
         merchantId: String? = null,
-    ): List<ProductCustomizationGroupDto> {
+    ): List<ProductCustomizationGroupDto> = saveCustomizations(productId, request, merchantId).groups
+
+    @Transactional
+    internal fun replaceMerchantCustomizations(
+        productId: String,
+        request: ReplaceProductCustomizationsRequest,
+        merchantId: String,
+    ): SavedProductCustomizations = saveCustomizations(productId, request, merchantId)
+
+    private fun saveCustomizations(
+        productId: String,
+        request: ReplaceProductCustomizationsRequest,
+        merchantId: String?,
+    ): SavedProductCustomizations {
         val safeId = ApiInputPolicy.requiredIdentifier(productId, "productId")
-        val product = requireNotNull(products.lockForCustomization(safeId)) { "Product does not exist." }
-        require(merchantId == null || product.merchantId == merchantId) { "Product does not belong to the authenticated merchant." }
-        val existing = customizationGroups.findByProductIdInOrderBySortOrderAsc(listOf(safeId))
+        val product = if (merchantId == null) {
+            requireNotNull(products.lockForCustomization(safeId)) { "Product does not exist." }
+        } else {
+            requireNotNull(products.lockMerchantProduct(safeId, merchantId)) { "Product does not belong to the authenticated merchant." }
+        }
+        require(request.expectedRevision == null || request.expectedRevision >= 0) { "expectedRevision must be non-negative." }
         require(request.groups.size <= 20) { "Too many option groups." }
+        val existing = customizationGroups.findByProductIdInOrderBySortOrderAscIdAsc(listOf(safeId))
         val existingOptions = if (existing.isEmpty()) emptyMap() else customizationOptions
-            .findByGroupIdInOrderBySortOrderAsc(existing.map { it.id }).groupBy { it.groupId }
+            .findByGroupIdInOrderBySortOrderAscIdAsc(existing.map { it.id }).groupBy { it.groupId }
+        val stale = request.expectedRevision != null && request.expectedRevision != product.version
+        val requestedGroups = try {
+            requestedCustomizations(safeId, request.groups, existing, existingOptions)
+        } catch (error: IllegalArgumentException) {
+            if (stale) throw MerchantCatalogStaleProduct()
+            throw error
+        }
+        val before = existing.map { it.toDto(existingOptions[it.id].orEmpty()) }
+        val after = requestedGroups.map { (group, options) -> group.toDto(options) }
+        if (before == after) return SavedProductCustomizations(before, product.version)
+        if (stale) throw MerchantCatalogStaleProduct()
+
+        val retainedGroupIds = requestedGroups.mapTo(mutableSetOf()) { it.first.id }
+        val nextOptions = requestedGroups.flatMap { it.second }
+        val retainedOptionIds = nextOptions.mapTo(mutableSetOf()) { it.id }
+        customizationGroups.saveAll(requestedGroups.map { it.first })
+        customizationOptions.saveAll(nextOptions)
+        customizationOptions.deleteAll(existingOptions.values.flatten().filterNot { it.id in retainedOptionIds })
+        customizationOptions.flush()
+        customizationGroups.deleteAll(existing.filterNot { it.id in retainedGroupIds })
+        product.updatedAt = Instant.now()
+        products.flush()
+        return SavedProductCustomizations(after, product.version)
+    }
+
+    private fun requestedCustomizations(
+        productId: String,
+        offered: List<ProductCustomizationGroupRequest>,
+        existing: List<ProductCustomizationGroupRecord>,
+        existingOptions: Map<String, List<ProductCustomizationOptionRecord>>,
+    ): List<Pair<ProductCustomizationGroupRecord, List<ProductCustomizationOptionRecord>>> {
         val retainedGroups = mutableSetOf<String>()
         val newGroupNames = mutableSetOf<String>()
         var activeMeasurements = 0
-        request.groups.forEach { input ->
+        return offered.map { input ->
             val name = ApiInputPolicy.requiredShortText(input.name, "group.name", 120)
             require(input.id != null || newGroupNames.add(name)) { "Duplicate new option group name." }
-            val group = (if (input.id != null) {
+            val previous = if (input.id != null) {
                 requireNotNull(existing.find { it.id == input.id }) { "Unknown option group." }
-            } else existing.singleOrNull { it.name == name })
-                ?: ProductCustomizationGroupRecord(UUID.randomUUID().toString(), safeId, name = name)
-            val type = input.type ?: group.type
+            } else existing.singleOrNull { it.name == name }
+            val id = previous?.id ?: UUID.randomUUID().toString()
+            require(retainedGroups.add(id)) { "Duplicate option group." }
+            val type = input.type ?: previous?.type ?: ProductOptionType.PREPARATION
             val singleVariant = type in setOf(ProductOptionType.SIZE, ProductOptionType.COLOR, ProductOptionType.MEASURE)
             val min = input.minChoices ?: if (singleVariant) 1 else 0
             val max = input.maxChoices ?: 1
@@ -687,57 +795,46 @@ class PlatformCommerceService(
                 "Invalid option group constraints."
             }
             if (singleVariant) require(min == 1 && max == 1) { "Choose exactly one size, color or measurement." }
-            val unit = if (type == ProductOptionType.MEASURE) input.unit ?: group.unit else null
+            val active = input.active ?: true
+            val unit = if (type == ProductOptionType.MEASURE) input.unit ?: previous?.unit else null
             require(type != ProductOptionType.MEASURE || unit != null) { "Measured products require a pricing unit." }
-            if (type == ProductOptionType.MEASURE && (input.active ?: true)) {
+            if (type == ProductOptionType.MEASURE && active) {
                 activeMeasurements++
                 require(activeMeasurements <= 1) { "A product can have only one active measurement group." }
             }
-            group.type = type
-            group.unit = unit
-            require(retainedGroups.add(group.id)) { "Duplicate option group." }
-            group.name = name
-            group.minChoices = min
-            group.maxChoices = max
-            group.sortOrder = input.sortOrder ?: 0
-            group.active = input.active ?: true
-            customizationGroups.save(group)
+            val group = ProductCustomizationGroupRecord(id, productId, name = name, minChoices = min, maxChoices = max,
+                sortOrder = input.sortOrder ?: 0, active = active, type = type, unit = unit)
+            group to requestedOptions(group, input.options, existingOptions[id].orEmpty())
+        }.sortedWith(compareBy({ it.first.sortOrder }, { it.first.id }))
+    }
 
-            val oldOptions = existingOptions[group.id].orEmpty()
-            val retainedOptions = mutableSetOf<String>()
-            val newOptionNames = mutableSetOf<String>()
-            input.options.forEach { inputOption ->
-                val optionName = ApiInputPolicy.requiredShortText(inputOption.name, "option.name", 140)
-                require(inputOption.id != null || newOptionNames.add(optionName)) { "Duplicate new option name." }
-                val delta = inputOption.priceDeltaCfa ?: 0
-                require(delta >= 0) { "Option price must be non-negative." }
-                val option = (if (inputOption.id != null) {
-                    requireNotNull(oldOptions.find { it.id == inputOption.id }) { "Unknown option." }
-                } else oldOptions.singleOrNull { it.name == optionName })
-                    ?: ProductCustomizationOptionRecord(UUID.randomUUID().toString(), group.id, name = optionName)
-                require(retainedOptions.add(option.id)) { "Duplicate option." }
-                option.measureAmount = if (type == ProductOptionType.MEASURE) {
-                    require(delta == 0) { "Measured amounts use the product price per unit, not a price supplement." }
-                    parseProductMeasureAmount(inputOption.measureAmount ?: option.measureAmount?.toPlainString())
-                } else {
-                    require(inputOption.measureAmount == null) { "Only measurement options can specify an amount." }
-                    null
-                }
-                option.name = optionName
-                option.priceDeltaCfa = delta
-                option.sortOrder = inputOption.sortOrder ?: 0
-                option.active = inputOption.active ?: true
-                customizationOptions.save(option)
+    private fun requestedOptions(
+        group: ProductCustomizationGroupRecord,
+        offered: List<ProductCustomizationOptionRequest>,
+        existing: List<ProductCustomizationOptionRecord>,
+    ): List<ProductCustomizationOptionRecord> {
+        val retainedIds = mutableSetOf<String>()
+        val newNames = mutableSetOf<String>()
+        return offered.map { input ->
+            val name = ApiInputPolicy.requiredShortText(input.name, "option.name", 140)
+            require(input.id != null || newNames.add(name)) { "Duplicate new option name." }
+            val previous = if (input.id != null) {
+                requireNotNull(existing.find { it.id == input.id }) { "Unknown option." }
+            } else existing.singleOrNull { it.name == name }
+            val id = previous?.id ?: UUID.randomUUID().toString()
+            require(retainedIds.add(id)) { "Duplicate option." }
+            val delta = input.priceDeltaCfa ?: 0
+            require(delta >= 0) { "Option price must be non-negative." }
+            val amount = if (group.type == ProductOptionType.MEASURE) {
+                require(delta == 0) { "Measured amounts use the product price per unit, not a price supplement." }
+                parseProductMeasureAmount(input.measureAmount ?: previous?.measureAmount?.toPlainString())
+            } else {
+                require(input.measureAmount == null) { "Only measurement options can specify an amount." }
+                null
             }
-            customizationOptions.deleteAll(oldOptions.filterNot { it.id in retainedOptions })
-        }
-        val removed = existing.filterNot { it.id in retainedGroups }
-        if (removed.isNotEmpty()) {
-            customizationOptions.deleteByGroupIdIn(removed.map { it.id })
-            customizationOptions.flush()
-            customizationGroups.deleteAll(removed)
-        }
-        return customizations(safeId)
+            ProductCustomizationOptionRecord(id, group.id, name = name, priceDeltaCfa = delta,
+                sortOrder = input.sortOrder ?: 0, active = input.active ?: true, measureAmount = amount)
+        }.sortedWith(compareBy(ProductCustomizationOptionRecord::sortOrder, ProductCustomizationOptionRecord::id))
     }
 
     @Transactional(readOnly = true)

@@ -12,7 +12,7 @@ data class RelayDeadlines(val feeStartsAt: Instant?, val reviewDueAt: Instant, v
     val reviewDue: Boolean, val feePolicyKnown: Boolean)
 
 fun RelayParcel.deadlines(now: Instant = Instant.now()): RelayDeadlines? = depositedAt?.let { deposit ->
-    val unresolved = pickedUpAt == null && collectedAt == null && status !in setOf(RelayParcelStatus.PickedUp, RelayParcelStatus.ReturnedToSeller, RelayParcelStatus.CollectedBySequo)
+    val unresolved = pickedUpAt == null && collectedAt == null && !status.hasClearedRelayCustody
     RelayDeadlines(feeStartsAt, deposit.plusSeconds(30L * 86400), unresolved && feeStartsAt?.let(now::isAfter) == true,
         unresolved && !now.isBefore(deposit.plusSeconds(30L * 86400)), feeStartsAt != null)
 }

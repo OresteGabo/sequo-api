@@ -1,7 +1,9 @@
 package dev.orestegabo.sequo_api.domain.notification
 
+import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import org.springframework.data.domain.PageRequest
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
@@ -15,6 +17,9 @@ data class NotificationProviderSendCommand(
     val body: String,
     val actionUrl: String?,
     val payload: String?,
+    val notificationId: String? = null,
+    val installation: DeviceFcmToken? = null,
+    val expiresAt: Instant? = null,
 )
 
 sealed class NotificationProviderSendResult {
@@ -57,6 +62,11 @@ class NotificationProviderDeliveryService(
     private val messageRepository: NotificationMessageRepository,
     private val fcmSender: FcmNotificationSender,
     private val smsSender: SmsNotificationSender,
+    private val accountAccess: AccountAccessPolicy,
+    private val merchantAudience: MerchantNotificationAudience,
+    private val deviceTokens: DeviceTokenService,
+    private val preferences: NotificationPreferenceService,
+    private val channelPolicy: NotificationChannelPolicy,
 ) : NotificationProviderDeliveryServiceContract {
     @Transactional(readOnly = true)
     override fun listReady(limit: Int, now: Instant): List<NotificationProviderDeliveryResult> {
@@ -72,19 +82,48 @@ class NotificationProviderDeliveryService(
     @Transactional
     override fun send(deliveryId: String, now: Instant): NotificationProviderDeliveryResult? {
         require(deliveryId.isNotBlank()) { "deliveryId cannot be blank." }
-        val delivery = deliveryRepository.findById(deliveryId).orElse(null) ?: return null
-        if (delivery.status !in setOf(NotificationDeliveryStatus.PENDING, NotificationDeliveryStatus.FAILED_RETRYABLE)) {
+        val delivery = deliveryRepository.lockForProviderSend(deliveryId) ?: return null
+        if (delivery.status !in setOf(NotificationDeliveryStatus.PENDING, NotificationDeliveryStatus.FAILED_RETRYABLE) ||
+            delivery.nextAttemptAt?.isAfter(now) == true) {
             return delivery.toProviderResult()
         }
         val message = messageRepository.findById(delivery.messageId).orElse(null) ?: return null
-        val command = NotificationProviderSendCommand(
-            deliveryId = requireNotNull(delivery.id),
-            channel = delivery.channel,
-            targetRef = delivery.targetRef,
-            title = message.title,
-            body = message.body,
-            actionUrl = message.actionUrl,
-            payload = message.payload,
+        if (!accountAccess.canAuthenticate(message.recipientUserId)) {
+            delivery.applyProviderResult(
+                NotificationProviderSendResult.FinalFailure(
+                    failureCode = "recipient_account_unavailable",
+                    failureMessage = "The recipient account is unavailable.",
+                ),
+                now,
+            )
+            return deliveryRepository.save(delivery).toProviderResult()
+        }
+        val command = if (delivery.channel == NotificationChannel.FCM && message.appFamily == NotificationAppFamily.SEQUO_MERCHANT) {
+            if (message.archivedAt != null) return skip(delivery, "merchant_notice_unavailable", now)
+            val scope = merchantAudience.scope(message.payload, message.actionUrl)
+                ?: return skip(delivery, "merchant_notice_unavailable", now)
+            val token = deviceTokens.merchantDeliveryToken(message.recipientUserId, scope.merchantId, delivery.targetRef, now)
+                ?: return skip(delivery, "merchant_push_target_unavailable", now)
+            val expiry = if (message.eventType == NotificationEventType.ORDER_CREATED) {
+                merchantAudience.incomingDeadline(scope, now) ?: return skip(delivery, "merchant_notice_expired", now)
+            } else null
+            val preference = preferences.resolve(message.recipientUserId, message.appFamily, message.eventType)
+            val quiet = token.timezone?.let { timezone ->
+                runCatching { preference.isQuietAt(now.atZone(ZoneId.of(timezone)).toLocalTime()) }.getOrDefault(false)
+            } ?: false
+            val plan = channelPolicy.plan(NotificationChannelRequest(message.eventType, message.severity,
+                activeWebSocketSessions = 0, activeFcmTokenCount = 1, pushEnabled = preference.pushEnabled, quietHoursActive = quiet))
+            if (NotificationChannel.FCM !in plan.channels) return skip(delivery, "merchant_push_disabled", now)
+            NotificationProviderSendCommand(
+                deliveryId = deliveryId, channel = delivery.channel, targetRef = delivery.targetRef,
+                title = "Sequo Vendor",
+                body = merchantPushBody(token.locale),
+                actionUrl = null, payload = null, notificationId = message.id, installation = token, expiresAt = expiry,
+            )
+        } else NotificationProviderSendCommand(
+            deliveryId = deliveryId, channel = delivery.channel, targetRef = delivery.targetRef,
+            title = message.title, body = message.body, actionUrl = message.actionUrl,
+            payload = NotificationPayloadPolicy.forRecipient(message.payload, message.appFamily, message.eventType),
         )
 
         delivery.status = NotificationDeliveryStatus.PROCESSING
@@ -92,6 +131,11 @@ class NotificationProviderDeliveryService(
         delivery.updatedAt = now
         val result = senderFor(delivery.channel).send(command)
         delivery.applyProviderResult(result, now)
+        return deliveryRepository.save(delivery).toProviderResult()
+    }
+
+    private fun skip(delivery: NotificationDelivery, code: String, now: Instant): NotificationProviderDeliveryResult {
+        delivery.applyProviderResult(NotificationProviderSendResult.FinalFailure(code, "The merchant update is unavailable for this installation."), now)
         return deliveryRepository.save(delivery).toProviderResult()
     }
 
@@ -106,15 +150,6 @@ class NotificationProviderDeliveryService(
                 )
             }
         }
-}
-
-@Component
-class PendingFcmNotificationSender : FcmNotificationSender {
-    override fun send(command: NotificationProviderSendCommand): NotificationProviderSendResult =
-        NotificationProviderSendResult.RetryableFailure(
-            failureCode = "fcm_provider_not_configured",
-            failureMessage = "Firebase provider is not configured yet.",
-        )
 }
 
 @Component

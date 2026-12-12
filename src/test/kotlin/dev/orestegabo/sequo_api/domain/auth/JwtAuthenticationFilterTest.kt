@@ -1,8 +1,10 @@
 package dev.orestegabo.sequo_api.domain.auth
 
+import dev.orestegabo.sequo_api.domain.hub.AccountDeletionRequestRepository
 import jakarta.servlet.FilterChain
 import jakarta.servlet.ServletRequest
 import jakarta.servlet.ServletResponse
+import org.mockito.Mockito.mock
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.core.context.SecurityContextHolder
@@ -21,7 +23,10 @@ class JwtAuthenticationFilterTest {
         issuer = "sequo-api-test",
         audience = "sequo-mobile-test"
     )
-    private val filter = JwtAuthenticationFilter(jwtService, org.mockito.Mockito.mock(UserRepository::class.java))
+    private val filter = JwtAuthenticationFilter(jwtService, AccountAccessPolicy(
+        mock(UserRepository::class.java),
+        mock(AccountDeletionRequestRepository::class.java),
+    ))
 
     @AfterTest
     fun clearSecurityContext() {

@@ -1,0 +1,136 @@
+{
+  "products": [
+    {
+      "productId": "demo-v1-pas-01",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-01-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-01-detail-20261208.jpg",
+          "sha256": "79ce637e46b31611c8d4add8f75433a44956dd4b141f7fe2d8031c5ecb75455f"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-02",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-02-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-02-detail-20261208.jpg",
+          "sha256": "abb4ab37dfb6d6cd83c2893dd10759bf1bf11c0a08860d5e9b0b9485216d2325"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-03",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-03-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-03-detail-20261208.jpg",
+          "sha256": "1807e263f8d299e5cf97bb83a303874745faea97f1ecad7db2b3e48d7d5f33fd"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-04",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-04-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-04-detail-20261208.jpg",
+          "sha256": "0fa3ac9893036f901ed041f2b5ca022e3a1575e224056cdcddbfbaf7fbf607fb"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-05",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-05-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-05-detail-20261208.jpg",
+          "sha256": "d89e0feea6f418af4bbc23779cd1e7bb71ff9b353cd6a25c30a9f48a1fbdd09d"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-06",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-06-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-06-detail-20261208.jpg",
+          "sha256": "4e6e55005d50515fccdd91e3e7a29b914fc7dae2d48cf2f85b2cd7b971272fae"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-07",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-07-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-07-detail-20261208.jpg",
+          "sha256": "c9b891830df01eb68b331f2597c81b22bb69bef08525cbfd1ff00fa957a5374f"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-08",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-08-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-08-detail-20261208.jpg",
+          "sha256": "a55dd15c1ab5fb24d5dcea526d6a2e0f4437fae1638bddc8aa7b77bd870b99c2"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-09",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-09-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-09-detail-20261208.jpg",
+          "sha256": "1718ef62fd4ffa42c00a17fb55a3380652bf42248629d16b8755f249c1a59223"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-10",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-10-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-10-detail-20261208.jpg",
+          "sha256": "8a6de17efeb288a08f8b6dc4fb25e9f8ad0c8ebb087fa966ab2b884cc79231c3"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-11",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-11-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-11-detail-20261208.jpg",
+          "sha256": "3174442337fb33f4a857dd236939ed400ed2f53808644ac1b386c008bcfb5b44"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-pas-12",
+      "merchantId": "demo-v1-shop-pas",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-pas-12-20261208.jpg",
+      "views": [
+        {
+          "file": "demo-v1-pas-12-detail-20261208.jpg",
+          "sha256": "18a2d1e130ee04720942f2c3820966b8a0e5477bac6e25570f132200ad9e5eb7"
+        }
+      ]
+    }
+  ]
+}

@@ -87,6 +87,7 @@ data class MerchantPayoutAccrual(
     val activeReturnHold: Boolean,
     val activeDisputeHold: Boolean,
     val ledgerEntries: List<SettlementLedgerEntry>,
+    val adjustments: List<SettlementLedgerEntry> = emptyList(),
 ) {
     init {
         require(id.isNotBlank()) { "id is required." }

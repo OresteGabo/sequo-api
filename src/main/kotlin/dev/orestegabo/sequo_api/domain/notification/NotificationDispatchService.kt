@@ -51,6 +51,17 @@ object NotificationPayloadPolicy {
         runCatching { ObjectMapper.readTree(value) }
             .getOrNull()
             ?.isObject == true
+
+    internal fun forRecipient(payload: String?, appFamily: NotificationAppFamily, eventType: NotificationEventType): String? {
+        if (payload == null || appFamily != NotificationAppFamily.SEQUO_CUSTOMER || eventType != NotificationEventType.MERCHANT_REJECTED_ORDER) {
+            return payload
+        }
+        val stored = runCatching { ObjectMapper.readTree(payload) }.getOrNull()?.takeIf { it.isObject } ?: return null
+        val buyerFields = listOf("orderId", "subOrderId", "merchantId", "status", "responseDisposition")
+        val safe = ObjectMapper.createObjectNode()
+        buyerFields.forEach { field -> stored.path(field).textValue()?.let { safe.put(field, it) } }
+        return safe.toString()
+    }
 }
 
 data class NotificationDeliveryContext(
@@ -91,6 +102,7 @@ data class NotificationMessageSnapshot(
     val createdAt: Instant,
     val deliveries: List<NotificationDeliverySnapshot>,
     val smsSuppressedReason: String?,
+    val merchantId: String? = null,
 )
 
 data class NotificationDeliverySnapshot(
@@ -110,6 +122,8 @@ class NotificationDispatchService(
     private val channelPolicy: NotificationChannelPolicy,
     private val preferenceService: NotificationPreferenceService,
     private val realtimePublisher: RealtimeNotificationPublisher,
+    private val merchantAudience: MerchantNotificationAudience,
+    private val deviceTokens: DeviceTokenService,
 ) {
     @Transactional
     fun createMessageAndPlanDeliveries(
@@ -140,7 +154,7 @@ class NotificationDispatchService(
                 title = command.title,
                 body = command.body,
                 actionUrl = command.actionUrl,
-                payload = command.payload,
+                payload = NotificationPayloadPolicy.forRecipient(command.payload, command.appFamily, command.eventType),
                 createdAt = occurredAt,
             )
         )
@@ -151,12 +165,17 @@ class NotificationDispatchService(
             eventType = command.eventType,
         )
         val deliveryContext = context.withPreference(preference)
+        val merchantTargets = if (command.appFamily == NotificationAppFamily.SEQUO_MERCHANT) {
+            merchantAudience.scope(command.payload, command.actionUrl)?.let {
+                deviceTokens.merchantTargets(command.recipientUserId, it.merchantId, occurredAt)
+            }.orEmpty()
+        } else null
         val plan = channelPolicy.plan(
             NotificationChannelRequest(
                 eventType = command.eventType,
                 severity = command.severity,
                 activeWebSocketSessions = deliveryContext.activeWebSocketSessions,
-                activeFcmTokenCount = deliveryContext.activeFcmTokenCount,
+                activeFcmTokenCount = merchantTargets?.size ?: deliveryContext.activeFcmTokenCount,
                 fcmDeliveryFailed = deliveryContext.fcmDeliveryFailed,
                 smsFallbackAllowed = deliveryContext.smsFallbackAllowed,
                 userSmsEnabled = deliveryContext.userSmsEnabled,
@@ -168,18 +187,20 @@ class NotificationDispatchService(
             )
         )
 
-        val deliveries = plan.channels.map { channel ->
-            deliveryRepository.save(
-                NotificationDelivery(
+        val deliveries = plan.channels.flatMap { channel ->
+            val targets = if (channel == NotificationChannel.FCM && merchantTargets != null) merchantTargets
+            else listOf(channel.targetRef(command.recipientUserId, command.appFamily))
+            targets.map { target ->
+                deliveryRepository.save(NotificationDelivery(
                     messageId = requireNotNull(message.id) { "Persisted notification message id is required." },
                     channel = channel,
-                    targetRef = channel.targetRef(command.recipientUserId, command.appFamily),
+                    targetRef = target,
                     status = channel.initialStatus(),
                     sentAt = if (channel == NotificationChannel.IN_APP) occurredAt else null,
                     createdAt = occurredAt,
                     updatedAt = occurredAt,
-                )
-            )
+                ))
+            }
         }
         if (NotificationChannel.WEBSOCKET in plan.channels) {
             realtimePublisher.publishToUser(
@@ -198,7 +219,8 @@ class NotificationDispatchService(
 
 private fun NotificationEventType.realtimeQueue(): RealtimeUserQueue =
     when (this) {
-        NotificationEventType.RIDER_MISSION_OFFERED -> RealtimeUserQueue.RIDER_MISSIONS
+        NotificationEventType.RIDER_MISSION_OFFERED,
+        NotificationEventType.RIDER_MISSION_UPDATED -> RealtimeUserQueue.RIDER_MISSIONS
         NotificationEventType.BARGAINING_PROPOSAL_CREATED,
         NotificationEventType.BARGAINING_COUNTERED,
         NotificationEventType.BARGAINING_ACCEPTED -> RealtimeUserQueue.BARGAINING
@@ -239,7 +261,7 @@ private fun NotificationMessage.toSnapshot(
         title = title,
         body = body,
         actionUrl = actionUrl,
-        payload = payload,
+        payload = NotificationPayloadPolicy.forRecipient(payload, appFamily, eventType),
         readAt = readAt,
         archivedAt = archivedAt,
         createdAt = createdAt,

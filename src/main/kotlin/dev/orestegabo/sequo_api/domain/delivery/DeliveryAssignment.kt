@@ -18,6 +18,12 @@ enum class DeliveryAssignmentChannel {
     ProgrammedConsolidation,
 }
 
+internal fun DeliveryMissionRecordMode.assignmentChannel() = when (this) {
+    DeliveryMissionRecordMode.EXPRESS -> DeliveryAssignmentChannel.Express
+    DeliveryMissionRecordMode.PROGRAMMED -> DeliveryAssignmentChannel.ProgrammedConsolidation
+    else -> DeliveryAssignmentChannel.StandardLocal
+}
+
 data class AvailableCourier(
     val courierId: String,
     val workforceType: DeliveryWorkforceType,
@@ -66,7 +72,7 @@ class DeliveryAssignmentPolicy {
             return DeliveryAssignmentResult.Unassigned("No courier capacity is currently available.")
         }
 
-        val selectedCourier = selectCourier(request, eligibleCouriers)
+        val selectedCourier = selectCourier(request.channel, request.subscriberOrder, eligibleCouriers)
             ?: return DeliveryAssignmentResult.Unassigned("No eligible courier matches the delivery policy.")
 
         val freelancerPayableCfa = if (selectedCourier.workforceType == DeliveryWorkforceType.Freelancer) {
@@ -93,21 +99,25 @@ class DeliveryAssignmentPolicy {
         )
     }
 
+    internal fun canAssign(channel: DeliveryAssignmentChannel, subscriberOrder: Boolean, courier: AvailableCourier): Boolean =
+        selectCourier(channel, subscriberOrder, listOf(courier)) != null
+
     private fun selectCourier(
-        request: DeliveryAssignmentRequest,
+        channel: DeliveryAssignmentChannel,
+        subscriberOrder: Boolean,
         couriers: List<AvailableCourier>,
     ): AvailableCourier? {
-        if (request.subscriberOrder) {
+        if (subscriberOrder) {
             couriers.firstOrNull { it.workforceType == DeliveryWorkforceType.SequoSalaried }
                 ?.let { return it }
         }
 
-        if (request.channel == DeliveryAssignmentChannel.ProgrammedConsolidation) {
+        if (channel == DeliveryAssignmentChannel.ProgrammedConsolidation) {
             couriers.firstOrNull { it.workforceType == DeliveryWorkforceType.SequoSalaried }
                 ?.let { return it }
         }
 
-        if (request.channel == DeliveryAssignmentChannel.Express) {
+        if (channel == DeliveryAssignmentChannel.Express) {
             couriers.firstOrNull {
                 it.workforceType == DeliveryWorkforceType.Freelancer && it.vehicleType == DeliveryVehicleType.Moto
             }?.let { return it }

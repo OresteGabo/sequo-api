@@ -35,11 +35,24 @@ interface HubOpeningHourExceptionRepository : JpaRepository<HubOpeningHourExcept
 }
 
 interface AccountDeletionRequestRepository : JpaRepository<AccountDeletionRequestRecord, String> {
+    fun existsByUserIdAndStatusIn(userId: String, statuses: Collection<AccountDeletionRequestStatus>): Boolean
+
     fun findFirstByUserIdAndStatusInOrderByRequestedAtDesc(
         userId: String,
         statuses: Collection<AccountDeletionRequestStatus>,
     ): AccountDeletionRequestRecord?
 }
+
+internal val activeAccountDeletionStatuses = setOf(
+    AccountDeletionRequestStatus.REQUESTED,
+    AccountDeletionRequestStatus.UNDER_REVIEW,
+    AccountDeletionRequestStatus.APPROVED,
+)
+
+private val accessBlockingDeletionStatuses = activeAccountDeletionStatuses + AccountDeletionRequestStatus.COMPLETED
+
+internal fun AccountDeletionRequestRepository.blocksAccountAccess(userId: String): Boolean =
+    existsByUserIdAndStatusIn(userId, accessBlockingDeletionStatuses)
 
 interface HubControlDecisionRepository : JpaRepository<HubControlDecisionRecord, String> {
     fun findByRelayPointIdAndIdempotencyKey(

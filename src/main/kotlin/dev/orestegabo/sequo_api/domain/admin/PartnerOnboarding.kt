@@ -4,8 +4,10 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.*
+import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRecord
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryVehicleType
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryWorkforceType
+import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import jakarta.persistence.*
 import jakarta.servlet.http.HttpServletRequest
@@ -15,6 +17,7 @@ import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Query
 import org.springframework.http.*
 import org.springframework.security.core.Authentication
+import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.*
@@ -27,6 +30,7 @@ import java.util.UUID
 
 enum class PartnerKind { VENDOR, RIDER, HUB }
 enum class PartnerApplicationState { PENDING, APPROVED, REJECTED }
+enum class VendorApplicantState { NEW, PENDING, APPROVED, REJECTED, ALREADY_PROVISIONED }
 data class PartnerDetails(val displayName: String = "", val email: String? = null, val phoneNumber: String? = null,
     val businessName: String? = null, val city: String = "", val neighborhood: String = "", val landmark: String? = null,
     val latitude: Double? = null, val longitude: Double? = null, val vehicleType: DeliveryVehicleType? = null)
@@ -39,11 +43,33 @@ data class PartnerRejectRequest(val reason: String?, val idempotencyKey: String?
 data class PartnerMatchedUser(val id: String, val publicReference: String, val displayName: String?, val email: String?, val phoneNumber: String?, val roles: List<RoleCode>, val updatedAt: Instant)
 data class PartnerPreview(val details: PartnerDetails, val existingAccount: PartnerMatchedUser?)
 data class PartnerReceipt(val id: String, val state: String = "RECEIVED")
+data class VendorApplicationSubmission(
+    val displayName: String = "",
+    val businessName: String = "",
+    val city: String = "",
+    val neighborhood: String = "",
+    val landmark: String? = null,
+    val acknowledged: Boolean = false,
+)
+data class VendorApplicantStatus(
+    val state: VendorApplicantState,
+    val contactAvailable: Boolean,
+    val applicationId: String? = null,
+    val submittedAt: Instant? = null,
+    val updatedAt: Instant? = null,
+    val approvedMerchantId: String? = null,
+    val businessName: String? = null,
+    val area: String? = null,
+)
 
-@Entity @Table(name = "partner_applications")
+@Entity
+@Table(name = "partner_applications", uniqueConstraints = [
+    UniqueConstraint(name = "uk_partner_application_applicant", columnNames = ["kind", "applicant_user_id"]),
+])
 class PartnerApplicationRecord(@Id val id: String = UUID.randomUUID().toString(),
     @Enumerated(EnumType.STRING) @Column(nullable = false) val kind: PartnerKind,
     @Column(name = "submitted_json", nullable = false, columnDefinition = "text") val submittedJson: String,
+    @Column(name = "applicant_user_id", updatable = false) val applicantUserId: String? = null,
     @Enumerated(EnumType.STRING) @Column(nullable = false) var state: PartnerApplicationState = PartnerApplicationState.PENDING,
     @Column(name = "submitted_at", nullable = false) val submittedAt: Instant = Instant.now().truncatedTo(ChronoUnit.MICROS),
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant = submittedAt,
@@ -54,6 +80,7 @@ class PartnerApplicationRecord(@Id val id: String = UUID.randomUUID().toString()
 interface PartnerApplicationRepository : JpaRepository<PartnerApplicationRecord, String> {
     @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("select a from PartnerApplicationRecord a where a.id = :id")
     fun lockForReview(id: String): PartnerApplicationRecord?
+    fun findByKindAndApplicantUserId(kind: PartnerKind, applicantUserId: String): PartnerApplicationRecord?
     fun findByKindAndStateOrderBySubmittedAtAsc(kind: PartnerKind, state: PartnerApplicationState, page: org.springframework.data.domain.Pageable): List<PartnerApplicationRecord>
 }
 @Entity @Table(name = "partner_onboarding_operations")
@@ -134,10 +161,79 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             if (it.action != "SUBMIT" || it.intentHash != digest) conflict("partner_retry_conflict", "This saved submission differs. Use the original details for a retry.")
             return PartnerReceipt(requireNotNull(it.applicationId))
         }
-        val application = applications.saveAndFlush(PartnerApplicationRecord(kind = kind, submittedJson = json.writeValueAsString(details)))
-        operations.saveAndFlush(PartnerOnboardingOperation(actorUserId = null, applicationId = application.id, kind = kind, action = "SUBMIT", userId = null, entityId = null,
+        return PartnerReceipt(createApplication(kind, details, retry, digest).id)
+    }
+
+    @Transactional(readOnly = true)
+    fun vendorStatus(userId: String): VendorApplicantStatus {
+        val applicant = requireApplicant(users.findById(userId).orElse(null))
+        return vendorStatus(applicant, applications.findByKindAndApplicantUserId(PartnerKind.VENDOR, userId))
+    }
+
+    @Transactional
+    fun submitVendor(userId: String, submission: VendorApplicationSubmission): VendorApplicantStatus {
+        // A single locked account serializes repeated requests and concurrent merchant enrollment.
+        val applicant = requireApplicant(users.lockCheckoutOwner(userId)?.also(em::refresh))
+        val existing = applications.findByKindAndApplicantUserId(PartnerKind.VENDOR, userId)
+        val current = vendorStatus(applicant, existing)
+        if (current.state != VendorApplicantState.NEW) return current
+
+        require(submission.acknowledged) { "Confirm that SEQUO may review and contact you about your application." }
+        if (!current.contactAvailable) conflict("partner_applicant_contact_required", "This account needs a contact before applying.")
+        val details = clean(PartnerKind.VENDOR, PartnerDetails(
+            displayName = submission.displayName,
+            email = applicant.email,
+            phoneNumber = applicant.phoneNumber,
+            businessName = submission.businessName,
+            city = submission.city,
+            neighborhood = submission.neighborhood,
+            landmark = submission.landmark,
+        ))
+        val application = createApplication(
+            PartnerKind.VENDOR,
+            details,
+            "vendor-applicant:" + hash(userId),
+            hash(PartnerKind.VENDOR.name + json.writeValueAsString(details)),
+            userId,
+        )
+        return vendorStatus(applicant, application)
+    }
+
+    private fun requireApplicant(user: User?): User = user?.takeIf { it.active && it.status.canAuthenticate() }
+        ?: throw ResponseStatusException(HttpStatus.FORBIDDEN)
+
+    private fun vendorStatus(applicant: User, application: PartnerApplicationRecord?): VendorApplicantStatus {
+        val scope = auth.accountSession(applicant).merchantScopeIds
+        val state = when {
+            application?.state == PartnerApplicationState.APPROVED -> VendorApplicantState.APPROVED
+            scope.isNotEmpty() -> VendorApplicantState.ALREADY_PROVISIONED
+            application?.state == PartnerApplicationState.PENDING -> VendorApplicantState.PENDING
+            application?.state == PartnerApplicationState.REJECTED -> VendorApplicantState.REJECTED
+            else -> VendorApplicantState.NEW
+        }
+        val merchant = application?.takeIf { it.state == PartnerApplicationState.APPROVED }?.operationId
+            ?.let { operations.findById(it).orElse(null) }
+            ?.takeIf { it.action == "APPROVE" && it.userId == applicant.id && it.entityId in scope }
+            ?.entityId?.let { em.find(MerchantRecord::class.java, it) }
+        return VendorApplicantStatus(
+            state = state,
+            contactAvailable = !applicant.email.isNullOrBlank() || !applicant.phoneNumber.isNullOrBlank(),
+            applicationId = application?.id,
+            submittedAt = application?.submittedAt,
+            updatedAt = application?.updatedAt,
+            approvedMerchantId = merchant?.id,
+            businessName = merchant?.name,
+            area = merchant?.let { em.find(MerchantStorefrontRecord::class.java, it.id)?.area },
+        )
+    }
+
+    private fun createApplication(kind: PartnerKind, details: PartnerDetails, retry: String, digest: String, applicantId: String? = null): PartnerApplicationRecord {
+        val application = applications.saveAndFlush(PartnerApplicationRecord(
+            kind = kind, submittedJson = json.writeValueAsString(details), applicantUserId = applicantId,
+        ))
+        operations.saveAndFlush(PartnerOnboardingOperation(actorUserId = applicantId, applicationId = application.id, kind = kind, action = "SUBMIT", userId = applicantId, entityId = null,
             detailsJson = application.submittedJson, reason = "Applicant submitted details for review; no account authority granted. Privacy notice 2026-11-09 acknowledged.", idempotencyKey = retry, intentHash = digest))
-        return PartnerReceipt(application.id)
+        return application
     }
     @Transactional(readOnly = true) fun list(kind: PartnerKind, state: PartnerApplicationState, limit: Int) = applications.findByKindAndStateOrderBySubmittedAtAsc(kind, state, PageRequest.of(0, limit.coerceIn(1, 100))).map(::dto)
     @Transactional(readOnly = true) fun application(id: String) = applications.findById(id).orElse(null)?.let(::dto) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
@@ -154,9 +250,15 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             if (application.state != PartnerApplicationState.PENDING || application.updatedAt != r.expectedApplicationUpdatedAt) conflict("partner_application_changed", "This application has already changed. Refresh its current review.")
         }
         val matched = match(details, actor)
+        if (application?.applicantUserId != null && application.applicantUserId != matched?.id) {
+            conflict("partner_applicant_mismatch", "Approve this application using the authenticated applicant's current account contact.")
+        }
         if (matched?.updatedAt != r.expectedUserUpdatedAt) conflict("partner_account_changed", "The account match changed. Review the current preview before confirming.")
         val target = if (matched != null) users.lockCheckoutOwner(matched.id!!)!!.also { em.refresh(it); if (it.updatedAt != r.expectedUserUpdatedAt) conflict("partner_account_changed", "The account changed. Refresh the preview.") }
             else users.saveAndFlush(User(email = details.email, phoneNumber = details.phoneNumber, name = details.displayName, authorizationVersion = UUID.randomUUID().toString()))
+        if (application?.applicantUserId != null && auth.accountSession(target).merchantScopeIds.isNotEmpty()) {
+            conflict("partner_applicant_already_provisioned", "This applicant already has merchant access. Review the existing shop before closing the application.")
+        }
         val uid = target.id!!; val neededRole = role(kind)
         if (neededRole !in target.roles) {
             val before = target.roles.map { it.name }.sorted().joinToString(",")
@@ -218,6 +320,14 @@ class PartnerOnboardingController(private val service: PartnerOnboardingService,
         if (!decision.allowed) return ResponseEntity.status(429).header("Retry-After", decision.retryAfterSeconds.toString()).body(mapOf("code" to "rate_limited", "message" to "Please wait before submitting another application."))
         return ok(service.submit(r))
     }
+    @GetMapping("/api/partner-applications/vendor/me")
+    fun vendorStatus(@AuthenticationPrincipal userId: String?): ResponseEntity<Any> =
+        userId?.let { ok(service.vendorStatus(it)) } ?: ResponseEntity.status(401).build()
+
+    @PostMapping("/api/partner-applications/vendor/me")
+    fun submitVendor(@AuthenticationPrincipal userId: String?, @RequestBody submission: VendorApplicationSubmission): ResponseEntity<Any> =
+        userId?.let { ok(service.submitVendor(it, submission)) } ?: ResponseEntity.status(401).build()
+
     @PostMapping("/api/admin/web/onboarding/preview") fun preview(a: Authentication?, @RequestBody r: PartnerPreviewRequest) = staff(a) { service.preview(a!!.name, requireNotNull(r.kind), r.details) }
     @PostMapping("/api/admin/web/onboarding/{kind}") fun register(a: Authentication?, @PathVariable kind: PartnerKind, @RequestBody r: PartnerRegisterRequest) = staff(a) { service.register(a!!.name, kind, r) }
     @GetMapping("/api/admin/web/onboarding/operations/{key}") fun operation(a: Authentication?, @PathVariable key: String) = staff(a) { mapOf("operation" to service.operation(key)) }

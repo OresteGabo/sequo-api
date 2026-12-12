@@ -146,7 +146,7 @@ class OwnerDirectoryService(private val users: UserRepository, private val auth:
         val busy = when(kind) {
             "merchants" -> subOrders.findByMerchantIdAndStatusInOrderByUpdatedAtDesc(id, openSubOrders).isNotEmpty()
             "couriers" -> missions.findByCourierIdOrderByUpdatedAtDesc(id).any { it.status in setOf(DeliveryMissionRecordStatus.CREATED, DeliveryMissionRecordStatus.OFFERED_TO_COURIER, DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER, DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER, DeliveryMissionRecordStatus.PROBLEM_REPORTED) }
-            "hubs" -> parcels.findByRelayPointIdOrderByUpdatedAtDesc(id).any { it.status !in setOf(RelayParcelStatus.PickedUp, RelayParcelStatus.CollectedBySequo, RelayParcelStatus.ReturnedToSeller) } ||
+            "hubs" -> parcels.findByRelayPointIdOrderByUpdatedAtDesc(id).any { !it.status.hasClearedRelayCustody } ||
                 missions.existsByRelayPointIdAndStatusIn(id, activeMissions)
             else -> true
         }

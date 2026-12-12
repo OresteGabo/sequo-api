@@ -96,6 +96,21 @@ class ProductRecord(
 
     @Column(name = "product_reference_id", length = 128)
     var productReferenceId: String? = null,
+
+    @Column(name = "unit_delivery_weight_grams")
+    var unitDeliveryWeightGrams: Int? = null,
+
+    @Column(name = "bulky", nullable = false)
+    var bulky: Boolean = false,
+
+    @Column(name = "merchant_create_fingerprint", updatable = false, length = 64)
+    val merchantCreateFingerprint: String? = null,
+
+    @Column(name = "gallery_selection", columnDefinition = "text")
+    var gallerySelection: String? = null,
+
+    @Column(name = "out_of_stock", nullable = false)
+    var outOfStock: Boolean = false,
 )
 
 @Entity
@@ -118,9 +133,9 @@ class CatalogImageRecord(
     @Column(name = "public_url", nullable = false)
     var publicUrl: String,
 
-    @Enumerated(EnumType.STRING)
+    // Catalog imports use the original source codes from migration V28.
     @Column(name = "source", nullable = false, length = 64)
-    var source: ProductMediaSource,
+    var source: String,
 
     @Enumerated(EnumType.STRING)
     @Column(name = "moderation_status", nullable = false, length = 64)

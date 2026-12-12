@@ -127,6 +127,20 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
         assertEquals(403, call("GET", historyPath(second), first.owner.token).statusCode())
         assertEquals(403, call("GET", "/api/merchant/sub-orders/${mixed.part(second.id)}?merchantId=${first.id}", first.owner.token).statusCode())
         assertEquals(403, call("GET", "/api/merchant/sub-orders/${mixed.part(first.id)}", second.owner.token).statusCode())
+        context.getBean(MerchantMembershipRepository::class.java).save(
+            MerchantMembership(userId = first.owner.id, merchantId = second.id, role = RoleCode.MERCHANT_STAFF),
+        )
+        val dualShopToken = requireNotNull(context.getBean(AuthService::class.java).issueTokensForExistingUser(
+            first.owner.id, AuthProvider.EMAIL, DeviceBinding("multi-shop-history-fixture", AppSource.SEQUO_HUB, null),
+        )).accessToken
+        val previousPart = "/api/merchant/sub-orders/${ownActive.part(first.id)}"
+        val before = get("$previousPart?merchantId=${first.id}", dualShopToken)
+        assertEquals(403, call("GET", "$previousPart?merchantId=${second.id}", dualShopToken).statusCode())
+        assertEquals(403, call("GET", "$previousPart/sla?merchantId=${second.id}", dualShopToken).statusCode())
+        val mismatched = call("POST", "$previousPart/accept", dualShopToken, json.writeValueAsString(mapOf("merchantId" to second.id)))
+        assertEquals(403, mismatched.statusCode(), mismatched.body())
+        assertEquals("merchant_scope_mismatch", json.readTree(mismatched.body())["code"].asText())
+        assertPersistentJsonEquals(before, get("$previousPart?merchantId=${first.id}", dualShopToken))
         assertFailClosedAndEmpty(first)
     }
 
@@ -167,6 +181,9 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
             assertEquals("Validated", sale["orderPaymentStatus"].asText())
             assertEquals(row, ownReturn(merchant))
         }
+        val scopedStaff = ReturnCustodyFixtures.actor(context, RoleCode.MERCHANT_STAFF, first.id)
+        assertPersistentJsonEquals(ownReturn(first), get("/api/returns/merchant?merchantId=${first.id}", scopedStaff.token).single())
+        assertEquals(403, call("GET", "/api/returns/merchant?merchantId=${second.id}", scopedStaff.token).statusCode())
         assertEquals(403, call("GET", "/api/returns/merchant?merchantId=${second.id}", first.owner.token).statusCode())
         assertEquals(403, call("GET", "/api/returns/$id", first.owner.token).statusCode())
 
@@ -224,6 +241,31 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
             SettlementLedgerDirection.Debit, 17, merchantId = first.id, courierId = courierId, relayPointId = relay.id,
             sourceType = SettlementSourceType.OrderItem, sourceId = sourceIds.first(),
             description = "Own recorded adjustment with legacy custody identifiers.", createdAt = now))
+        val ownEntries = ledger.findBySourceTypeAndSourceIdOrderByCreatedAtAsc(SettlementSourceType.OrderItem, sourceIds.first())
+        val payable = ownEntries.single { it.merchantId == first.id && it.account == SettlementLedgerAccount.MerchantPayable }
+        val commission = ownEntries.single { it.merchantId == first.id && it.account == SettlementLedgerAccount.SequoCommissionRevenue }
+        val correctionId = "merchant-payable-correction-${UUID.randomUUID()}"
+        val followupId = "merchant-payable-followup-${UUID.randomUUID()}"
+        val foreignCorrectionId = "foreign-correction-${UUID.randomUUID()}"
+        val commissionCorrectionId = "commission-correction-${UUID.randomUUID()}"
+        val transferId = "transfer-entry-${UUID.randomUUID()}"
+        ledger.saveAllAndFlush(listOf(
+            SettlementLedgerEntryRecord(correctionId, SettlementLedgerAccount.Adjustment, SettlementLedgerDirection.Debit,
+                200, merchantId = first.id, sourceType = SettlementSourceType.Adjustment, sourceId = payable.id,
+                description = "PRIVATE_PAYABLE_ADJUSTMENT_REASON", createdAt = now),
+            SettlementLedgerEntryRecord(followupId, SettlementLedgerAccount.Adjustment, SettlementLedgerDirection.Credit,
+                50, merchantId = first.id, sourceType = SettlementSourceType.Adjustment, sourceId = correctionId,
+                description = "PRIVATE_FOLLOWUP_REASON", createdAt = now.plusSeconds(1)),
+            SettlementLedgerEntryRecord(commissionCorrectionId, SettlementLedgerAccount.Adjustment, SettlementLedgerDirection.Debit,
+                20, merchantId = first.id, sourceType = SettlementSourceType.Adjustment, sourceId = commission.id,
+                description = "PRIVATE_COMMISSION_CORRECTION", createdAt = now),
+            SettlementLedgerEntryRecord(foreignCorrectionId, SettlementLedgerAccount.Adjustment, SettlementLedgerDirection.Credit,
+                4000, merchantId = second.id, sourceType = SettlementSourceType.Adjustment, sourceId = payable.id,
+                description = "PRIVATE_FOREIGN_CORRECTION", createdAt = now),
+            SettlementLedgerEntryRecord(transferId, SettlementLedgerAccount.MerchantPayable, SettlementLedgerDirection.Debit,
+                1550, merchantId = first.id, sourceType = SettlementSourceType.Payout, sourceId = payable.id,
+                description = "UNVERIFIED_TRANSFER_POSTING", createdAt = now),
+        ))
         val rows = get(payoutPath(first), first.owner.token)
         assertEquals(statuses.toSet(), rows.map { MerchantPayoutStatus.valueOf(it["status"].asText()) }.toSet())
         assertEquals(8, rows.size())
@@ -233,13 +275,34 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
             assertTrue(row["ledgerEntries"].all { it["merchantId"].asText() == first.id })
             assertFalse(row.toString().contains(foreignEntryId))
             assertFalse(row.toString().contains("FOREIGN_PRIVATE_LEDGER"))
+            assertEquals(
+                if (row["status"].asText() in setOf("SentToProvider", "Paid")) "UNCONFIRMED" else "NOT_INTEGRATED",
+                row["transferStatus"].asText(),
+            )
             assertFalse(row.hasNonNull("providerPaymentConfirmed"))
             assertFalse(row.hasNonNull("paidAt"))
+        }
+        val adjustments = rows.single { it["sourceOrderItemId"].asText() == sourceIds.first() }["adjustments"]
+        assertEquals(listOf(correctionId, followupId), adjustments.map { it["id"].asText() })
+        assertEquals(listOf(200, 50), adjustments.map { it["amountCfa"].asInt() })
+        assertEquals(listOf("Debit", "Credit"), adjustments.map { it["direction"].asText() })
+        assertEquals(listOf(now, now.plusSeconds(1)), adjustments.map { Instant.parse(it["createdAt"].asText()) })
+        for (excluded in listOf("PRIVATE_PAYABLE_ADJUSTMENT_REASON", commissionCorrectionId, foreignCorrectionId, transferId)) {
+            assertFalse(rows.toString().contains(excluded))
         }
         val redacted = rows.flatMap { it["ledgerEntries"].toList() }.single { it["id"].asText() == ownLegacyEntryId }
         assertTrue(redacted["courierId"].isNull)
         assertTrue(redacted["relayPointId"].isNull)
         assertEquals(rows, get(payoutPath(first), first.owner.token))
+        val scopedStaff = ReturnCustodyFixtures.actor(context, RoleCode.MERCHANT_STAFF, first.id)
+        assertPersistentJsonEquals(rows, get(payoutPath(first), scopedStaff.token))
+        val membershipRepository = context.getBean(MerchantMembershipRepository::class.java)
+        val membership = membershipRepository.findAllByUserIdAndActiveTrue(scopedStaff.id).single()
+        membership.active = false
+        membershipRepository.saveAndFlush(membership)
+        assertEquals(403, call("GET", payoutPath(first), scopedStaff.token).statusCode())
+        assertEquals(403, call("GET", payoutPath(second), scopedStaff.token).statusCode())
+        assertEquals(403, call("POST", "/api/settlements/merchant-payouts/evaluate-eligible", scopedStaff.token).statusCode())
         assertTrue(get(payoutPath(second), second.owner.token).isEmpty())
         assertEquals(403, call("GET", payoutPath(first), second.owner.token).statusCode())
         val admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
@@ -249,6 +312,59 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
         assertEquals(courierId, retained["courierId"].asText())
         assertEquals(relay.id, retained["relayPointId"].asText())
         assertTrue(ledger.existsById(foreignEntryId))
+    }
+
+    @Test
+    fun cancelledSalesAndReturnInstructionsDoNotCreateOrDuplicatePayableAdjustments() {
+        val shop = merchant("finance-readback", 3200)
+        val cancelled = order(listOf(shop to 1), createdAt = now.minusSeconds(30))
+        val part = cancelled.part(shop.id)
+        post("/api/merchant/sub-orders/$part/accept", shop.owner.token, json.writeValueAsString(mapOf("merchantId" to shop.id)))
+        val cancellation = post("/api/merchant/sub-orders/$part/cancellation", shop.owner.token, json.writeValueAsString(mapOf(
+            "merchantId" to shop.id, "action" to "CANCEL", "reason" to "Local fixture cancellation", "idempotencyKey" to "finance-cancel-$part",
+        )))
+        assertEquals("CANCELLED", cancellation["outcome"].asText())
+        val cancelledSale = get(historyPath(shop), shop.owner.token).single()
+        assertEquals("Validated", cancelledSale["orderPaymentStatus"].asText())
+        assertEquals("CANCELLED", cancelledSale["orderStatus"].asText())
+        assertTrue(get(payoutPath(shop), shop.owner.token).isEmpty())
+
+        val delivered = order(listOf(shop to 1), delivered = true)
+        val deliveredPart = subOrders.findById(delivered.part(shop.id)).orElseThrow()
+        settlements.accrueMerchantPayout(MerchantPayoutAccrualCommand(
+            "finance-payout-${UUID.randomUUID()}", shop.id, delivered.orderId, requireNotNull(deliveredPart.id),
+            deliveredPart.merchantNetCfa, deliveredPart.commissionCfa, 0, requireNotNull(delivered.deliveredAt),
+            SettlementWorkflowType.DeliveryConfirmed, activeReturnHold = true,
+        ))
+        val booked = get(payoutPath(shop), shop.owner.token).single()
+        assertTrue(booked["activeReturnHold"].asBoolean())
+        assertEquals(2720, booked["merchantNetCfa"].asInt())
+        assertEquals(480, booked["commissionCfa"].asInt())
+        val returnId = "finance-return-${UUID.randomUUID()}"
+        val relay = ReturnJourneyFixtures.relayWithOperator(context)
+        val support = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
+        val admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
+        val requested = post("/api/returns", delivered.owner.token, ReturnJourneyFixtures.body(returnId, delivered.orderId))
+        val merchantReturns = "/api/returns/merchant?merchantId=${shop.id}"
+        val underReview = get(merchantReturns, shop.owner.token).single()
+        assertEquals("RETURN_HOLD", underReview["payoutEffect"].asText())
+        assertEquals("NOT_INSTRUCTED", underReview["refundInstructionState"].asText())
+        post("/api/returns/$returnId/relay-dropoff", relay.operator.token,
+            ReturnCustodyFixtures.dropoffBody(relay.id, requested["returnPin"].asText(), "dropoff-$returnId"))
+        post("/api/returns/$returnId/collection", support.token, ReturnCustodyFixtures.collectionBody("collect-$returnId"))
+        post("/api/returns/$returnId/physical-receipt", support.token, ReturnCustodyFixtures.receiptBody("receipt-$returnId"))
+        post("/api/returns/$returnId/inspection", support.token, ReturnCustodyFixtures.inspectionBody("inspect-$returnId"))
+        post("/api/returns/$returnId/refund", admin.token, ReturnCustodyFixtures.refundBody(3200, "refund-$returnId"))
+        val instructed = get(merchantReturns, shop.owner.token).single()
+        assertEquals("NOT_SUBMITTED", instructed["refundPaymentStatus"].asText())
+        assertPersistentJsonEquals(booked, get(payoutPath(shop), shop.owner.token).single())
+        assertTrue(booked["adjustments"].isEmpty())
+
+        val noFunds = order(listOf(shop to 1), delivered = true, testOrder = true)
+        val scopedHistory = get(historyPath(shop), shop.owner.token)
+        assertTrue(scopedHistory.single { it["orderId"].asText() == noFunds.orderId }["testOrder"].asBoolean())
+        assertFalse(scopedHistory.single { it["orderId"].asText() == delivered.orderId }["testOrder"].asBoolean())
+        assertPersistentJsonEquals(booked, get(payoutPath(shop), shop.owner.token).single())
     }
 
     private data class Merchant(val id: String, val owner: ReturnJourneyActor, val productId: String, val name: String, val price: Int)
@@ -266,14 +382,17 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
         return Merchant(id, owner, product.id, product.name, price)
     }
     private fun order(items: List<Pair<Merchant, Int>>, delivered: Boolean = false,
-        status: MerchantSubOrderStatus? = null, pendingOnly: Boolean = false): PaidOrder {
+        status: MerchantSubOrderStatus? = null, pendingOnly: Boolean = false, testOrder: Boolean = false,
+        createdAt: Instant = now.minusSeconds(2 * 86400L),
+    ): PaidOrder {
         val owner = ReturnCustodyFixtures.actor(context, RoleCode.CUSTOMER)
         val checkoutId = "merchant-read-checkout-${UUID.randomUUID()}"
-        val createdAt = now.minusSeconds(2 * 86400L)
         val request = OrderProcessingRequest(checkoutId, owner.id, OrderServiceLevel.Regular, OrderRoute.FastDelivery,
             items.map { (merchant, quantity) -> OrderLineRequest(merchant.productId, merchant.id, merchant.name, merchant.name,
                 OrderProductCategory.GenericSealedItem, quantity, merchant.price, photoEvidence = ProductPhotoEvidence.GenericCatalogImage) },
-            1.0, paymentProvider = SequoPaymentProviders.YasTogo, paymentReference = "PRIVATE_PAYMENT_$checkoutId")
+            1.0, paymentProvider = SequoPaymentProviders.YasTogo, paymentReference = if (testOrder) {
+                dev.orestegabo.sequo_api.domain.testaccess.TEST_ORDER_REFERENCE + checkoutId
+            } else "PRIVATE_PAYMENT_$checkoutId")
         val processor = RegularOrderProcessor(PaymentProcessor(listOf(YasTogoPaymentMethod(validateHandler = {
             PaymentValidationResult.validated(it.paymentReference)
         }))), DeliveryPricingService())

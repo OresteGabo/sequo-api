@@ -1,6 +1,9 @@
 package dev.orestegabo.sequo_api.domain.order
 
 import dev.orestegabo.sequo_api.domain.auth.User
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationOutcome
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationRepository
+import dev.orestegabo.sequo_api.domain.delivery.MerchantResponseDeadlineService
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderRepository
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderStatus
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
@@ -18,6 +21,7 @@ import jakarta.persistence.JoinColumn
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
 import java.time.Instant
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -112,6 +116,8 @@ class CustomerPickupConfirmationService(
     private val merchantSubOrders: MerchantSubOrderRepository,
     private val confirmations: CustomerPickupConfirmationRepository,
     private val settlements: SettlementPersistenceService,
+    private val publisher: ApplicationEventPublisher,
+    private val merchantCancellations: MerchantCancellationRepository,
     @org.springframework.beans.factory.annotation.Value("\${sequo.returns.window-hours:72}") private val returnWindowHours: Long = 72,
 ) {
     @Transactional
@@ -143,11 +149,17 @@ class CustomerPickupConfirmationService(
         ) {
             return rejected("order_not_paid_or_active", "Only a verified paid and active order can be collected.")
         }
+        if (merchantCancellations.existsByOrderIdAndOutcome(order.id, MerchantCancellationOutcome.REVIEW_REQUESTED)) {
+            return rejected("merchant_cancellation_review_required", "SEQUO must review this order before pickup.")
+        }
+        if (merchantSubOrders.existsByOrderIdAndResponseDisposition(order.id, MerchantResponseDeadlineService.OPERATIONS_REVIEW_REQUIRED)) {
+            return rejected("merchant_response_operations_review_required", "SEQUO must review the merchant response before pickup.")
+        }
         val subOrders = merchantSubOrders.findByOrderId(order.id)
         if (subOrders.isEmpty()) {
             return rejected("missing_merchant_sub_orders", "Pickup confirmation requires merchant sub-orders.")
         }
-        val notReady = subOrders.filter { it.status != MerchantSubOrderStatus.PACKED_READY }
+        val notReady = subOrders.filter { it.status != MerchantSubOrderStatus.PACKED_READY || it.packageCount <= 0 }
         if (notReady.isNotEmpty()) {
             return rejected("pickup_not_ready", "All merchant packages must be ready before customer pickup.")
         }
@@ -195,6 +207,7 @@ class CustomerPickupConfirmationService(
             )
         )
         accrueMerchantPayouts(savedOrder, command.confirmedAt)
+        publisher.publishEvent(savedOrder.deliveryCompletedEvent(command.confirmedAt, returnWindowEndsAt))
         return CustomerPickupConfirmationResult.Success(confirmation.toSnapshot(savedOrder))
     }
 

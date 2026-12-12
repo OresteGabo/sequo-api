@@ -22,7 +22,9 @@ import org.springframework.boot.test.context.SpringBootTest
 class H2V51FlywayCompatibilityTest @Autowired constructor(private val flyway: Flyway, private val jdbc: JdbcTemplate) {
     @Test
     fun h2MigrationPreservesOriginalPostgresMetadataAndChecksum() {
-        for (version in setOf("51", "64", "65", "66", "67", "70", "71", "72", "73", "74", "75", "76", "77", "78")) {
+        val versions = listOf("51", "64", "65", "66", "67", "70", "71", "72", "73", "74", "75", "76", "77", "78") +
+            (79..94).map(Int::toString)
+        for (version in versions) {
             val applied = flyway.info().all().single { it.version?.version == version }
             val filename = applied.script.substringAfterLast('/')
             val source = ClassPathResource(null, "db/migration/$filename", javaClass.classLoader, StandardCharsets.UTF_8)

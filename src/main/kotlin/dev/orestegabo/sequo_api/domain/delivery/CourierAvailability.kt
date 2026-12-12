@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.delivery
 
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.party.CourierRecord
+import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordRepository
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.EnumType
@@ -61,6 +62,7 @@ data class CourierAvailabilitySnapshot(
 @Service
 class CourierAvailabilityService(
     private val repository: CourierAvailabilityRepository,
+    private val couriers: SettlementCourierRecordRepository,
 ) {
     @Transactional(readOnly = true)
     fun get(courierId: String, at: Instant = Instant.now()): CourierAvailabilitySnapshot {
@@ -102,6 +104,8 @@ class CourierAvailabilityService(
         require(reason.isNotBlank() && reason.length <= 1000) { "Pause reason must be 1-1000 characters." }
         require(pausedUntil == null || pausedUntil.isAfter(at)) { "Pause end must be after pause start." }
 
+        // Serialize the effective pause with operations assignment and rider offer acceptance.
+        couriers.lockForAdministration(courierId)
         val record = repository.findById(courierId).orElse(
             CourierAvailabilityRecord(
                 courierId = courierId,

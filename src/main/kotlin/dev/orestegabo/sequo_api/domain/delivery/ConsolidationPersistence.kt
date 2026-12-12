@@ -8,7 +8,9 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.order.readPendingRequest
+import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.EnumType
@@ -23,9 +25,14 @@ import jakarta.persistence.Version
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
+
+private const val FINAL_HANDOFF_ACTION = "FINAL_HANDOFF"
 
 @Entity
 @Table(name = "consolidation_manifests")
@@ -70,6 +77,19 @@ data class FinalPackageDispatchResult(
     val alreadyDispatched: Boolean,
 )
 
+enum class FinalPackageHolder { SEQUO, RIDER, CUSTOMER }
+
+data class FinalPackageHandoffState(
+    val missionId: String,
+    val courierId: String?,
+    val assignmentAttempt: Long?,
+    val holder: FinalPackageHolder,
+    val pickupAt: Instant?,
+    val missionReference: String?,
+    val courierReference: String?,
+    val packageReference: String?,
+)
+
 data class ConsolidationTrackingSnapshot(
     val manifestId: String,
     val customerId: String,
@@ -94,6 +114,7 @@ class ConsolidationPersistenceService(
     private val entityManager: jakarta.persistence.EntityManager,
     private val pending: dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutRepository,
     private val publisher: org.springframework.context.ApplicationEventPublisher,
+    private val merchantCancellations: MerchantCancellationRepository,
     private val references: PublicReferenceRegistry? = null,
 ) {
     private val objectMapper = ObjectMapper()
@@ -131,10 +152,13 @@ class ConsolidationPersistenceService(
         return result
     }
 
-    private fun lock(id: String): ConsolidationManifestRecord {
-        val orderId = requireNotNull(manifests.orderReference(id)) { "Consolidation manifest was not found." }
+    private fun lock(id: String): ConsolidationManifestRecord =
+        requireNotNull(lockIfPresent(id)) { "Consolidation manifest was not found." }
+
+    private fun lockIfPresent(id: String): ConsolidationManifestRecord? {
+        val orderId = manifests.orderReference(id) ?: return null
         orders.lockForCompletion(orderId)
-        return requireNotNull(manifests.lockForAction(id)) { "Consolidation manifest was not found." }
+        return manifests.lockForAction(id)
     }
 
     private fun recordHistory(record: ConsolidationManifestRecord, action: String, actor: String?, message: String, at: Instant) {
@@ -154,6 +178,18 @@ class ConsolidationPersistenceService(
 
     @Transactional
     fun create(manifest: SequoConsolidationManifest, at: Instant = Instant.now()): SequoConsolidationManifest {
+        val order = orders.lockForCompletion(manifest.orderId)
+        if (order?.orderStatus == dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus.CANCELLED) {
+            throw MerchantCancellationFailure(
+                HttpStatus.CONFLICT, "merchant_cancellation_not_allowed", "A cancelled order cannot enter consolidation.",
+            )
+        }
+        if (order != null && merchantCancellations.existsByOrderIdAndOutcome(order.id, MerchantCancellationOutcome.REVIEW_REQUESTED)) {
+            throw MerchantCancellationFailure(
+                HttpStatus.CONFLICT, "merchant_cancellation_review_required",
+                "Sequo must review the merchant cancellation request before consolidation.",
+            )
+        }
         require(manifests.findByOrderId(manifest.orderId) == null) { "A consolidation manifest already exists for this order." }
         require(!manifests.existsById(manifest.manifestId)) { "Manifest ID is already used by another order." }
         val record = manifest.toRecord(at)
@@ -336,6 +372,80 @@ class ConsolidationPersistenceService(
     }
 
     @Transactional(readOnly = true)
+    fun finalPackageHandoff(manifestId: String): FinalPackageHandoffState? {
+        val manifest = manifests.findById(manifestId).orElse(null) ?: return null
+        val mission = missions.findByDeliveryCode(finalDeliveryCode(manifestId)) ?: return null
+        return if (manifest.ownsSealedPickup(mission)) handoffState(manifest, mission) else null
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun handoffFinalPackage(
+        manifestId: String,
+        courierId: String,
+        assignmentAttempt: Long,
+        actorId: String,
+        proof: String,
+        at: Instant = Instant.now(),
+    ): FinalPackageHandoffState? {
+        require(assignmentAttempt >= 0) { "assignmentAttempt cannot be negative." }
+        val manifest = lockIfPresent(manifestId) ?: return null
+        val mission = missions.lockByDeliveryCode(finalDeliveryCode(manifestId)) ?: return null
+        if (!manifest.ownsSealedPickup(mission) || mission.courierId != courierId || mission.offerAttempt != assignmentAttempt) return null
+        if (mission.pickupAt != null) {
+            val recorded = readHistory(manifest.historyJson).any { it.action == FINAL_HANDOFF_ACTION && it.actorUserId == actorId }
+            return if (recorded && mission.pickupProofActorId == actorId && mission.pickupProofMetadata == proof) {
+                handoffState(manifest, mission)
+            } else null
+        }
+
+        val order = orders.findById(manifest.orderId).orElse(null)
+        if (order?.paymentStatus != PaymentValidationStatus.Validated ||
+            order.orderStatus != CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT
+        ) return null
+        val handoffAt = at.truncatedTo(ChronoUnit.MICROS)
+        val result = deliveryMissionService.completeOperatorPickup(
+            missionId = requireNotNull(mission.id),
+            courierId = courierId,
+            assignmentAttempt = assignmentAttempt,
+            operatorId = actorId,
+            proof = proof,
+            source = OperatorPickupSource.SEQUO_CONSOLIDATION,
+            at = handoffAt,
+        )
+        if (result !is DeliveryMissionServiceResult.Success) return null
+
+        recordHistory(manifest, FINAL_HANDOFF_ACTION, actorId, "SEQUO released the sealed package to the assigned rider.", handoffAt)
+        manifest.updatedAt = handoffAt
+        return handoffState(manifest, mission)
+    }
+
+    private fun handoffState(manifest: ConsolidationManifestRecord, mission: DeliveryMission): FinalPackageHandoffState {
+        val holder = when {
+            mission.deliveredAt != null -> FinalPackageHolder.CUSTOMER
+            mission.pickupAt != null -> FinalPackageHolder.RIDER
+            else -> FinalPackageHolder.SEQUO
+        }
+        return FinalPackageHandoffState(
+            missionId = requireNotNull(mission.id),
+            courierId = mission.courierId,
+            assignmentAttempt = mission.offerAttempt.takeIf {
+                holder == FinalPackageHolder.SEQUO && mission.status == DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER &&
+                    mission.courierId != null
+            },
+            holder = holder,
+            pickupAt = mission.pickupAt,
+            missionReference = references.referenceOrNull(PublicReferenceKind.DELIVERY, mission.id),
+            courierReference = references.referenceOrNull(PublicReferenceKind.COURIER, mission.courierId),
+            packageReference = references.referenceOrNull(PublicReferenceKind.PACKAGE, manifest.id),
+        )
+    }
+
+    private fun ConsolidationManifestRecord.ownsSealedPickup(mission: DeliveryMission): Boolean =
+        status == ConsolidationStatus.Dispatched && !finalPackageId.isNullOrBlank() && sequoCustodyAt != null &&
+            mission.orderId == orderId && mission.merchantSubOrderId == null &&
+            mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS
+
+    @Transactional(readOnly = true)
     fun trackFinalPackage(manifestId: String): ConsolidationTrackingSnapshot? {
         val manifest = manifests.findById(manifestId).orElse(null)?.toDomain() ?: return null
         return ConsolidationTrackingSnapshot(
@@ -408,7 +518,7 @@ class ConsolidationPersistenceService(
     }
 }
 
-private fun finalDeliveryCode(manifestId: String): String =
+internal fun finalDeliveryCode(manifestId: String): String =
     "SEQ-FINAL-${MessageDigest.getInstance("SHA-256")
         .digest(manifestId.toByteArray(StandardCharsets.UTF_8))
         .joinToString("") { "%02x".format(it) }

@@ -4,6 +4,7 @@ let accessToken = '';
 let selected = null;
 let busy = false;
 let releaseOperation = null;
+let riderReleaseOperation = null;
 let sites = [];
 let dispositionOperation = null;
 let reviewOperation = null;
@@ -19,7 +20,7 @@ const localAdminRequested = location.protocol === 'http:' && location.port === '
   new URLSearchParams(location.search).get('session') === 'local-admin';
 function message(text) { el('message').textContent = text; }
 function clearSession(clearCredentials = true) {
-  accessToken = ''; selected = null; releaseOperation = null; dispositionOperation = null; reviewOperation = null; customerReturnOperation = null; returnSiteId = ''; sites = [];
+  accessToken = ''; selected = null; releaseOperation = null; riderReleaseOperation = null; dispositionOperation = null; reviewOperation = null; customerReturnOperation = null; returnSiteId = ''; sites = [];
   if (clearCredentials && sessionKind === 'local-admin') {
     sessionStorage.removeItem('sequo_admin_access_token'); sessionStorage.removeItem('sequo_admin_refresh_token');
   } else if (clearCredentials) sessionStorage.removeItem('sequo_relay_refresh');
@@ -29,6 +30,7 @@ function clearSession(clearCredentials = true) {
   el('parcel-title').textContent = ''; el('parcel-state').textContent = ''; el('deadlines').textContent = ''; el('return-confirmed').checked = false;
   for (const field of ['otp', 'pickup', 'qr-pickup', 'reason', 'review-note', 'return-note']) el(field).value = '';
   el('identity').checked = false;
+  clearRiderHandoff();
   clearCustomerReturns(true);
 }
 async function request(path, options = {}, authenticated = true, retry = true) {
@@ -56,18 +58,30 @@ async function run(operation) {
   finally { updateDecisionDrafts(); busy = false; el('site').disabled = false; document.querySelectorAll('button').forEach(button => { button.disabled = false; }); }
 }
 function bind(id, operation) { el(id).addEventListener('submit', event => { event.preventDefault(); void run(async () => {
-  const pending = reviewOperation || dispositionOperation;
-  if (pending && ['issue', 'release', 'problem', 'review', 'seller-return'].includes(id) &&
-      (pending.id !== selected?.id || id !== (reviewOperation ? 'review' : 'seller-return'))) {
+  const pending = reviewOperation || dispositionOperation || riderReleaseOperation;
+  const pendingForm = reviewOperation ? 'review' : dispositionOperation ? 'seller-return' : 'rider-release';
+  if (pending && ['issue', 'release', 'problem', 'review', 'seller-return', 'rider-release'].includes(id) &&
+      (pending.id !== selected?.id || id !== pendingForm)) {
     throw Error('Une décision reste à confirmer. Actualisez le colis concerné ou réessayez exactement la même décision.');
   }
   await operation();
 }); }); }
 function updateDecisionDrafts() {
-  for (const [field, pending] of [['review-note', reviewOperation], ['return-note', dispositionOperation]]) {
+  for (const [field, pending] of [['review-note', reviewOperation], ['return-note', dispositionOperation], ['rider-handoff-note', riderReleaseOperation]]) {
     el(field).readOnly = Boolean(pending);
     if (pending && pending.id === selected?.id) el(field).value = pending.note;
   }
+}
+function clearRiderHandoff() {
+  el('rider-handoff').hidden = true; el('rider-release').hidden = true;
+  el('rider-handoff-assignment').textContent = '';
+  el('rider-handoff-note').value = ''; el('rider-handoff-confirmed').checked = false;
+}
+function matchesRiderAssignment(operation, parcel) {
+  const pickup = parcel?.riderPickup;
+  return Boolean(pickup) && operation.id === parcel.id && operation.siteId === parcel.relayPointId &&
+    operation.body.missionId === pickup.missionId && operation.body.courierId === pickup.courierId &&
+    operation.body.assignmentAttempt === pickup.assignmentAttempt;
 }
 function saveTokens(tokens) {
   accessToken = tokens.accessToken;
@@ -118,6 +132,7 @@ async function openWorkspace() {
 }
 async function reload() {
   selected = null; el('detail').hidden = true; el('parcels').replaceChildren();
+  clearRiderHandoff();
   const siteId = el('site').value;
   clearCustomerReturns(returnSiteId !== siteId); returnSiteId = siteId;
   const parcels = await request(`/api/relay/parcels${el('overdue-only').checked ? '/overdue' : ''}?relayPointId=${encodeURIComponent(el('site').value)}`);
@@ -172,7 +187,7 @@ async function showCustomerReturn(id) {
   el('customer-return-detail').hidden = false;
 }
 function statusLabel(status) {
-  return ({ Deposited: 'Déposé', PickedUp: 'Retiré', Problem: 'Problème signalé', ReturnedToSeller: 'Retourné au vendeur', Delayed: 'En retard', ReturnToSellerReview: 'À examiner par SEQUO', CollectedBySequo: 'Récupéré par SEQUO', Created: 'Créé' })[status] || status;
+  return ({ Deposited: 'Déposé', PickedUp: 'Retiré', Problem: 'Problème signalé', ReturnedToSeller: 'Retourné au vendeur', Delayed: 'En retard', ReturnToSellerReview: 'À examiner par SEQUO', CollectedBySequo: 'Récupéré par SEQUO', CollectedByCourier: 'Remis au coursier', Created: 'Créé' })[status] || status;
 }
 async function showDetail(id) {
   el('detail').hidden = true;
@@ -180,9 +195,14 @@ async function showDetail(id) {
   if (selected?.id !== id) {
     for (const field of ['pickup', 'qr-pickup', 'reason', 'review-note', 'return-note']) el(field).value = '';
     el('identity').checked = false;
+    clearRiderHandoff();
   }
   if (parcel.id !== id || parcel.relayPointId !== el('site').value) throw Error('Le colis ne correspond pas au point relais sélectionné.');
   selected = parcel;
+  if (riderReleaseOperation?.id === id && (parcel.status === 'CollectedByCourier' || !matchesRiderAssignment(riderReleaseOperation, parcel))) {
+    riderReleaseOperation = null;
+    clearRiderHandoff();
+  }
   if (reviewOperation?.id === id && parcel.history.some(event => event.id === reviewOperation.event)) {
     reviewOperation = null; el('review-note').value = '';
   }
@@ -193,22 +213,34 @@ async function showDetail(id) {
     if (button.dataset.parcelId === id) button.textContent = `${id} — ${statusLabel(selected.status)}`;
   });
   const awaitingPickup = ['Deposited', 'Delayed', 'ReturnToSellerReview'].includes(selected.status);
-  el('issue').hidden = !awaitingPickup; el('release').hidden = !awaitingPickup;
-  el('problem').hidden = ['PickedUp', 'CollectedBySequo', 'ReturnedToSeller'].includes(selected.status);
+  const riderPickup = selected.riderPickup;
+  const customerReleaseBlocked = riderPickup?.customerReleaseBlocked === true;
+  if (customerReleaseBlocked) {
+    releaseOperation = null;
+    el('pickup').value = ''; el('qr-pickup').value = ''; el('identity').checked = false;
+  }
+  el('issue').hidden = !awaitingPickup || customerReleaseBlocked;
+  el('release').hidden = !awaitingPickup || customerReleaseBlocked;
+  el('rider-handoff').hidden = !awaitingPickup || !customerReleaseBlocked;
+  el('rider-release').hidden = !awaitingPickup || riderPickup?.canReleaseToRider !== true;
+  el('rider-handoff-assignment').textContent = riderPickup?.canReleaseToRider
+    ? `Mission ${riderPickup.missionReference || 'référence indisponible'} · Coursier ${riderPickup.courierReference || 'à vérifier auprès de SEQUO'}`
+    : 'Ce colis est réservé à une livraison par coursier. Attendez la confirmation de son affectation par SEQUO.';
+  el('problem').hidden = ['PickedUp', 'CollectedBySequo', 'CollectedByCourier', 'ReturnedToSeller'].includes(selected.status);
   el('parcel-title').textContent = selected.id;
   el('parcel-state').textContent = `${statusLabel(selected.status)} — ${selected.relayPointId}`;
-  el('history').replaceChildren(...selected.history.map(event => { const li = document.createElement('li'); li.textContent = `${({Deposit:'Dépôt',RelayRelease:'Retrait validé',Pickup:'Retrait',SequoCollection:'Récupération SEQUO',ReturnDropoff:'Retour',Problem:'Problème',Delay:'Délai dépassé',Review:'Revue opérateur'})[event.type] || event.type} — ${new Date(event.createdAt).toLocaleString('fr')}${event.actorUserId ? ` — ${event.actorUserId}` : ''}${event.message ? ` — ${event.message}` : ''}`; return li; }));
+  el('history').replaceChildren(...selected.history.map(event => { const li = document.createElement('li'); li.textContent = `${({Deposit:'Dépôt',RelayRelease:'Retrait validé',Pickup:'Retrait',SequoCollection:'Récupération SEQUO',RiderPickupReserved:'Livraison par coursier réservée',RiderCollection:'Remise au coursier',ReturnDropoff:'Retour',Problem:'Problème',Delay:'Délai dépassé',Review:'Revue opérateur'})[event.type] || event.type} — ${new Date(event.createdAt).toLocaleString('fr')}${event.actorUserId ? ` — ${event.actorUserId}` : ''}${event.message ? ` — ${event.message}` : ''}`; return li; }));
   const deadline = selected.custody;
   el('deadlines').textContent = deadline ? `Frais éventuels strictement après : ${deadline.feeStartsAt ? new Date(deadline.feeStartsAt).toLocaleString('fr') : 'politique historique à approuver'}. Revue à 30 jours : ${new Date(deadline.reviewDueAt).toLocaleString('fr')}. Aucun tarif ajouté par cet écran.` : '';
   const overdue = deadline?.storageFeeEligible || deadline?.reviewDue;
   el('review').hidden = !overdue;
-  el('seller-return').hidden = !(deadline?.reviewDue && sites.find(site => site.id === selected.relayPointId)?.canReturnToSeller);
+  el('seller-return').hidden = customerReleaseBlocked || !(deadline?.reviewDue && sites.find(site => site.id === selected.relayPointId)?.canReturnToSeller);
   el('detail').hidden = false;
 }
 bind('request-code', async () => { await post('/api/auth/whatsapp/request', { phoneNumber: el('phone').value }, false); el('verify-code').hidden = false; });
 bind('verify-code', async () => { saveTokens(await post('/api/auth/whatsapp/verify', { phoneNumber: el('phone').value, code: el('otp').value, device }, false)); el('otp').value = ''; await openWorkspace(); });
 bind('issue', async () => {
-  if (!selected) return;
+  if (!selected || el('issue').hidden) return;
   const id = selected.id;
   await post(`/api/relay/parcels/${encodeURIComponent(id)}/pickup-credential`, {});
   await showDetail(id);
@@ -246,7 +278,7 @@ bind('seller-return', async () => {
   el('return-confirmed').checked = false; el('return-note').value = ''; dispositionOperation = null;
 });
 bind('release', async () => {
-  if (!selected) return;
+  if (!selected || el('release').hidden) return;
   if (!el('pickup').value && !el('qr-pickup').value) throw Error('Présentez un code numérique ou QR.');
   const id = selected.id;
   // Keep the same key after an uncertain network outcome; changing proof creates a new attempt.
@@ -255,6 +287,27 @@ bind('release', async () => {
   await post(`/api/relay/parcels/${encodeURIComponent(id)}/release`, { relayPointId: selected.relayPointId, rawNumericCode: el('pickup').value || null, rawQrNonce: el('qr-pickup').value || null, identityDocumentMatched: el('identity').checked, eventId: releaseOperation.event, idempotencyKey: releaseOperation.key });
   el('pickup').value = ''; el('qr-pickup').value = ''; el('identity').checked = false; releaseOperation = null;
   await showDetail(id);
+});
+bind('rider-release', async () => {
+  const pickup = selected?.riderPickup;
+  if (!selected || el('rider-release').hidden || pickup?.canReleaseToRider !== true ||
+      !pickup.courierId || pickup.assignmentAttempt == null || !el('rider-handoff-confirmed').checked) return;
+  const id = selected.id;
+  if (!riderReleaseOperation) {
+    const note = el('rider-handoff-note').value.trim();
+    if (!note || note.length > 1000) throw Error('Saisissez une note de remise physique de 1 à 1 000 caractères.');
+    const reference = selected.parcelReference || selected.publicReference || id;
+    const courier = pickup.courierReference || 'affecté à cette mission';
+    if (!window.confirm(`Confirmer la remise physique du colis ${reference} au coursier ${courier} ?`)) return;
+    riderReleaseOperation = {
+      id, siteId: selected.relayPointId, note,
+      body: { missionId: pickup.missionId, courierId: pickup.courierId, assignmentAttempt: pickup.assignmentAttempt, proofMetadata: note, idempotencyKey: crypto.randomUUID() },
+    };
+  }
+  if (!matchesRiderAssignment(riderReleaseOperation, selected)) throw Error('L’affectation du coursier a changé. Actualisez le colis.');
+  await post(`/api/relay/parcels/${encodeURIComponent(id)}/release-to-rider`, riderReleaseOperation.body);
+  await showDetail(id);
+  if (selected?.status !== 'CollectedByCourier') throw Error('La remise au coursier n’est pas confirmée. Actualisez le colis.');
 });
 bind('return-intake', async () => {
   const id = el('customer-return-id').value.trim(); const pin = el('customer-return-pin').value;

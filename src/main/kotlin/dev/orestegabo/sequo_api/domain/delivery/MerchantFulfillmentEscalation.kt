@@ -20,6 +20,7 @@ enum class MerchantFulfillmentEscalationReason {
     SELLER_RESPONSE_SLA_EXCEEDED,
     PACKING_SLA_EXCEEDED,
     MANUAL_SUPPORT_REVIEW,
+    MERCHANT_CANCELLATION_REVIEW,
 }
 
 data class MerchantFulfillmentEscalationSnapshot(

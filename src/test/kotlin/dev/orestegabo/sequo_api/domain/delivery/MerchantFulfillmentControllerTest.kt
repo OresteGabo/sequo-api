@@ -13,18 +13,22 @@ import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.http.HttpStatus
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.Authentication
 import org.springframework.transaction.annotation.Transactional
+import tools.jackson.databind.json.JsonMapper
 
 @SpringBootTest
 @Transactional
 class MerchantFulfillmentControllerTest @Autowired constructor(
     private val controller: MerchantFulfillmentController,
     private val orders: CustomerOrderRecordRepository,
+    private val json: JsonMapper,
 ) {
     @Test
     fun merchantWorkflowIsExposedAndScopedToTheOwningMerchant() {
@@ -68,7 +72,10 @@ class MerchantFulfillmentControllerTest @Autowired constructor(
         controller.markPacked(
             merchant,
             subOrder.id,
-            MerchantFulfillmentController.MarkPackedRequest(merchantId = "merchant-controller-1", packageCount = 2),
+            json.readValue(
+                """{"merchantId":"merchant-controller-1","packageCount":2}""",
+                MerchantFulfillmentController.MarkPackedRequest::class.java,
+            ),
         )
         val handedOff = controller.handoff(
             merchant,
@@ -76,10 +83,61 @@ class MerchantFulfillmentControllerTest @Autowired constructor(
             MerchantFulfillmentController.MerchantActionRequest(merchantId = "merchant-controller-1"),
         )
 
-        assertEquals(HttpStatus.OK, handedOff.statusCode)
-        assertEquals(MerchantSubOrderStatus.HANDED_TO_COURIER, handedOff.bodyAs<MerchantSubOrderSnapshot>().status)
+        assertEquals(HttpStatus.CONFLICT, handedOff.statusCode)
+        assertEquals("merchant_handoff_custody_required", handedOff.bodyAs<MerchantFulfillmentController.ErrorResponse>().code)
+        val waiting = controller.handoffStatus(merchant, subOrder.id, "merchant-controller-1").bodyAs<MerchantHandoffSnapshot>()
+        assertEquals(MerchantHandoffState.WAITING_FOR_DISPATCH, waiting.state)
+        assertEquals(MerchantFulfillmentMode.HOME_DELIVERY, waiting.mode)
+        assertEquals(2, waiting.packageCount)
+        assertEquals(subOrder.publicReference, waiting.reference)
+        assertNull(waiting.collectedAt)
+        assertEquals(HttpStatus.FORBIDDEN, controller.handoffStatus(otherMerchant, subOrder.id, "merchant-controller-2").statusCode)
+        assertEquals(HttpStatus.FORBIDDEN, controller.handoffStatus(customer, subOrder.id, "merchant-controller-1").statusCode)
+        assertEquals(MerchantSubOrderStatus.PACKED_READY, controller.get(merchant, subOrder.id, "merchant-controller-1")
+            .bodyAs<MerchantSubOrderSnapshot>().status)
         assertEquals(HttpStatus.OK, controller.sla(merchant, subOrder.id, merchantId = null).statusCode)
         assertEquals(HttpStatus.OK, controller.get(admin, subOrder.id, merchantId = null).statusCode)
+    }
+
+    @Test
+    fun scopedPackingRequiresAnExplicitWholeCountAndPreservesAnExactReplay() {
+        val admin = auth("admin-package-count", RoleCode.ADMIN)
+        val merchantId = "merchant-controller-1"
+        val merchant = auth("staff-package-count", RoleCode.MERCHANT_STAFF, merchantScopes = setOf(merchantId))
+        val part = controller.create(admin, command("CTRL-PACKAGE-COUNT")).bodyAs<MerchantSubOrderSnapshot>()
+        val action = MerchantFulfillmentController.MerchantActionRequest(merchantId)
+        controller.accept(merchant, part.id, action)
+        val preparing = controller.startPreparation(merchant, part.id, action).bodyAs<MerchantSubOrderSnapshot>()
+        assertNotNull(preparing.preparingAt)
+
+        fun markPacked(body: String) = controller.markPacked(
+            merchant, part.id, json.readValue(body, MerchantFulfillmentController.MarkPackedRequest::class.java),
+        )
+
+        val invalidBodies = listOf("""{"merchantId":"$merchantId"}""") +
+            listOf("null", "0", "-1", "1.8", "\"2\"", "2147483648").map { count ->
+                """{"merchantId":"$merchantId","packageCount":$count}"""
+            }
+        for (invalidBody in invalidBodies) {
+            val rejected = markPacked(invalidBody)
+            assertEquals(HttpStatus.BAD_REQUEST, rejected.statusCode, invalidBody)
+            assertEquals("invalid_merchant_package_count", rejected.bodyAs<MerchantFulfillmentController.ErrorResponse>().code)
+        }
+        val unchanged = controller.get(merchant, part.id, merchantId).bodyAs<MerchantSubOrderSnapshot>()
+        assertEquals(MerchantSubOrderStatus.PREPARING, unchanged.status)
+        assertEquals(0, unchanged.packageCount)
+        assertNull(unchanged.packedReadyAt)
+
+        val exactRequest = """{"merchantId":"$merchantId","packageCount":3}"""
+        val packed = markPacked(exactRequest).bodyAs<MerchantSubOrderSnapshot>()
+        val replay = markPacked(exactRequest).bodyAs<MerchantSubOrderSnapshot>()
+        assertEquals(MerchantSubOrderStatus.PACKED_READY, packed.status)
+        assertEquals(3, packed.packageCount)
+        assertNotNull(packed.packedReadyAt)
+        assertEquals(packed.packedReadyAt, replay.packedReadyAt)
+        val otherCount = markPacked("""{"merchantId":"$merchantId","packageCount":4}""")
+        assertEquals(HttpStatus.BAD_REQUEST, otherCount.statusCode)
+        assertEquals(3, controller.get(merchant, part.id, merchantId).bodyAs<MerchantSubOrderSnapshot>().packageCount)
     }
 
     @Test
@@ -153,6 +211,30 @@ class MerchantFulfillmentControllerTest @Autowired constructor(
         assertEquals(HttpStatus.OK, scopedAccept.statusCode)
     }
 
+    @Test
+    fun merchantCannotReadExplicitlyUnpaidPartThroughDetailHistoryOrSla() {
+        val admin = auth("admin-unpaid", RoleCode.ADMIN)
+        val merchantId = "merchant-controller-1"
+        val merchant = auth("staff-unpaid", RoleCode.MERCHANT_STAFF, merchantScopes = setOf(merchantId))
+        val stranger = auth("staff-unpaid-foreign", RoleCode.MERCHANT_STAFF, merchantScopes = setOf("another-shop"))
+
+        for (unverified in listOf(PaymentValidationStatus.Pending, PaymentValidationStatus.Failed, PaymentValidationStatus.Cancelled)) {
+            val code = "CTRL-${unverified.name}"
+            orders.save(order("order-$code", unverified))
+            val part = controller.create(admin, command(code)).bodyAs<MerchantSubOrderSnapshot>()
+
+            assertEquals(HttpStatus.NOT_FOUND, controller.get(merchant, part.id, merchantId).statusCode)
+            assertEquals(HttpStatus.NOT_FOUND, controller.sla(merchant, part.id, merchantId).statusCode)
+            assertEquals(HttpStatus.FORBIDDEN, controller.get(stranger, part.id, merchantId).statusCode)
+            assertEquals(HttpStatus.FORBIDDEN, controller.sla(stranger, part.id, merchantId).statusCode)
+            assertEquals(unverified, controller.get(admin, part.id, null).bodyAs<MerchantSubOrderSnapshot>().orderPaymentStatus)
+            assertEquals(HttpStatus.OK, controller.sla(admin, part.id, null).statusCode)
+        }
+
+        assertEquals(emptyList(), controller.list(merchant, merchantId, null).bodyAs<List<MerchantSubOrderSnapshot>>())
+        assertEquals(emptyList(), controller.list(merchant, merchantId, null, history = true).bodyAs<List<MerchantSubOrderSnapshot>>())
+    }
+
     private fun command(code: String): CreateMerchantSubOrderCommand {
         if (!orders.existsById("order-$code")) orders.save(order("order-$code"))
         return CreateMerchantSubOrderCommand(
@@ -175,7 +257,7 @@ class MerchantFulfillmentControllerTest @Autowired constructor(
             details = JwtAuthenticationDetails(webAuthenticationDetails = null, sessionId = null, merchantScopeIds = merchantScopes)
         }
 
-    private fun order(orderId: String) =
+    private fun order(orderId: String, paymentStatus: PaymentValidationStatus = PaymentValidationStatus.Validated) =
         CustomerOrderRecord(
             id = orderId,
             checkoutId = "checkout-$orderId",
@@ -191,7 +273,7 @@ class MerchantFulfillmentControllerTest @Autowired constructor(
             paymentProvider = "YAS_TOGO",
             paymentReference = "payment-$orderId",
             providerReference = "provider-$orderId",
-            paymentStatus = PaymentValidationStatus.Validated,
+            paymentStatus = paymentStatus,
             orderStatus = CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT,
             createdAt = Instant.parse("2026-09-09T10:00:00Z"),
             updatedAt = Instant.parse("2026-09-09T10:00:00Z"),

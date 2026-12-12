@@ -1,0 +1,3685 @@
+{
+  "revision": "2026-12-08-expanded",
+  "imageSource": "Built-in ImageGen, illustrative sample products",
+  "categories": [
+    {
+      "key": "footwear",
+      "title": "Shoes",
+      "supportLabel": "Chaussures pour tous",
+      "accentHex": "#805D43",
+      "sortOrder": 32
+    },
+    {
+      "key": "accessories",
+      "title": "Accessoires",
+      "supportLabel": "Bijoux, sacs et accessoires",
+      "accentHex": "#2F7576",
+      "sortOrder": 35
+    }
+  ],
+  "products": [
+    {
+      "id": "demo-v1-marche-13",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Papaye solo",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 1200,
+      "sortOrder": 144,
+      "file": "demo-v1-marche-13-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "33f50b6cb6f7201589ac3d1c02361c9e7a93fdccf626d60a495c89e72ac9e986"
+    },
+    {
+      "id": "demo-v1-marche-14",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Goyaves roses",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 1400,
+      "sortOrder": 145,
+      "file": "demo-v1-marche-14-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "75ee24b4eba1a729d0aaa84ac7de2467ab63d16ac5e0315e1c4645fdd384656c"
+    },
+    {
+      "id": "demo-v1-marche-15",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Pastèque",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 850,
+      "sortOrder": 146,
+      "file": "demo-v1-marche-15-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "5cd8c05b2aa9d32b83f225521c0f0ff27075d2e573babc2eff43b24166ab34db"
+    },
+    {
+      "id": "demo-v1-marche-16",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Fruits de la passion",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 2200,
+      "sortOrder": 147,
+      "file": "demo-v1-marche-16-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "43b4cedb27ec023d4630d5a1149ee64b26e3686a5a1d5a0bee83df117f62352c"
+    },
+    {
+      "id": "demo-v1-marche-17",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Citrons verts",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 1400,
+      "sortOrder": 148,
+      "file": "demo-v1-marche-17-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "8b1ea7465a9a9bff35e113c0f2625789e08a761f8c19a39681da7334f283ec5b"
+    },
+    {
+      "id": "demo-v1-marche-18",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Mandarines",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 1500,
+      "sortOrder": 149,
+      "file": "demo-v1-marche-18-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "e3202332fcf138674816461f3daf41ba179c6f8efde34c35da55041855dccc34"
+    },
+    {
+      "id": "demo-v1-marche-19",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Pamplemousses roses",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 1200,
+      "sortOrder": 150,
+      "file": "demo-v1-marche-19-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "8144d3191e2cea230813678c36b5493e2ee4732ad29fdabf6e42f6150f040ca9"
+    },
+    {
+      "id": "demo-v1-marche-20",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Raisins rouges",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 3400,
+      "sortOrder": 151,
+      "file": "demo-v1-marche-20-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "f4f70cc5f9783caab571adb9292ef2c4caedcfe3a51173ced200bd743be4b6b2"
+    },
+    {
+      "id": "demo-v1-marche-21",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Corossol",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 1800,
+      "sortOrder": 152,
+      "file": "demo-v1-marche-21-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "4d28656cb821ffcb63f55ea401936f68ab492af0914e60690fdee199f5ccc9f0"
+    },
+    {
+      "id": "demo-v1-marche-22",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Pommes cannelle",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 2400,
+      "sortOrder": 153,
+      "file": "demo-v1-marche-22-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "58b9fd4ccf8f40ef833c1794dc1b5b25e8c76a3ca97f37acf87b3653228f67d5"
+    },
+    {
+      "id": "demo-v1-marche-23",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Grenades",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 2900,
+      "sortOrder": 154,
+      "file": "demo-v1-marche-23-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "0b22db91bffc391a3018d78822e208c55f47cfb26eb3af67e1f08b1ef65f7b5a"
+    },
+    {
+      "id": "demo-v1-marche-24",
+      "merchantId": "demo-v1-shop-marche",
+      "name": "Tamarin frais",
+      "category": "grocery",
+      "subcategory": "Fruits",
+      "price": 1800,
+      "sortOrder": 155,
+      "file": "demo-v1-marche-24-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "amount",
+          "name": "Quantité",
+          "type": "MEASURE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "500 g",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true,
+              "measureAmount": 0.5
+            },
+            {
+              "key": "2",
+              "name": "1 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true,
+              "measureAmount": 1
+            },
+            {
+              "key": "3",
+              "name": "2 kg",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true,
+              "measureAmount": 2
+            }
+          ],
+          "unit": "KG"
+        }
+      ],
+      "imageSha256": "9bbd16038bb2415a1db8185f49d7a2a3a26ca0428cd0267eda6c429ce3abf76f"
+    },
+    {
+      "id": "demo-v1-tech-13",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Chargeur double USB-C 30 W",
+      "category": "electronics",
+      "subcategory": "Charge et alimentation",
+      "price": 6500,
+      "sortOrder": 156,
+      "file": "demo-v1-tech-13-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "aa1b540a89bd70ea9711950dda3b217e2748296e18325845170a9b17ce02f070"
+    },
+    {
+      "id": "demo-v1-tech-14",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Écouteurs Bluetooth avec étui",
+      "category": "electronics",
+      "subcategory": "Audio",
+      "price": 9900,
+      "sortOrder": 157,
+      "file": "demo-v1-tech-14-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "cf6c114a2787f63c7158c3c357e0f0fa827bbde0660857586a9ce2c629142736"
+    },
+    {
+      "id": "demo-v1-tech-15",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Socle de charge sans fil 15 W",
+      "category": "electronics",
+      "subcategory": "Charge et alimentation",
+      "price": 8500,
+      "sortOrder": 158,
+      "file": "demo-v1-tech-15-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "23e6818edbae268096550d9d80935949a7a58ced7519a217ec94a08b60f0cb71"
+    },
+    {
+      "id": "demo-v1-tech-16",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Écran PC 24 pouces",
+      "category": "electronics",
+      "subcategory": "Périphériques",
+      "price": 62000,
+      "sortOrder": 159,
+      "file": "demo-v1-tech-16-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "04314de40d07207bc41cc2d969d4b4a44a73243953ea02ccfdcceeff13672e6b"
+    },
+    {
+      "id": "demo-v1-tech-17",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Webcam USB 1080p",
+      "category": "electronics",
+      "subcategory": "Périphériques",
+      "price": 12500,
+      "sortOrder": 160,
+      "file": "demo-v1-tech-17-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "c77e18dcdc40d1a653f47a98f0cf3f53a5d5b7e1b98dee6b2f1dd6ac5703d77b"
+    },
+    {
+      "id": "demo-v1-tech-18",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Microphone USB de bureau",
+      "category": "electronics",
+      "subcategory": "Audio",
+      "price": 14500,
+      "sortOrder": 161,
+      "file": "demo-v1-tech-18-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "4743c1e0cd9003777a9f04e8b539d9147ceac2223efdf902a2fd22f2c4280322"
+    },
+    {
+      "id": "demo-v1-tech-19",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Télécommande universelle",
+      "category": "electronics",
+      "subcategory": "Périphériques",
+      "price": 4200,
+      "sortOrder": 162,
+      "file": "demo-v1-tech-19-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "db9be7c006ba25e0a6a5a30ee7eb503de9965312856fe5ccb24a9dae04918eaf"
+    },
+    {
+      "id": "demo-v1-tech-20",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Adaptateur USB-C vers HDMI",
+      "category": "electronics",
+      "subcategory": "Connectique",
+      "price": 5300,
+      "sortOrder": 163,
+      "file": "demo-v1-tech-20-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "4584765c9af44c8e2b0d679536d806d6ac10519b708dbfb22aea5387e40a9846"
+    },
+    {
+      "id": "demo-v1-tech-21",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Multiprise avec ports USB",
+      "category": "electronics",
+      "subcategory": "Charge et alimentation",
+      "price": 9200,
+      "sortOrder": 164,
+      "file": "demo-v1-tech-21-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "2674790922d499bdec9929aff077657d65e3988b249bd8a2d16ca4cf34b03a80"
+    },
+    {
+      "id": "demo-v1-tech-22",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Câble USB-C 2 m",
+      "category": "electronics",
+      "subcategory": "Connectique",
+      "price": 3800,
+      "sortOrder": 165,
+      "file": "demo-v1-tech-22-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "a69fda4b8f6219ac9525f5900235b48a60ed8265d0e8adb8e11e75bc3117e63a"
+    },
+    {
+      "id": "demo-v1-tech-23",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Routeur Wi-Fi double bande",
+      "category": "electronics",
+      "subcategory": "Réseau et stockage",
+      "price": 18500,
+      "sortOrder": 166,
+      "file": "demo-v1-tech-23-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "64a69f13f1d7cd6490f6a4424debfdf8f18f04489bdc8542481360f1e0984ceb"
+    },
+    {
+      "id": "demo-v1-tech-24",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Lampe de bureau LED réglable",
+      "category": "electronics",
+      "subcategory": "Périphériques",
+      "price": 9600,
+      "sortOrder": 167,
+      "file": "demo-v1-tech-24-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "05eafa6c9c58ec46cf265f19b640b3db692121b531e4a712924c5fc26a434147"
+    },
+    {
+      "id": "demo-v1-tech-25",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Réveil numérique de chevet",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 5200,
+      "sortOrder": 168,
+      "file": "demo-v1-tech-25-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "f6af2ad499250b255ff9046b7a8b57ccc054de30a7e2cd98e1f565a5f20e7613"
+    },
+    {
+      "id": "demo-v1-tech-26",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Lampe de lecture rechargeable",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 4100,
+      "sortOrder": 169,
+      "file": "demo-v1-tech-26-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "4df81a08065ed50f03587100854a3b9497abe5599d77ee62359177c5acf5f395"
+    },
+    {
+      "id": "demo-v1-tech-27",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Bracelet d’activité",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 13500,
+      "sortOrder": 170,
+      "file": "demo-v1-tech-27-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "ab5a4f1113632de6061e5e852f44fbb0071220daacddf18c5c253043153a600a"
+    },
+    {
+      "id": "demo-v1-tech-28",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Mini ventilateur rechargeable",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 7800,
+      "sortOrder": 171,
+      "file": "demo-v1-tech-28-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "5cdf4c86c74cabe13fe575b541056215f0fee43fb448882e02ae68c49f1c6606"
+    },
+    {
+      "id": "demo-v1-tech-29",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Balance de cuisine numérique",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 6500,
+      "sortOrder": 172,
+      "file": "demo-v1-tech-29-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "35e72d039eae4e7bad905f60bca4e14b94fd0537dc9e69c7f5c62dca2aeb7687"
+    },
+    {
+      "id": "demo-v1-tech-30",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Diffuseur d’arôme USB",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 8200,
+      "sortOrder": 173,
+      "file": "demo-v1-tech-30-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "ce09d3bd7ea5e53904c9d79e75ecadb4ac7bd46509dac4e78ab6ffdb615544eb"
+    },
+    {
+      "id": "demo-v1-tech-31",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Cadre photo numérique",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 19800,
+      "sortOrder": 174,
+      "file": "demo-v1-tech-31-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "e854fbf7d658f4784977616323a18c1fa6c78076745cd9eb1a9f5ee43339ff11"
+    },
+    {
+      "id": "demo-v1-tech-32",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Veilleuse tactile",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 5100,
+      "sortOrder": 175,
+      "file": "demo-v1-tech-32-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "67c463f40b02cb17da89534fc1873f479d0216a08c9c382d7c1b997ecfcfd2fc"
+    },
+    {
+      "id": "demo-v1-tech-33",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Projecteur compact",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 36500,
+      "sortOrder": 176,
+      "file": "demo-v1-tech-33-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "6ede3abd7b29269978f873262a4b680be60f54583ef5b8a5117202049b07b79b"
+    },
+    {
+      "id": "demo-v1-tech-34",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Mini imprimante photo thermique",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 16800,
+      "sortOrder": 177,
+      "file": "demo-v1-tech-34-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "238361ede1168b632c484e3e7593bc6f8936063f723ae665ae7a65e5cf315555"
+    },
+    {
+      "id": "demo-v1-tech-35",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Radio FM portable",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 9700,
+      "sortOrder": 178,
+      "file": "demo-v1-tech-35-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "853d307159a849a475294cb01414be92d600a98c03ae38a46a34ee0cc96015d7"
+    },
+    {
+      "id": "demo-v1-tech-36",
+      "merchantId": "demo-v1-shop-tech",
+      "name": "Thermomètre d’intérieur numérique",
+      "category": "accessories",
+      "subcategory": "Électronique du quotidien",
+      "price": 4900,
+      "sortOrder": 179,
+      "file": "demo-v1-tech-36-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "84f8c75840df2cde309eeafa1a8a0c8c1a078a5d33291cae9cb782598aa5070b"
+    },
+    {
+      "id": "demo-v1-mode-13",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Robe portefeuille en wax",
+      "category": "fashion",
+      "subcategory": "Femmes",
+      "price": 8000,
+      "sortOrder": 180,
+      "file": "demo-v1-mode-13-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "25212013e44b397ff871bbecabe3d36ad695a5d15ae9eab8871c519fc3e2d5e9"
+    },
+    {
+      "id": "demo-v1-mode-14",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Ensemble palazzo en lin",
+      "category": "fashion",
+      "subcategory": "Femmes",
+      "price": 9000,
+      "sortOrder": 181,
+      "file": "demo-v1-mode-14-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "b0c320f2a00da97011c25afdfe463c2dd8f67824336ae77ffbdc03b45162cbab"
+    },
+    {
+      "id": "demo-v1-mode-15",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Top à col carré",
+      "category": "fashion",
+      "subcategory": "Femmes",
+      "price": 4000,
+      "sortOrder": 182,
+      "file": "demo-v1-mode-15-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "df871b3179b4deaf02ad22a38b50e36d83af3039beb4ea40b0f5a0a7d3ba447b"
+    },
+    {
+      "id": "demo-v1-mode-16",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Chemise à col mao",
+      "category": "fashion",
+      "subcategory": "Hommes",
+      "price": 6000,
+      "sortOrder": 183,
+      "file": "demo-v1-mode-16-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "98fbaaa37109ff38e46d5ceca16c57639fd617fa52cf42394bb87ccae6ed9699"
+    },
+    {
+      "id": "demo-v1-mode-17",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Pantalon chino sable",
+      "category": "fashion",
+      "subcategory": "Hommes",
+      "price": 7000,
+      "sortOrder": 184,
+      "file": "demo-v1-mode-17-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "d6101a7d408f4795ba3e402e0555cbec2611f9f057623b43351f225625149543"
+    },
+    {
+      "id": "demo-v1-mode-18",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Boubou court brodé",
+      "category": "fashion",
+      "subcategory": "Hommes",
+      "price": 8500,
+      "sortOrder": 185,
+      "file": "demo-v1-mode-18-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "3ac5b9fe9ae276695902155638acb97fedd51b21646a18076ae54fcb4212b2b0"
+    },
+    {
+      "id": "demo-v1-mode-19",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Veste en jean brut",
+      "category": "fashion",
+      "subcategory": "Unisexe",
+      "price": 7500,
+      "sortOrder": 186,
+      "file": "demo-v1-mode-19-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "59a9e298a6b610804ae29c2d6d4d99fa36ecd08cc149c40a026385f71c3b581c"
+    },
+    {
+      "id": "demo-v1-mode-20",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Pantalon cargo olive",
+      "category": "fashion",
+      "subcategory": "Unisexe",
+      "price": 7000,
+      "sortOrder": 187,
+      "file": "demo-v1-mode-20-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "b5df4f86e0084b940ccb95a8daa84a84fea80beb9b47747567633ace6913196d"
+    },
+    {
+      "id": "demo-v1-mode-21",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Tunique ample grande taille",
+      "category": "fashion",
+      "subcategory": "Grandes tailles",
+      "price": 6500,
+      "sortOrder": 188,
+      "file": "demo-v1-mode-21-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "3XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "4XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "1b221c844eba49053590be776e96a2857cd4ebb421a932d1d40eaba83c4307ed"
+    },
+    {
+      "id": "demo-v1-mode-22",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Robe midi grande taille",
+      "category": "fashion",
+      "subcategory": "Grandes tailles",
+      "price": 7900,
+      "sortOrder": 189,
+      "file": "demo-v1-mode-22-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "3XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "4XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "fddede8c642c373a860d21768eb64aa2e834f822fd15199a184aa46fc28d011b"
+    },
+    {
+      "id": "demo-v1-mode-23",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Chemise à pressions",
+      "category": "fashion",
+      "subcategory": "Vêtements faciles à enfiler",
+      "price": 5900,
+      "sortOrder": 190,
+      "file": "demo-v1-mode-23-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "ad0464a0df10e02333020de2da84a798eb1ded709b5434640c907a6f36862b19"
+    },
+    {
+      "id": "demo-v1-mode-24",
+      "merchantId": "demo-v1-shop-mode",
+      "name": "Pantalon à taille élastique",
+      "category": "fashion",
+      "subcategory": "Vêtements faciles à enfiler",
+      "price": 6100,
+      "sortOrder": 191,
+      "file": "demo-v1-mode-24-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "XS",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "S",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "M",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "L",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "2XL",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "639426e406b86b103e1606427a8085dc10bd6c050c9ee39519f6b4c3168fdf6b"
+    },
+    {
+      "id": "demo-v1-petits-13",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Sweat à capuche ado",
+      "category": "fashion",
+      "subcategory": "Adolescents",
+      "price": 5500,
+      "sortOrder": 192,
+      "file": "demo-v1-petits-13-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "12 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "14 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "16 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "18 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "83517f4fd59ba528f3d4375061bb8ef7971501fe9dd318e348115cde55d88a70"
+    },
+    {
+      "id": "demo-v1-petits-14",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Pantalon de jogging ado",
+      "category": "fashion",
+      "subcategory": "Adolescents",
+      "price": 4800,
+      "sortOrder": 193,
+      "file": "demo-v1-petits-14-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "12 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "14 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "16 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "18 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "dd79849e5d214d0cdb9ec58323660dc9ba65df658971ac2c96d1b7a5b28d7ac3"
+    },
+    {
+      "id": "demo-v1-petits-15",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Surchemise à carreaux ado",
+      "category": "fashion",
+      "subcategory": "Adolescents",
+      "price": 5300,
+      "sortOrder": 194,
+      "file": "demo-v1-petits-15-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "12 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "14 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "16 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "18 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "fc6d9df64acf168fd4ba2b31aa065d11635740ab9d8104bb45ac1105ab38a0eb"
+    },
+    {
+      "id": "demo-v1-petits-16",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Combinaison de pluie enfant",
+      "category": "fashion",
+      "subcategory": "Enfants",
+      "price": 5500,
+      "sortOrder": 195,
+      "file": "demo-v1-petits-16-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "4 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "6 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "8 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "10 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "12 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "a618eb1cd2668e412e7917569cb3ae64e88198c1706afa388a22caf82b3928a7"
+    },
+    {
+      "id": "demo-v1-petits-17",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Bermuda enfant en toile",
+      "category": "fashion",
+      "subcategory": "Enfants",
+      "price": 3500,
+      "sortOrder": 196,
+      "file": "demo-v1-petits-17-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "4 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "6 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "8 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "10 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "12 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "4f19f39ac245d9269f49836c49b13c20a5155a5c6f51784df57db1308956e548"
+    },
+    {
+      "id": "demo-v1-petits-18",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Cardigan léger enfant",
+      "category": "fashion",
+      "subcategory": "Enfants",
+      "price": 4800,
+      "sortOrder": 197,
+      "file": "demo-v1-petits-18-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "4 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "6 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "8 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "10 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "12 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "fed5c4284412d6dc17e6aeffe66fab21570a7de76586cefafcd8863f08e9fc93"
+    },
+    {
+      "id": "demo-v1-petits-19",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Coupe-vent enfant",
+      "category": "fashion",
+      "subcategory": "Enfants",
+      "price": 6000,
+      "sortOrder": 198,
+      "file": "demo-v1-petits-19-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "4 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "6 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "8 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "10 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "12 ans",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "638c668912818d628475d2ad312515eed8f3fc3a1dd8946f068f9b3d7f05e658"
+    },
+    {
+      "id": "demo-v1-petits-20",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Combinaison bébé à pressions",
+      "category": "fashion",
+      "subcategory": "Bébés",
+      "price": 4500,
+      "sortOrder": 199,
+      "file": "demo-v1-petits-20-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "0–3 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "3–6 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "6–9 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "9–12 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "8384b5e116e29d97205fc81fe7cb1819993cddeeede021dd8d9f07886f12e1b6"
+    },
+    {
+      "id": "demo-v1-petits-21",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Bavoir bébé en coton",
+      "category": "fashion",
+      "subcategory": "Bébés",
+      "price": 1500,
+      "sortOrder": 200,
+      "file": "demo-v1-petits-21-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "2039fd115624f95de3113693441ff364e3153d38b1b4599f99c5fa06b1c19b27"
+    },
+    {
+      "id": "demo-v1-petits-22",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Pyjama bébé à pieds",
+      "category": "fashion",
+      "subcategory": "Bébés",
+      "price": 4200,
+      "sortOrder": 201,
+      "file": "demo-v1-petits-22-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "0–3 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "3–6 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "6–9 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "9–12 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "dbeb2a265df8bfe07ce87cdf70945e851406c857ab2d12ca432c13a69dac3acc"
+    },
+    {
+      "id": "demo-v1-petits-23",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Lot de trois langes en mousseline",
+      "category": "fashion",
+      "subcategory": "Bébés",
+      "price": 3500,
+      "sortOrder": 202,
+      "file": "demo-v1-petits-23-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "b5ddd407a45f6f19c330fda7b1b5c34303e7b5fef644d003ec92d2ca0dba7e36"
+    },
+    {
+      "id": "demo-v1-petits-24",
+      "merchantId": "demo-v1-shop-petits",
+      "name": "Deux paires de chaussettes nouveau-né",
+      "category": "fashion",
+      "subcategory": "Bébés",
+      "price": 1500,
+      "sortOrder": 203,
+      "file": "demo-v1-petits-24-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "628d16705d479ed5d4ce15a34a1d6312087ee7e6b33d9690fba0c6e411bb4c10"
+    },
+    {
+      "id": "demo-v1-pas-13",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Sandales à brides fines",
+      "category": "footwear",
+      "subcategory": "Femmes",
+      "price": 6500,
+      "sortOrder": 204,
+      "file": "demo-v1-pas-13-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "35",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "36",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "37",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "38",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "39",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "40",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "41",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "42",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "4954ac5466c25a5c3bf6ce65ef17a2bf35b06ed911db4164083258b82550ab40"
+    },
+    {
+      "id": "demo-v1-pas-14",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Escarpins à talon bloc",
+      "category": "footwear",
+      "subcategory": "Femmes",
+      "price": 8500,
+      "sortOrder": 205,
+      "file": "demo-v1-pas-14-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "35",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "36",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "37",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "38",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "39",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "40",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "41",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "42",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "50793ca6608f22bd38c931c389c65e453937a5859b9e6cb79d8aa96a98fbf4cb"
+    },
+    {
+      "id": "demo-v1-pas-15",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Derbies noires",
+      "category": "footwear",
+      "subcategory": "Hommes",
+      "price": 8500,
+      "sortOrder": 206,
+      "file": "demo-v1-pas-15-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "39",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "40",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "41",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "42",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "43",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "44",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "45",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "46",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "55908ee5ca395a7d08e33c4f3a107172d74f7ea4ec26f3daa612044174355de3"
+    },
+    {
+      "id": "demo-v1-pas-16",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Sandales de marche à scratch",
+      "category": "footwear",
+      "subcategory": "Hommes",
+      "price": 7300,
+      "sortOrder": 207,
+      "file": "demo-v1-pas-16-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "39",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "40",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "41",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "42",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "43",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "44",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "45",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "46",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "ae910be2b734b1349834c5367de908b9c694e0de27d3bd01ce4a48527cd83e77"
+    },
+    {
+      "id": "demo-v1-pas-17",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Sabots en mousse",
+      "category": "footwear",
+      "subcategory": "Unisexe",
+      "price": 4500,
+      "sortOrder": 208,
+      "file": "demo-v1-pas-17-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "36",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "37",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "38",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "39",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "40",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "41",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "42",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "43",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            },
+            {
+              "key": "9",
+              "name": "44",
+              "priceDeltaCfa": 0,
+              "sortOrder": 8,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "1af31572ef07f847506459958374e1fe4a8ccecc429f511ee917270aeae98352"
+    },
+    {
+      "id": "demo-v1-pas-18",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Baskets en toile écrue",
+      "category": "footwear",
+      "subcategory": "Unisexe",
+      "price": 6600,
+      "sortOrder": 209,
+      "file": "demo-v1-pas-18-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "36",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "37",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "38",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "39",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "40",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "41",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "42",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "43",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            },
+            {
+              "key": "9",
+              "name": "44",
+              "priceDeltaCfa": 0,
+              "sortOrder": 8,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "b0daddef99808db275dafabc929a2b09e2349582c3e392cbbb6adc60a4441e08"
+    },
+    {
+      "id": "demo-v1-pas-19",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Chaussures de course légères",
+      "category": "footwear",
+      "subcategory": "Sport",
+      "price": 11500,
+      "sortOrder": 210,
+      "file": "demo-v1-pas-19-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "36",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "37",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "38",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "39",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "40",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "41",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "42",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "43",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            },
+            {
+              "key": "9",
+              "name": "44",
+              "priceDeltaCfa": 0,
+              "sortOrder": 8,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "c6dfeaaf296128bc7d3781607fb3b2342617b82a6e30227577a2a953a00480e5"
+    },
+    {
+      "id": "demo-v1-pas-20",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Chaussures de randonnée basses",
+      "category": "footwear",
+      "subcategory": "Sport",
+      "price": 13800,
+      "sortOrder": 211,
+      "file": "demo-v1-pas-20-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "36",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "37",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "38",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "39",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "40",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "41",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "42",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "43",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            },
+            {
+              "key": "9",
+              "name": "44",
+              "priceDeltaCfa": 0,
+              "sortOrder": 8,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "9adbfb45b974a6a0d36319df83860815530a9d684299561d6fa21ae15189fbde"
+    },
+    {
+      "id": "demo-v1-pas-21",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Sandales enfant à scratch",
+      "category": "footwear",
+      "subcategory": "Enfants",
+      "price": 4500,
+      "sortOrder": 212,
+      "file": "demo-v1-pas-21-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "25",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "26",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "27",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "28",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "29",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "30",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "31",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "32",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            },
+            {
+              "key": "9",
+              "name": "33",
+              "priceDeltaCfa": 0,
+              "sortOrder": 8,
+              "active": true
+            },
+            {
+              "key": "10",
+              "name": "34",
+              "priceDeltaCfa": 0,
+              "sortOrder": 9,
+              "active": true
+            },
+            {
+              "key": "11",
+              "name": "35",
+              "priceDeltaCfa": 0,
+              "sortOrder": 10,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "b678b7af2245518d6e931d5450a6899043286d685fe11d1d458b2992eacc8ade"
+    },
+    {
+      "id": "demo-v1-pas-22",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Baskets enfant à deux brides",
+      "category": "footwear",
+      "subcategory": "Enfants",
+      "price": 5800,
+      "sortOrder": 213,
+      "file": "demo-v1-pas-22-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Pointure",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "25",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "26",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "27",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            },
+            {
+              "key": "4",
+              "name": "28",
+              "priceDeltaCfa": 0,
+              "sortOrder": 3,
+              "active": true
+            },
+            {
+              "key": "5",
+              "name": "29",
+              "priceDeltaCfa": 0,
+              "sortOrder": 4,
+              "active": true
+            },
+            {
+              "key": "6",
+              "name": "30",
+              "priceDeltaCfa": 0,
+              "sortOrder": 5,
+              "active": true
+            },
+            {
+              "key": "7",
+              "name": "31",
+              "priceDeltaCfa": 0,
+              "sortOrder": 6,
+              "active": true
+            },
+            {
+              "key": "8",
+              "name": "32",
+              "priceDeltaCfa": 0,
+              "sortOrder": 7,
+              "active": true
+            },
+            {
+              "key": "9",
+              "name": "33",
+              "priceDeltaCfa": 0,
+              "sortOrder": 8,
+              "active": true
+            },
+            {
+              "key": "10",
+              "name": "34",
+              "priceDeltaCfa": 0,
+              "sortOrder": 9,
+              "active": true
+            },
+            {
+              "key": "11",
+              "name": "35",
+              "priceDeltaCfa": 0,
+              "sortOrder": 10,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "018cdaca730f86465d922b699a3a9ca97fd2cc396ca24a1f746684ad004039d0"
+    },
+    {
+      "id": "demo-v1-pas-23",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Chaussons bébé souples",
+      "category": "footwear",
+      "subcategory": "Bébés",
+      "price": 2500,
+      "sortOrder": 214,
+      "file": "demo-v1-pas-23-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "0–3 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "3–6 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "6–12 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "16f990a6bd6bb1e5de4bf82ea95e26a70e76b7dc36ff61fc907815d21abb7ca6"
+    },
+    {
+      "id": "demo-v1-pas-24",
+      "merchantId": "demo-v1-shop-pas",
+      "name": "Chaussures bébé en toile",
+      "category": "footwear",
+      "subcategory": "Bébés",
+      "price": 3200,
+      "sortOrder": 215,
+      "file": "demo-v1-pas-24-expanded-20261208.jpg",
+      "groups": [
+        {
+          "key": "size",
+          "name": "Taille",
+          "type": "SIZE",
+          "minChoices": 1,
+          "maxChoices": 1,
+          "sortOrder": 0,
+          "options": [
+            {
+              "key": "1",
+              "name": "0–3 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 0,
+              "active": true
+            },
+            {
+              "key": "2",
+              "name": "3–6 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 1,
+              "active": true
+            },
+            {
+              "key": "3",
+              "name": "6–12 mois",
+              "priceDeltaCfa": 0,
+              "sortOrder": 2,
+              "active": true
+            }
+          ]
+        }
+      ],
+      "imageSha256": "5ab7f95d571290d6a9356cb3f260b3fdb54f8707dd87fa39a3468f04163396c7"
+    },
+    {
+      "id": "demo-v1-essentiels-13",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Créoles en acier doré",
+      "category": "accessories",
+      "subcategory": "Bijoux",
+      "price": 2500,
+      "sortOrder": 216,
+      "file": "demo-v1-essentiels-13-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "acaeea61e70d18dbd24d9511d0729d6ee7bbbf92bfed2dc290b062d7f09485ec"
+    },
+    {
+      "id": "demo-v1-essentiels-14",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Bracelet de perles en bois",
+      "category": "accessories",
+      "subcategory": "Bijoux",
+      "price": 2100,
+      "sortOrder": 217,
+      "file": "demo-v1-essentiels-14-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "df7729577b6097889c2f610220e81e1529eaa3a5a99c6be9b874f17359a8335c"
+    },
+    {
+      "id": "demo-v1-essentiels-15",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Lunettes de soleil rondes",
+      "category": "accessories",
+      "subcategory": "Lunettes de soleil",
+      "price": 3500,
+      "sortOrder": 218,
+      "file": "demo-v1-essentiels-15-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "13a0792cddfda34bd2b0106f07eb45430d82db117851197d2f31e9d235bb60c5"
+    },
+    {
+      "id": "demo-v1-essentiels-16",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Lunettes de soleil rectangulaires",
+      "category": "accessories",
+      "subcategory": "Lunettes de soleil",
+      "price": 3900,
+      "sortOrder": 219,
+      "file": "demo-v1-essentiels-16-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "427e066fead2184090fbb31d3f186de6b981d38ac3801f3c0d3d8afc035d37ee"
+    },
+    {
+      "id": "demo-v1-essentiels-17",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Sac bandoulière en raphia",
+      "category": "accessories",
+      "subcategory": "Sacs et étuis",
+      "price": 4500,
+      "sortOrder": 220,
+      "file": "demo-v1-essentiels-17-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "f3366ab51f1493fec9a794991b074de42bc7fb2e79139fef7829dd1885feb0d9"
+    },
+    {
+      "id": "demo-v1-essentiels-18",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Étui zippé pour lunettes",
+      "category": "accessories",
+      "subcategory": "Sacs et étuis",
+      "price": 2300,
+      "sortOrder": 221,
+      "file": "demo-v1-essentiels-18-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "ea30cfb7e8179ae258c6d709746306ea6615930b336576a6709f3f3545739546"
+    },
+    {
+      "id": "demo-v1-essentiels-19",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Bonnet côtelé gris",
+      "category": "accessories",
+      "subcategory": "Bonnets",
+      "price": 2400,
+      "sortOrder": 222,
+      "file": "demo-v1-essentiels-19-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "f7f2ae8c13ed62aab8abf10a79795ddfd469960043a4c41ab7f122615b737aa0"
+    },
+    {
+      "id": "demo-v1-essentiels-20",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Bonnet léger en coton",
+      "category": "accessories",
+      "subcategory": "Bonnets",
+      "price": 2200,
+      "sortOrder": 223,
+      "file": "demo-v1-essentiels-20-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "73c7e717fb4e9172cf85769a646287e9ed74305069a527e47e7cd5e795c0755f"
+    },
+    {
+      "id": "demo-v1-essentiels-21",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Casquette en coton",
+      "category": "accessories",
+      "subcategory": "Chapeaux et casquettes",
+      "price": 2800,
+      "sortOrder": 224,
+      "file": "demo-v1-essentiels-21-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "36f9713fa9c297b1c9fe156b2b4916c84d69860e2c6a29a544425d6bb6c73ad5"
+    },
+    {
+      "id": "demo-v1-essentiels-22",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Chapeau de paille à large bord",
+      "category": "accessories",
+      "subcategory": "Chapeaux et casquettes",
+      "price": 3800,
+      "sortOrder": 225,
+      "file": "demo-v1-essentiels-22-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "b49d8c8049a05bf187c76e8b58fc0263b9aa6299eddf895406e97f25c581011e"
+    },
+    {
+      "id": "demo-v1-essentiels-23",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Gants en coton fin",
+      "category": "accessories",
+      "subcategory": "Gants",
+      "price": 1800,
+      "sortOrder": 226,
+      "file": "demo-v1-essentiels-23-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "e48228be542f38054462805b881d0fa3bfdd45a7db43e11082c604a8193f91f0"
+    },
+    {
+      "id": "demo-v1-essentiels-24",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Gants de vélo sans doigts",
+      "category": "accessories",
+      "subcategory": "Gants",
+      "price": 3200,
+      "sortOrder": 227,
+      "file": "demo-v1-essentiels-24-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "38b49d7229e5b806b74585607c045583fbb30f06b63d1e4c590d019bf7186218"
+    },
+    {
+      "id": "demo-v1-essentiels-25",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Montre à bracelet de cuir",
+      "category": "accessories",
+      "subcategory": "Montres",
+      "price": 8500,
+      "sortOrder": 228,
+      "file": "demo-v1-essentiels-25-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "d48b528dedc62dde1130e053c51c827af4dfd3b996dc32a1b3eeaf925916f06d"
+    },
+    {
+      "id": "demo-v1-essentiels-26",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Montre numérique à bracelet souple",
+      "category": "accessories",
+      "subcategory": "Montres",
+      "price": 5900,
+      "sortOrder": 229,
+      "file": "demo-v1-essentiels-26-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "ce7ce0bf4f6c22685ad19cf94b5bcbbeafc320bac54e99d5a689b243e701fcd1"
+    },
+    {
+      "id": "demo-v1-essentiels-27",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Ceinture tressée",
+      "category": "accessories",
+      "subcategory": "Ceintures",
+      "price": 2500,
+      "sortOrder": 230,
+      "file": "demo-v1-essentiels-27-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "3a0419c9cbbe013395f1bf6f6fa97f7af6a050213a1bb8108264f37dfce89f3b"
+    },
+    {
+      "id": "demo-v1-essentiels-28",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Ceinture fine en cuir",
+      "category": "accessories",
+      "subcategory": "Ceintures",
+      "price": 4300,
+      "sortOrder": 231,
+      "file": "demo-v1-essentiels-28-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "58c0940d8b9dc62c48d0f122080b59fd9c8582dacfe685f9852d707c46e672e9"
+    },
+    {
+      "id": "demo-v1-essentiels-29",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Portefeuille compact",
+      "category": "accessories",
+      "subcategory": "Portefeuilles et porte-cartes",
+      "price": 4100,
+      "sortOrder": 232,
+      "file": "demo-v1-essentiels-29-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "dcac37bf5aa2da97430842a819d5e065f6c5a21f1a22e64e1b261823056f7684"
+    },
+    {
+      "id": "demo-v1-essentiels-30",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Porte-cartes à quatre fentes",
+      "category": "accessories",
+      "subcategory": "Portefeuilles et porte-cartes",
+      "price": 2300,
+      "sortOrder": 233,
+      "file": "demo-v1-essentiels-30-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "68ca247fd5d94ef20c5704699a6855eef765997498c1fd7220e4a65a4bf9dcaa"
+    },
+    {
+      "id": "demo-v1-essentiels-31",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Lunettes à filtre bleu, monture écaille",
+      "category": "accessories",
+      "subcategory": "Lunettes anti-lumière bleue",
+      "price": 5100,
+      "sortOrder": 234,
+      "file": "demo-v1-essentiels-31-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "87247d632d0dad63df5eafb3448bfdcf7ec2569d3e4d5cf7830e6776c93f6c55"
+    },
+    {
+      "id": "demo-v1-essentiels-32",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Lunettes à filtre bleu, monture transparente",
+      "category": "accessories",
+      "subcategory": "Lunettes anti-lumière bleue",
+      "price": 5300,
+      "sortOrder": 235,
+      "file": "demo-v1-essentiels-32-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "f841ddee8a4d32f91a7240a872c06e978c582c2cf8cf3fb208ecc057b063ab31"
+    },
+    {
+      "id": "demo-v1-essentiels-33",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Cravate bleu marine",
+      "category": "accessories",
+      "subcategory": "Cravates et accessoires",
+      "price": 3200,
+      "sortOrder": 236,
+      "file": "demo-v1-essentiels-33-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "e10809c814a7ad9c26da364c5d56e7f81da88ebe872601cac30a3fdce05717b1"
+    },
+    {
+      "id": "demo-v1-essentiels-34",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Nœud papillon et pochette",
+      "category": "accessories",
+      "subcategory": "Cravates et accessoires",
+      "price": 3900,
+      "sortOrder": 237,
+      "file": "demo-v1-essentiels-34-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "d175da8c34e0cd7b8d189e844ca0b5b3913acb2082ce74266bc7ac4d838f310d"
+    },
+    {
+      "id": "demo-v1-essentiels-35",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Parapluie pliant automatique",
+      "category": "accessories",
+      "subcategory": "Parapluies",
+      "price": 4500,
+      "sortOrder": 238,
+      "file": "demo-v1-essentiels-35-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "5e595b9f32c0c96e8ca65cb4427e96767f167d226db69411003ac7f9349bbada"
+    },
+    {
+      "id": "demo-v1-essentiels-36",
+      "merchantId": "demo-v1-shop-essentiels",
+      "name": "Parapluie long à poignée courbe",
+      "category": "accessories",
+      "subcategory": "Parapluies",
+      "price": 5400,
+      "sortOrder": 239,
+      "file": "demo-v1-essentiels-36-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "3b9d21cce770ed9478fe759c239897baef4eeb8dff159d0a1396c244476c31f0"
+    },
+    {
+      "id": "demo-v1-maison-13",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Nettoyant doux pour le visage",
+      "category": "pharmacy",
+      "subcategory": "Soins du visage",
+      "price": 3500,
+      "sortOrder": 240,
+      "file": "demo-v1-maison-13-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "11f0620cca949683a9e791a220c31890caf62832a074caa186417d7f41a1dc40"
+    },
+    {
+      "id": "demo-v1-maison-14",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Crème hydratante visage",
+      "category": "pharmacy",
+      "subcategory": "Soins du visage",
+      "price": 4200,
+      "sortOrder": 241,
+      "file": "demo-v1-maison-14-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "b4dc98ba6ae8504baedf1e43b4da2c31645660525c126194a7997dcc5f6e94d6"
+    },
+    {
+      "id": "demo-v1-maison-15",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Eau micellaire 200 ml",
+      "category": "pharmacy",
+      "subcategory": "Soins du visage",
+      "price": 2800,
+      "sortOrder": 242,
+      "file": "demo-v1-maison-15-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "6d21b97ceacf6a959080aa992f5e786e7d11c9fd34c4b0cb6ebf1240694ca6f7"
+    },
+    {
+      "id": "demo-v1-maison-16",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Gel de rasage doux",
+      "category": "pharmacy",
+      "subcategory": "Rasage et barbe",
+      "price": 2800,
+      "sortOrder": 243,
+      "file": "demo-v1-maison-16-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "5d48daa1ff247666340e34499fcbedef448da5b8b03742d4bf7797bf43eddef8"
+    },
+    {
+      "id": "demo-v1-maison-17",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Blaireau de rasage",
+      "category": "pharmacy",
+      "subcategory": "Rasage et barbe",
+      "price": 2200,
+      "sortOrder": 244,
+      "file": "demo-v1-maison-17-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "7f7c8556de6cd11939ef716b60f5761ebeb8cf0de1db12a6bbfc4715227bfa4d"
+    },
+    {
+      "id": "demo-v1-maison-18",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Baume après-rasage",
+      "category": "pharmacy",
+      "subcategory": "Rasage et barbe",
+      "price": 3500,
+      "sortOrder": 245,
+      "file": "demo-v1-maison-18-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "81abde1470a027ce87e130c7a922e8b924d76d4bfca7e67994f35ba3eb397203"
+    },
+    {
+      "id": "demo-v1-maison-19",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Eau parfumée sans alcool, fleur d’oranger",
+      "category": "pharmacy",
+      "subcategory": "Parfums",
+      "price": 5600,
+      "sortOrder": 246,
+      "file": "demo-v1-maison-19-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "07174f4b9dc186c12aaa6d2fafa8fb904e57327cdbe6c703d177476e3891b933"
+    },
+    {
+      "id": "demo-v1-maison-20",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Brume parfumée à la vanille",
+      "category": "pharmacy",
+      "subcategory": "Parfums",
+      "price": 4300,
+      "sortOrder": 247,
+      "file": "demo-v1-maison-20-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "72f01c7f9b8b3eb3b754605651e6cace7bdd83730c4705a47918fa28d4bd6f3c"
+    },
+    {
+      "id": "demo-v1-maison-21",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Roll-on parfumé musc",
+      "category": "pharmacy",
+      "subcategory": "Parfums",
+      "price": 2700,
+      "sortOrder": 248,
+      "file": "demo-v1-maison-21-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "377827bb291d11c46d1cf0ecef0cddef9563c0f218790776b559061914fd9ae0"
+    },
+    {
+      "id": "demo-v1-maison-22",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Beurre de karité 150 g",
+      "category": "pharmacy",
+      "subcategory": "Soins du corps",
+      "price": 2200,
+      "sortOrder": 249,
+      "file": "demo-v1-maison-22-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "2cd333082c463750bbdd94d9d4cb1f48246c4a8968bc8c00acdbb05457ded54e"
+    },
+    {
+      "id": "demo-v1-maison-23",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Lait pour le corps à l’aloé",
+      "category": "pharmacy",
+      "subcategory": "Soins du corps",
+      "price": 3400,
+      "sortOrder": 250,
+      "file": "demo-v1-maison-23-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "f448e8b40f8cba895f564397e31d00a9c398b5cdd70b3a0b8627f941cfb16dff"
+    },
+    {
+      "id": "demo-v1-maison-24",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Crème pour les mains",
+      "category": "pharmacy",
+      "subcategory": "Soins du corps",
+      "price": 2200,
+      "sortOrder": 251,
+      "file": "demo-v1-maison-24-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "b146a9b05bb3d8720589163913b2d686d3d68d383a1688f8d9449a46d050571e"
+    },
+    {
+      "id": "demo-v1-maison-25",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Crème solaire visage",
+      "category": "pharmacy",
+      "subcategory": "Solaires et bronzage",
+      "price": 4600,
+      "sortOrder": 252,
+      "file": "demo-v1-maison-25-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "b34675a79e33db42246ee0b647850ea21fd89f02cf0bba904cf3d692cbb22a26"
+    },
+    {
+      "id": "demo-v1-maison-26",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Gel hydratant après-soleil",
+      "category": "pharmacy",
+      "subcategory": "Solaires et bronzage",
+      "price": 3400,
+      "sortOrder": 253,
+      "file": "demo-v1-maison-26-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "16475a2d64b09b6d1de8d1d07a57680af27a9a8df51985219d796f5174e6e83c"
+    },
+    {
+      "id": "demo-v1-maison-27",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Lait autobronzant progressif",
+      "category": "pharmacy",
+      "subcategory": "Solaires et bronzage",
+      "price": 4800,
+      "sortOrder": 254,
+      "file": "demo-v1-maison-27-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "f2417f1e296d57d33d0ef1e7ccc7e12b4b11622d4c09fc897a64d51b475cab55"
+    },
+    {
+      "id": "demo-v1-maison-28",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Shampoing doux 250 ml",
+      "category": "pharmacy",
+      "subcategory": "Cheveux",
+      "price": 2800,
+      "sortOrder": 255,
+      "file": "demo-v1-maison-28-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "c8ce296700c5f7fed05b9e379c882eb7179936c8cdfb39c918d3564ee1611789"
+    },
+    {
+      "id": "demo-v1-maison-29",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Après-shampoing démêlant",
+      "category": "pharmacy",
+      "subcategory": "Cheveux",
+      "price": 3200,
+      "sortOrder": 256,
+      "file": "demo-v1-maison-29-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "09f77982a6867af7af2ebc0215e5019b4f42f8a1c8010a238ac9b18c7d8881d9"
+    },
+    {
+      "id": "demo-v1-maison-30",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Sérum capillaire à l’argan",
+      "category": "pharmacy",
+      "subcategory": "Cheveux",
+      "price": 3800,
+      "sortOrder": 257,
+      "file": "demo-v1-maison-30-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "a40a70a2e7602036025581523452a0ace88deac782c07a5a6a42f25dd930f345"
+    },
+    {
+      "id": "demo-v1-maison-31",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Brosse à dents souple",
+      "category": "pharmacy",
+      "subcategory": "Hygiène",
+      "price": 1200,
+      "sortOrder": 258,
+      "file": "demo-v1-maison-31-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "2b53d9dc5e014d1260cb954d23a6b44d34d58cbfd7fc0070b6c2b595be7b9070"
+    },
+    {
+      "id": "demo-v1-maison-32",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Déodorant roll-on doux",
+      "category": "pharmacy",
+      "subcategory": "Hygiène",
+      "price": 1900,
+      "sortOrder": 259,
+      "file": "demo-v1-maison-32-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "33cef0311606fdcb26bcbd384f2fef6ded6035ff668424f49e897f50a57d7ccd"
+    },
+    {
+      "id": "demo-v1-maison-33",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Cotons lavables, lot de trois",
+      "category": "pharmacy",
+      "subcategory": "Hygiène",
+      "price": 1300,
+      "sortOrder": 260,
+      "file": "demo-v1-maison-33-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "847e001009ddfac7c84eebdb0087b789a5659460bd6b9b65ce75a3aada9e88d1"
+    },
+    {
+      "id": "demo-v1-maison-34",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Savon au karité 100 g",
+      "category": "pharmacy",
+      "subcategory": "Bain et douche",
+      "price": 1000,
+      "sortOrder": 261,
+      "file": "demo-v1-maison-34-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "e1bd70c0c97f874c2bd42f2bb7a25eee6a97e6dc612356a23a92e8b9c6e6dad5"
+    },
+    {
+      "id": "demo-v1-maison-35",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Gel douche à l’aloé 250 ml",
+      "category": "pharmacy",
+      "subcategory": "Bain et douche",
+      "price": 2000,
+      "sortOrder": 262,
+      "file": "demo-v1-maison-35-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "c2fc879dbe6bc58220ed12c050664fbdc266c6246f618d533b5bb66c4101234d"
+    },
+    {
+      "id": "demo-v1-maison-36",
+      "merchantId": "demo-v1-shop-maison",
+      "name": "Gant exfoliant doux",
+      "category": "pharmacy",
+      "subcategory": "Bain et douche",
+      "price": 1450,
+      "sortOrder": 263,
+      "file": "demo-v1-maison-36-expanded-20261208.jpg",
+      "groups": [],
+      "imageSha256": "671d2bbfc3a52b3e0c6b06c82ae8714747ed32cbab1ae62f9971a34522eb4695"
+    }
+  ]
+}

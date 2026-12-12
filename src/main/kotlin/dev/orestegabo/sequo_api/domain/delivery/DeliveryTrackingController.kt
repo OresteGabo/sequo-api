@@ -30,11 +30,14 @@ class DeliveryTrackingController(
         return roleRequired(auth, RoleGroups.CustomerDeliveryTrackingReaders) {
             val safeOrderId = ApiInputPolicy.requiredIdentifier(orderId, "orderId")
             val safeDeliveryCode = ApiInputPolicy.requiredIdentifier(deliveryCode, "deliveryCode")
-            if (requiresCustomerOwnership(auth) && orders.getForCustomer(safeOrderId, auth.name) == null) {
-                return@roleRequired ResponseEntity.notFound().build()
+            if (requiresCustomerOwnership(auth)) {
+                val ownedOrder = orders.getForCustomer(safeOrderId, auth.name)
+                val tracking = ownedOrder?.deliveries?.firstOrNull { it.deliveryCode == safeDeliveryCode }
+                tracking?.let { ResponseEntity.ok(it) } ?: ResponseEntity.notFound().build()
+            } else {
+                service.track(safeDeliveryCode, safeOrderId)?.let { ResponseEntity.ok(it) }
+                    ?: ResponseEntity.notFound().build()
             }
-            service.track(safeDeliveryCode, safeOrderId)?.let { ResponseEntity.ok(it) }
-                ?: ResponseEntity.notFound().build()
         }
     }
 

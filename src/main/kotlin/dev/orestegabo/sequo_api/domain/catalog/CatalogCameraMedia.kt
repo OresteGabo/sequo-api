@@ -9,8 +9,21 @@ import java.io.IOException
 import java.security.MessageDigest
 import javax.imageio.ImageIO
 import javax.imageio.stream.MemoryCacheImageInputStream
+import org.springframework.dao.DataAccessException
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.stereotype.Service
+
+internal const val MAX_PUBLIC_JPEG_BYTES = 8 * 1024 * 1024
+internal const val MAX_PUBLIC_JPEG_PIXELS = 12_000_000L
+internal const val MAX_CATALOG_CAPTURE_AGE_SECONDS = 900L
+
+class CatalogCameraRejected(val code: String, message: String) : IllegalArgumentException(message)
+internal class CatalogCameraConflict : RuntimeException()
+internal class CatalogCameraStorageUnavailable(cause: Throwable) : RuntimeException(cause)
+
+internal data class CatalogCameraWrite(val snapshot: ProductMediaSnapshot, val changed: Boolean)
+
+internal fun catalogProductImagePath(productId: String): String = "/api/catalog/products/$productId/image"
 
 @Entity
 @Table(name = "catalog_camera_payloads")
@@ -29,26 +42,37 @@ class CatalogCameraMedia(private val payloads: CatalogCameraPayloadRepository) {
         require(contentType == "image/jpeg") { "Generic uploads must be JPEG images." }
         require(fileName.isNotBlank() && fileName.none { it.isISOControl() || it == '/' || it == '\\' } &&
             fileName.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg")) { "Use a JPEG file name without paths." }
-        require(bytes.size in 1..8 * 1024 * 1024) { "Generic images must be at most 8 MiB." }
+        require(bytes.size in 1..MAX_PUBLIC_JPEG_BYTES) { "Generic images must be at most 8 MiB." }
         require(bytes.size >= 3 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte()) { "The image is not a JPEG." }
         payloads.save(CatalogCameraPayload(product.id, normalizeJpeg(bytes)))
         return StoredProductMedia("products/${product.id}/generic.jpg", "/api/catalog/products/${product.id}/image")
     }
 
-    fun upload(
+    internal fun upload(
         product: ProductRecord,
         fileName: String,
         contentType: String,
         bytes: ByteArray,
         capturedAt: java.time.Instant,
         deviceId: String,
-    ): ProductMediaSnapshot {
+        compareWithSaved: Boolean,
+        verifyChange: () -> Unit,
+    ): CatalogCameraWrite {
         require(contentType == "image/jpeg") { "Camera uploads must be JPEG images." }
         val hash = "sha256:" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        var changed = false
         val policy = ProductMediaPolicyService(
             storage = { capture ->
-                payloads.save(CatalogCameraPayload(capture.productId, normalizeJpeg(capture.contentBytes)))
-                StoredProductMedia("products/${capture.productId}/camera.jpg", "/api/catalog/products/${capture.productId}/image")
+                val jpeg = normalizeJpeg(capture.contentBytes, requireCompleteImage = true)
+                val previous = if (compareWithSaved) read(capture.productId) else null
+                if (previous != null) {
+                    if (!previous.contentEquals(jpeg)) throw CatalogCameraConflict()
+                } else {
+                    verifyChange()
+                    usingStorage { payloads.saveAndFlush(CatalogCameraPayload(capture.productId, jpeg)) }
+                    changed = true
+                }
+                StoredProductMedia("products/${capture.productId}/camera.jpg", catalogProductImagePath(capture.productId))
             },
             moderator = { ProductMediaModerationResult(ProductMediaModerationStatus.Approved) },
         )
@@ -58,31 +82,41 @@ class CatalogCameraMedia(private val payloads: CatalogCameraPayloadRepository) {
                 LiveCameraMetadata(capturedAt, deviceId, hash),
             )
         )) {
-            is ProductMediaUploadResult.Accepted -> result.snapshot
-            is ProductMediaUploadResult.Rejected -> throw IllegalArgumentException(result.error.message)
+            is ProductMediaUploadResult.Accepted -> CatalogCameraWrite(result.snapshot, changed)
+            is ProductMediaUploadResult.Rejected -> throw CatalogCameraRejected(result.error.code, result.error.message)
         }
     }
 
-    fun read(productId: String): ByteArray? = payloads.findById(productId).orElse(null)?.jpeg
+    fun read(productId: String): ByteArray? =
+        usingStorage { payloads.findById(productId).orElse(null)?.jpeg }
 
-    private fun normalizeJpeg(bytes: ByteArray): ByteArray {
-        val reader = ImageIO.getImageReadersByFormatName("JPEG").next()
-        try {
-            MemoryCacheImageInputStream(bytes.inputStream()).use { stream ->
-                reader.input = stream
-                require(reader.getWidth(0).toLong() * reader.getHeight(0) <= 12_000_000) {
-                    "Camera image dimensions are too large."
-                }
-                val decoded = reader.read(0)
-                val output = ByteArrayOutputStream()
-                check(ImageIO.write(decoded, "jpeg", output))
-                require(output.size() <= 8 * 1024 * 1024) { "Processed camera image exceeds the upload size limit." }
-                return output.toByteArray()
+    private fun <T> usingStorage(operation: () -> T): T = try {
+        operation()
+    } catch (error: DataAccessException) {
+        throw CatalogCameraStorageUnavailable(error)
+    }
+}
+
+internal fun normalizeJpeg(bytes: ByteArray, requireCompleteImage: Boolean = false): ByteArray {
+    val reader = ImageIO.getImageReadersByFormatName("JPEG").next()
+    var decodeWarning = false
+    if (requireCompleteImage) reader.addIIOReadWarningListener { _, _ -> decodeWarning = true }
+    try {
+        MemoryCacheImageInputStream(bytes.inputStream()).use { stream ->
+            reader.input = stream
+            require(reader.getWidth(0).toLong() * reader.getHeight(0) <= MAX_PUBLIC_JPEG_PIXELS) {
+                "Image dimensions are too large."
             }
-        } catch (error: IOException) {
-            throw IllegalArgumentException("Camera image is not a readable JPEG.", error)
-        } finally {
-            reader.dispose()
+            val decoded = reader.read(0)
+            require(!decodeWarning) { "The JPEG image is incomplete or damaged." }
+            val output = ByteArrayOutputStream()
+            check(ImageIO.write(decoded, "jpeg", output))
+            require(output.size() <= MAX_PUBLIC_JPEG_BYTES) { "Processed image exceeds the upload size limit." }
+            return output.toByteArray()
         }
+    } catch (error: IOException) {
+        throw IllegalArgumentException("The image is not a readable JPEG.", error)
+    } finally {
+        reader.dispose()
     }
 }

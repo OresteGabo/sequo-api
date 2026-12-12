@@ -48,6 +48,7 @@ class RelayCustomerPickupService(private val parcels: RelayParcelPersistenceServ
     fun issue(parcelId: String, now: Instant = Instant.now()): IssuedRelayCredential {
         val parcel = requireNotNull(parcels.lockParcel(parcelId)) { "Parcel is unavailable." }
         require(parcel.status.awaitingPickup) { "Only deposited parcels can receive pickup credentials." }
+        require(!parcels.hasActiveRiderPickup(parcel)) { "SEQUO has arranged rider collection for this parcel." }
         val order = parcel.orderId?.let { orders.findById(it).orElse(null) }
         require(order != null && order.paymentStatus == PaymentValidationStatus.Validated) { "An owned paid customer order is required." }
         val existing = parcels.findPickupCode(parcelId)
@@ -76,6 +77,7 @@ class RelayCustomerPickupService(private val parcels: RelayParcelPersistenceServ
             val code = parcels.findPickupCode(parcel.id)
             val state = when {
                 !parcel.status.awaitingPickup -> "CLOSED"
+                parcel.riderPickupMissionId != null && records.hasActiveRiderPickup(parcel.id) -> "UNAVAILABLE"
                 code == null || code.customerDeliveryVersion != 1 -> "UNAVAILABLE"
                 code.usedAt != null -> "USED"
                 !now.isBefore(code.expiresAt) -> "EXPIRED"

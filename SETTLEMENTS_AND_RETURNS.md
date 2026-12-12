@@ -96,9 +96,15 @@ The domain service validates and records the following physical receipt data:
 | Customer preference change | Configurable policy |
 | Suspected fraud | Support/admin decision |
 
-## Proposed Provider Refund Execution (Unimplemented)
+## Recorded instructions and provider confirmation
 
-Task 20 persists a single instruction ID on the locked return row and blocks another instruction on a legacy duplicate return for the same whole order. It does not submit money, mark payment successful, change the parent order to REFUNDED or post a provider-confirmed refund ledger entry. A later provider adapter must reconcile this durable instruction and use its ID as the stable retry identity.
+After recorded receipt and accepted inspection, `POST /api/returns/{returnId}/refund` lets an authorized operator record one durable instruction on the locked return row. The API reports `REQUESTED / NOT_SUBMITTED`. It also blocks a new instruction when another return already carries a refund instruction or legacy pending refund for the whole order. Customer history displays `INSTRUCTION_RECORDED` for a current instruction and `UNCONFIRMED` for legacy refund state without provider proof.
+
+Merchant cancellation records `refundExecuted=false` and preserves the verified purchase. A grouped or dispatched cancellation review preserves existing fulfillment and settlement records and holds the reviewed part’s handoff. Operations reads these cases through `GET /api/merchant/sub-orders/cancellation-operations` and the part’s escalation history. Review resolution and payment allocation require an approved operational workflow.
+
+The gated KKiaPay full-refund adapter is available separately. Connecting either durable workflow to provider submission, reconciliation and settlement posting remains release-gated. Keep `KKIAPAY_REFUNDS_ENABLED` disabled until Finance and Operations approve the flow and confirm it with an isolated provider transaction. Use the durable instruction ID as the provider retry identity.
+
+## Proposed provider refund execution
 
 Refunds:
 

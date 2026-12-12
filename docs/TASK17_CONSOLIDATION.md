@@ -88,6 +88,12 @@ PASS: type check, production build, **3 Node tests**, browser regression. Browse
 4. No new consolidation tariff, collection-leg payout, premium or ETA window was invented. Existing optional final courier-fee estimate input remains; the admin minimal dispatch action retains its existing zero default estimate. Confirm approved courier compensation/configuration before a live independent payout exercise. Customer totals are not recharged or changed by grouping. Existing Task 16 production zone/ETA decisions remain in the easy-to-find **uncommitted** root note; this task does not resolve or commit that note.
 5. Cancellation/failed physical collection still uses existing problem/support operations; this task does not automatically move parcels, refund payments or substitute a receiving site.
 
+## Rider receiving-site configuration
+
+When operations has verified the physical receiving site, set `sequo.consolidation.receiving-site.name` and the available `street-address`, `neighborhood`, `city`, `landmark`, `latitude` and `longitude` under that prefix. Coordinates require both values within geographic bounds. Rider shows the configured location only on the assigned merchant leg awaiting SEQUO receipt. Without site details Rider shows the logical SEQUO destination and the package reference.
+
+Set `sequo.consolidation.receiving-site.use-for-final-pickup=true` only if the sealed final package is released at that same verified site. The accepted final rider can then see that pickup location.
+
 ## Exact unverified staging/device exercise
 
 1. Apply V45 to an authorized isolated staging environment. Use existing debug base-URL configuration for Vendor/Rider and VITE_SEQUO_API_BASE_URL for admin. Provision authorized customer, two merchants with separate owner memberships, admin and linked courier accounts. Use authorized test payment evidence; never enable a payment simulator or fixture credentials in production.

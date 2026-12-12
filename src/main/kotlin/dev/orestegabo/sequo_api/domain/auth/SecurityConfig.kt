@@ -34,9 +34,30 @@ class SecurityConfig(
     @Bean
     fun securityFilterChain(http: HttpSecurity): SecurityFilterChain {
         val paths = PathPatternRequestMatcher.withDefaults()
-        val profilePaths = OrRequestMatcher(paths.matcher("/api/auth/me"), paths.matcher("/api/v1/auth/me"))
+        val renewableSessionPaths = OrRequestMatcher(
+            paths.matcher("/api/auth/me"),
+            paths.matcher("/api/v1/auth/me"),
+            paths.matcher("/api/partner-applications/vendor/me"),
+            paths.matcher("/api/merchant/storefront/profile/**"),
+            paths.matcher(HttpMethod.GET, "/api/merchant/catalog/products"),
+            paths.matcher(HttpMethod.GET, "/api/merchant/catalog/readiness"),
+            paths.matcher(HttpMethod.GET, "/api/merchant/catalog/products/{productId}/image"),
+            paths.matcher(HttpMethod.GET, "/api/merchant/catalog/products/{productId}/gallery"),
+            paths.matcher(HttpMethod.PUT, "/api/merchant/catalog/products/{productId}/gallery"),
+            paths.matcher(HttpMethod.PUT, "/api/merchant/catalog/products/{productId}/customizations"),
+            paths.matcher(HttpMethod.POST, "/api/merchant/catalog/products/{productId}/activate"),
+            paths.matcher(HttpMethod.POST, "/api/merchant/catalog/products/{productId}/deactivate"),
+            paths.matcher(HttpMethod.POST, "/api/merchant/catalog/products"),
+            paths.matcher(HttpMethod.POST, "/api/merchant/catalog/products/{productId}/photos"),
+            paths.matcher(HttpMethod.POST, "/api/merchant/catalog/products/{productId}/photos/camera"),
+            paths.matcher(HttpMethod.PATCH, "/api/merchant/catalog/products/{productId}"),
+            paths.matcher("/api/rider/missions/**"),
+            paths.matcher("/api/notifications/inbox/**"),
+            paths.matcher("/api/notifications/devices/**"),
+            paths.matcher("/api/notifications/preferences/**"),
+        )
         val entryPoint = DelegatingAuthenticationEntryPoint(
-            linkedMapOf(profilePaths to HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
+            linkedMapOf(renewableSessionPaths to HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
         ).apply { setDefaultEntryPoint(Http403ForbiddenEntryPoint()) }
         http
             .exceptionHandling { it.authenticationEntryPoint(entryPoint) }
@@ -71,11 +92,15 @@ class SecurityConfig(
                     .requestMatchers(
                         HttpMethod.GET,
                         "/api/catalog/home",
+                        "/api/catalog/weekly-ranking",
                         "/api/catalog/product-references",
                         "/api/catalog/product-references/essentials",
                         "/api/catalog/categories",
                         "/api/catalog/merchants",
+                        "/api/catalog/merchants/*",
+                        "/api/catalog/merchant-images/*/*/*",
                         "/api/catalog/products",
+                        "/api/catalog/products/*",
                         "/api/catalog/products/*/related",
                         "/api/catalog/products/*/image",
                         "/api/catalog/products/*/customizations",

@@ -53,6 +53,7 @@ class AccountSessionHttpTest @Autowired constructor(
         assertEquals("signup-fixture@sequo.test", profile.get("email").asText())
         assertEquals(listOf("CUSTOMER"), profile.get("roles").map(JsonNode::asText))
         assertTrue(profile.get("merchantScopeIds").isEmpty)
+        assertTrue(profile.get("merchantMemberships").isEmpty)
         assertNull(profile.get("refreshToken"))
 
         val login = read(request("POST", "/api/auth/social/GOOGLE", body = body))
@@ -112,6 +113,43 @@ class AccountSessionHttpTest @Autowired constructor(
     }
 
     @Test
+    fun profileReturnsOnlyCurrentShopNamesAndRolesForTheAuthenticatedAccount() {
+        val first = merchants.save(MerchantRecord(id = "workspace-first", name = "Fixture First Shop"))
+        val second = merchants.save(MerchantRecord(id = "workspace-second", name = "Fixture Second Shop"))
+        val foreign = merchants.save(MerchantRecord(id = "workspace-foreign", name = "Fixture Private Shop"))
+        val mixedRoles = account("mixed-workspace", RoleCode.MERCHANT_OWNER)
+        val staff = account("staff-workspace", RoleCode.MERCHANT_STAFF)
+        memberships.saveAll(listOf(
+            MerchantMembership(userId = mixedRoles.id!!, merchantId = first.id, role = RoleCode.MERCHANT_OWNER),
+            MerchantMembership(userId = mixedRoles.id!!, merchantId = second.id, role = RoleCode.MERCHANT_STAFF),
+            MerchantMembership(userId = mixedRoles.id!!, merchantId = foreign.id, role = RoleCode.MERCHANT_OWNER, active = false),
+            MerchantMembership(userId = staff.id!!, merchantId = first.id, role = RoleCode.MERCHANT_STAFF),
+        ))
+
+        val token = token(mixedRoles, AppSource.SEQUO_HUB)
+        val response = request("GET", "/api/auth/me", token)
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow())
+        val profile = read(response)
+        assertEquals(setOf(first.id, second.id), profile["merchantScopeIds"].map(JsonNode::asText).toSet())
+        assertEquals(setOf("MERCHANT_OWNER", "MERCHANT_STAFF"), profile["roles"].map(JsonNode::asText).toSet())
+        assertEquals(listOf(
+            Triple(first.id, first.name, setOf("MERCHANT_OWNER")),
+            Triple(second.id, second.name, setOf("MERCHANT_STAFF")),
+        ), profile["merchantMemberships"].map(::workspace))
+
+        val staffToken = token(staff, AppSource.SEQUO_HUB)
+        val staffProfile = read(request("GET", "/api/v1/auth/me", staffToken))
+        assertEquals(listOf(Triple(first.id, first.name, setOf("MERCHANT_STAFF"))),
+            staffProfile["merchantMemberships"].map(::workspace))
+        for (route in listOf("/api/merchant/sub-orders", "/api/returns/merchant", "/api/settlements/merchant-payouts")) {
+            assertEquals(200, request("GET", "$route?merchantId=${first.id}", staffToken).statusCode())
+            assertEquals(403, request("GET", "$route?merchantId=${second.id}", staffToken).statusCode())
+            assertEquals(200, request("GET", "$route?merchantId=${second.id}", token).statusCode())
+            assertEquals(403, request("GET", "$route?merchantId=${foreign.id}", token).statusCode())
+        }
+    }
+
+    @Test
     fun savedContactAndDestinationStayWithTheirOwner() {
         val customer = token(account("contact-owner", RoleCode.CUSTOMER), AppSource.SEQUO_APP)
         val other = token(account("contact-other", RoleCode.COURIER), AppSource.SEQUO_RIDER)
@@ -131,6 +169,11 @@ class AccountSessionHttpTest @Autowired constructor(
         assertEquals(400, request("PUT", "$addresses/$id", other, destination).statusCode())
         assertTrue(read(request("GET", addresses, other)).isEmpty)
         assertEquals(id, read(request("PUT", "$addresses/$id", customer, destination)).get("id").asText())
+    }
+
+    private fun workspace(row: JsonNode): Triple<String, String, Set<String>> {
+        assertEquals(setOf("merchantId", "name", "roles"), row.properties().map { it.key }.toSet())
+        return Triple(row["merchantId"].asText(), row["name"].asText(), row["roles"].map(JsonNode::asText).toSet())
     }
 
     private fun account(name: String, role: RoleCode) =

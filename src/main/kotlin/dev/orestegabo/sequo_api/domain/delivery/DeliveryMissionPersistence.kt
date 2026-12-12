@@ -4,7 +4,9 @@ import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.EnumType
@@ -20,22 +22,36 @@ import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
 import jakarta.persistence.Version
 import dev.orestegabo.sequo_api.domain.notification.NotificationEventType
-import dev.orestegabo.sequo_api.domain.notification.NotificationSeverity
 import dev.orestegabo.sequo_api.domain.notification.NotificationWorkflowEvent
+import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.User
+import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderLineRecordRepository
 import dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutRepository
 import dev.orestegabo.sequo_api.domain.order.HomeDeliveryDestination
 import dev.orestegabo.sequo_api.domain.order.readPendingRequest
 import dev.orestegabo.sequo_api.domain.party.CourierRecord
+import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
+import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
+import dev.orestegabo.sequo_api.domain.relay.RelayParcelRecord
+import dev.orestegabo.sequo_api.domain.relay.RelayParcelRecordRepository
+import dev.orestegabo.sequo_api.domain.relay.RelayParcelStatus
+import dev.orestegabo.sequo_api.domain.relay.RelayPointRepository
+import dev.orestegabo.sequo_api.domain.relay.relayDepositParcelId
 import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordRepository
 import org.springframework.context.ApplicationEventPublisher
+import org.springframework.data.domain.PageRequest
+import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Query
+import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Duration
 import java.time.Instant
@@ -44,6 +60,7 @@ enum class DeliveryMissionRecordMode { STANDARD, EXPRESS, PROGRAMMED, CLICK_COLL
 enum class DeliveryMissionRecordDestination { CUSTOMER_ADDRESS, RELAY_POINT, SEQUO_CONSOLIDATION }
 enum class DeliveryMissionRecordStatus { CREATED, OFFERED_TO_COURIER, ACCEPTED_BY_COURIER, PICKED_UP_FROM_SELLER, DEPOSITED_AT_RELAY, HANDED_TO_SEQUO, DELIVERED_TO_CUSTOMER, RELEASED_BY_RELAY, PROBLEM_REPORTED, CANCELLED }
 enum class DeliveryProblemResolutionAction { REQUEUE_FOR_DISPATCH, CANCEL_MISSION }
+internal enum class OperatorPickupSource { SEQUO_CONSOLIDATION, RELAY_POINT }
 
 @Entity
 @Table(name = "delivery_missions")
@@ -104,12 +121,28 @@ class DeliveryMission(
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant = createdAt,
     @Version @Column(name = "version", nullable = false) var version: Long = 0,
     @Column(name = "settlement_policy_version") var settlementPolicyVersion: Int? = 1,
+    @Column(name = "offer_attempt", nullable = false) var offerAttempt: Long =
+        if (status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER) 1 else 0,
 ) {
     init {
         require(deliveryCode.isNotBlank()) { "deliveryCode cannot be blank." }
         require(orderId.isNotBlank()) { "orderId cannot be blank." }
         require(customerDeliveryFeeCfa >= 0 && courierFeeCfa >= 0 && shortfallCfa >= 0) { "Mission amounts cannot be negative." }
     }
+}
+
+@Entity
+@Table(name = "delivery_offer_declines")
+class DeliveryOfferDecline(
+    @Id @GeneratedValue(strategy = GenerationType.UUID) val id: String? = null,
+    @Column(name = "mission_id", nullable = false) val missionId: String,
+    @Column(name = "offer_attempt", nullable = false) val offerAttempt: Long,
+    @Column(name = "courier_id", nullable = false) val courierId: String,
+    @Column(name = "declined_at", nullable = false) val declinedAt: Instant,
+)
+
+interface DeliveryOfferDeclineRepository : JpaRepository<DeliveryOfferDecline, String> {
+    fun existsByMissionIdAndOfferAttemptAndCourierId(missionId: String, offerAttempt: Long, courierId: String): Boolean
 }
 
 @Entity
@@ -127,6 +160,9 @@ class DeliveryMissionIdempotencyKey(
     val actor: User? = null,
     @Enumerated(EnumType.STRING) @Column(name = "event_type", nullable = false, length = 64) val eventType: DeliveryMissionEvent,
     @Column(name = "created_at", nullable = false) val createdAt: Instant,
+    @Column(name = "request_fingerprint", length = 64) val requestFingerprint: String? = null,
+    @Enumerated(EnumType.STRING) @Column(name = "report_holder", length = 32) val reportHolder: DeliveryParcelHolder? = null,
+    @Enumerated(EnumType.STRING) @Column(name = "report_reason_code", length = 40) val reportReasonCode: DeliveryIncidentReason? = null,
 ) {
     init {
         require(idempotencyKey.isNotBlank() && idempotencyKey.length <= 128) { "Idempotency key must be 1-128 characters." }
@@ -174,17 +210,43 @@ interface DeliveryMissionRepository : JpaRepository<DeliveryMission, String> {
     fun lockForAction(id: String): DeliveryMission?
     fun findByOrderIdOrderByCreatedAtAsc(orderId: String): List<DeliveryMission>
     fun findByDeliveryCode(deliveryCode: String): DeliveryMission?
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from DeliveryMission m where m.deliveryCode = :deliveryCode")
+    fun lockByDeliveryCode(deliveryCode: String): DeliveryMission?
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select m from DeliveryMission m where m.orderId = :orderId and m.deliveryCode = :deliveryCode")
+    fun lockForRecipientPin(orderId: String, deliveryCode: String): DeliveryMission?
     fun findByMerchantSubOrderId(merchantSubOrderId: String): DeliveryMission?
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from DeliveryMission m where m.merchantSubOrderId = :merchantSubOrderId")
     fun lockByMerchantSubOrderId(merchantSubOrderId: String): DeliveryMission?
     fun findByDeliveryCodeAndOrderId(deliveryCode: String, orderId: String): DeliveryMission?
     fun findByCourierIdOrderByUpdatedAtDesc(courierId: String): List<DeliveryMission>
+
+    @Query("""
+        select m from DeliveryMission m
+        where m.status = dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordStatus.CANCELLED
+          and m.courierId is not null
+          and (m.pickupAt is not null or m.pickupProofMetadata is not null or m.pickupProofActorId is not null
+               or exists (select part.id from MerchantSubOrder part
+                          where part.id = m.merchantSubOrderId and part.orderId = m.orderId
+                            and (part.handedToCourierAt is not null
+                                 or part.status = dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderStatus.HANDED_TO_COURIER)))
+    """)
+    fun findUnresolvedCancellationCandidates(): List<DeliveryMission>
     fun findByCourierIdAndStatusInOrderByUpdatedAtDesc(
         courierId: String,
         statuses: Collection<DeliveryMissionRecordStatus>,
     ): List<DeliveryMission>
     fun findByStatusInOrderByUpdatedAtDesc(statuses: Collection<DeliveryMissionRecordStatus>): List<DeliveryMission>
+    @Query("""
+        select m from DeliveryMission m
+        where m.status = :status and m.courierId is null and not exists (
+            select d.id from DeliveryOfferDecline d
+            where d.missionId = m.id and d.offerAttempt = m.offerAttempt and d.courierId = :courierId
+        )
+    """)
+    fun findSharedOffersForRider(status: DeliveryMissionRecordStatus, courierId: String): List<DeliveryMission>
     fun countByStatusIn(statuses: Collection<DeliveryMissionRecordStatus>): Long
     fun countByCourierIdIsNullAndStatusIn(statuses: Collection<DeliveryMissionRecordStatus>): Long
     fun countByDestinationTypeAndStatusIn(
@@ -196,11 +258,33 @@ interface DeliveryMissionRepository : JpaRepository<DeliveryMission, String> {
         statuses: Collection<DeliveryMissionRecordStatus>,
     ): Long
     fun findTop20ByStatusInOrderByUpdatedAtDesc(statuses: Collection<DeliveryMissionRecordStatus>): List<DeliveryMission>
-    fun findTop200ByStatusInOrderByUpdatedAtAsc(statuses: Collection<DeliveryMissionRecordStatus>): List<DeliveryMission>
+    @Query("""
+        select m.id from DeliveryMission m
+        where (m.status = :offered and m.updatedAt <= :offerCutoff)
+           or (m.status = :accepted and coalesce(m.acceptedAt, m.updatedAt) <= :pickupCutoff)
+        order by m.updatedAt asc, m.id asc
+    """)
+    fun findExpiryCandidateIds(
+        offered: DeliveryMissionRecordStatus,
+        offerCutoff: Instant,
+        accepted: DeliveryMissionRecordStatus,
+        pickupCutoff: Instant,
+        page: Pageable,
+    ): List<String>
 }
 
 interface DeliveryMissionIdempotencyKeyRepository : JpaRepository<DeliveryMissionIdempotencyKey, String> {
     fun findByIdempotencyKey(idempotencyKey: String): DeliveryMissionIdempotencyKey?
+    fun findFirstByMissionIdAndEventTypeOrderByCreatedAtDesc(
+        missionId: String,
+        eventType: DeliveryMissionEvent,
+    ): DeliveryMissionIdempotencyKey?
+    fun findFirstByMissionIdAndActorUserIdAndEventTypeOrderByCreatedAtDesc(
+        missionId: String,
+        actorUserId: String,
+        eventType: DeliveryMissionEvent,
+    ): DeliveryMissionIdempotencyKey?
+
 }
 
 interface DeliveryProblemResolutionRepository : JpaRepository<DeliveryProblemResolutionRecord, String> {
@@ -270,6 +354,27 @@ data class DeliveryMissionSnapshot(
     val relayReference: String? = null,
     val pickupProofActorReference: String? = null,
     val dropoffProofActorReference: String? = null,
+    val pickupArea: String? = null,
+    val offerAttempt: Long? = null,
+    val assignmentAttempt: Long? = null,
+    val pickupContactPhone: String? = null,
+    val pickupReference: String? = null,
+    val pickupSite: RiderPickupSiteSnapshot? = null,
+    val operatorPickupRequired: Boolean = false,
+    val deliveryPinRequired: Boolean? = null,
+    val relayPointId: String? = null,
+    val relayParcelReference: String? = null,
+    val consolidationReceipt: RiderConsolidationReceiptSnapshot? = null,
+    val incident: DeliveryIncidentSnapshot? = null,
+)
+
+data class RiderPickupSiteSnapshot(
+    val city: String?,
+    val neighborhood: String?,
+    val landmark: String?,
+    val latitude: Double?,
+    val longitude: Double?,
+    val streetAddress: String? = null,
 )
 
 data class DeliveryTrackingSnapshot(
@@ -290,12 +395,22 @@ data class DeliveryTrackingSnapshot(
     val relayDestination: dev.orestegabo.sequo_api.domain.relay.RelayDestination? = null,
     val deliveryOption: DeliveryModeOffer? = null,
     val subscriberPriority: Boolean = false,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val assignmentWorkforceType: DeliveryWorkforceType? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val assignmentReason: String? = null,
     val publicReference: String? = null,
     val orderReference: String? = null,
     val relayReference: String? = null,
-)
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val merchantId: String? = null,
+) {
+    internal fun customerView(merchantId: String? = null) = copy(
+        assignmentWorkforceType = null,
+        assignmentReason = null,
+        merchantId = merchantId,
+    )
+}
 
 data class DeliveryProblemResolutionSnapshot(
     val id: String,
@@ -328,15 +443,26 @@ class DeliveryMissionService(
     private val lines: CustomerOrderLineRecordRepository,
     private val pendingCheckouts: PendingPaymentCheckoutRepository,
     private val merchantSubOrders: MerchantSubOrderRepository,
+    private val storefronts: MerchantStorefrontRepository,
     private val consolidationManifests: ConsolidationManifestRepository,
+    private val consolidationReceivingSite: ConsolidationReceivingSite,
+    private val relayParcels: RelayParcelRecordRepository,
+    private val relayPoints: RelayPointRepository,
     private val administrativeUsers: dev.orestegabo.sequo_api.domain.auth.UserRepository,
+    private val eligibility: CourierDispatchEligibility,
+    private val offerDeclines: DeliveryOfferDeclineRepository,
+    private val administrativeAudit: DeliveryAdminAudit,
+    private val deliveryPins: DeliveryPinService,
+    private val merchantCancellations: MerchantCancellationRepository,
     private val references: PublicReferenceRegistry? = null,
 ) {
     private val objectMapper = ObjectMapper()
 
     @Transactional(readOnly = true)
-    fun courierIdForActor(userId: String): String? {
-        couriers.findByUserId(userId)?.let { return it.id }
+    fun courierIdForActor(userId: String): String? =
+        couriers.findByUserId(userId)?.id ?: legacyCourierIdForActor(userId)
+
+    private fun legacyCourierIdForActor(userId: String): String? {
         val legacy = couriers.findById(userId).orElse(null)
         return userId.takeIf { legacy?.userId == null || legacy.userId == userId }
     }
@@ -366,60 +492,196 @@ class DeliveryMissionService(
         statuses: Set<DeliveryMissionRecordStatus> = activeOperationalStatuses,
     ): List<DeliveryMissionSnapshot> {
         require(statuses.isNotEmpty()) { "At least one mission status is required." }
-        return repository.findByStatusInOrderByUpdatedAtDesc(statuses).map(::missionSnapshot)
+        val operational = repository.findByStatusInOrderByUpdatedAtDesc(statuses).map(::missionSnapshot)
+        if (statuses != activeOperationalStatuses) return operational
+        val unresolved = repository.findUnresolvedCancellationCandidates().map(::missionSnapshot).filter { it.incident != null }
+        return (operational + unresolved).sortedByDescending { it.updatedAt }
+
     }
 
     @Transactional(readOnly = true)
-    fun listForRider(courierId: String): List<DeliveryMissionSnapshot> {
-        require(courierId.isNotBlank()) { "courierId cannot be blank." }
-        val resolvedCourierId = courierIdForActor(courierId) ?: return emptyList()
-        val assigned = listForCourier(resolvedCourierId, emptySet())
-        val availableOffers = repository
-            .findByStatusInOrderByUpdatedAtDesc(setOf(DeliveryMissionRecordStatus.OFFERED_TO_COURIER))
-            .filter { it.courierId == null }
-            .map(::missionSnapshot)
-        return (assigned + availableOffers)
-            .filter { testBoundaryAllows(it, resolvedCourierId) }
-            .distinctBy { it.id }
-            .sortedByDescending { it.updatedAt }
-            .map { riderRoute(it, courierId) }
+    fun riderWorkAvailability(actorId: String): RiderWorkAvailability {
+        val courier = couriers.findByUserId(actorId)
+        eligibility.profileReason(courier)?.let { return RiderWorkAvailability(false, it) }
+        val reservations = repository.findByCourierIdAndStatusInOrderByUpdatedAtDesc(
+            requireNotNull(courier).id, eligibility.reservedStatuses,
+        )
+        // A rider can still accept their own single reserved offer, but cannot take another assignment.
+        val reservedOffer = reservations.singleOrNull()?.takeIf {
+            it.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER && testBoundaryAllows(it.orderId, courier.id)
+        }
+        if (reservations.isNotEmpty() && reservedOffer == null) {
+            return RiderWorkAvailability(false, RiderUnavailableReason.AT_CAPACITY)
+        }
+        return RiderWorkAvailability(true, null)
     }
 
-    private fun testBoundaryAllows(mission: DeliveryMissionSnapshot, courierId: String): Boolean {
-        val reference=orders.findById(mission.orderId).orElse(null)?.paymentReference.orEmpty()
+    @Transactional(readOnly = true)
+    fun listForRider(actorId: String, summary: Boolean = false): List<DeliveryMissionSnapshot> {
+        require(actorId.isNotBlank()) { "actorId cannot be blank." }
+        val courier = couriers.findByUserId(actorId)
+        val resolvedCourierId = courier?.id ?: courierIdForActor(actorId) ?: return emptyList()
+        val assigned = listForCourier(resolvedCourierId, emptySet())
+        val profileAvailable = eligibility.profileReason(courier) == null
+        val reservations = assigned.count { it.status in eligibility.reservedStatuses }
+        val visibleAssigned = assigned.filter { it.status !in pendingAssignmentStatuses || (profileAvailable && reservations == 1) }
+        val availableOffers = if (courier != null && profileAvailable && reservations == 0) {
+            repository.findSharedOffersForRider(DeliveryMissionRecordStatus.OFFERED_TO_COURIER, courier.id)
+                .filter { eligibility.matchesOpenOffer(courier, it.deliveryMode, it.subscriberPriority) }
+                .map(::missionSnapshot)
+        } else emptyList()
+        return (visibleAssigned + availableOffers)
+            .filter { testBoundaryAllows(it.orderId, resolvedCourierId) }
+            .sortedByDescending { it.updatedAt }
+            .map { riderRoute(it, actorId, includeRecipientDetails = !summary) }
+    }
+
+    @Transactional(readOnly = true)
+    fun canReadAsRider(mission: DeliveryMissionSnapshot, actorId: String): Boolean {
+        val courierId = courierIdForActor(actorId) ?: return false
+        val assigned = mission.courierId == courierId
+        val openOffer = mission.courierId == null && mission.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER
+        if ((!assigned && !openOffer) || !testBoundaryAllows(mission.orderId, courierId)) return false
+        if (mission.status !in pendingAssignmentStatuses) return true
+        if (openOffer && mission.offerAttempt?.let {
+                offerDeclines.existsByMissionIdAndOfferAttemptAndCourierId(mission.id, it, courierId)
+            } == true
+        ) return false
+        val courier = couriers.findByUserId(actorId) ?: return false
+        return eligibility.rejection(courier, mission.id) == null &&
+            (!openOffer || eligibility.matchesOpenOffer(courier, mission.deliveryMode, mission.subscriberPriority))
+    }
+
+    private fun testBoundaryAllows(orderId: String, courierId: String): Boolean =
+        testBoundaryAllows(orders.findById(orderId).orElse(null), courierId)
+
+    private fun testBoundaryAllows(order: CustomerOrderRecord?, courierId: String): Boolean {
+        val reference = order?.paymentReference.orEmpty()
         return dev.orestegabo.sequo_api.domain.testaccess.isNoFundsTestOrder(reference) == dev.orestegabo.sequo_api.domain.testaccess.isSeededTestRider(courierId)
     }
 
     @Transactional(readOnly = true)
-    fun riderRoute(mission: DeliveryMissionSnapshot, actorId: String): DeliveryMissionSnapshot {
+    fun riderRoute(
+        mission: DeliveryMissionSnapshot,
+        actorId: String,
+        includeRecipientDetails: Boolean = true,
+        includePickupContact: Boolean = false,
+    ): DeliveryMissionSnapshot {
         val courierId = courierIdForActor(actorId)
-        if(courierId != null && !testBoundaryAllows(mission,courierId)) throw org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN)
+        if(courierId != null && !testBoundaryAllows(mission.orderId,courierId)) throw org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN)
+        val closed = mission.status in riderHistoryStatuses && mission.incident?.awaitingOperations != true
+        val riderSnapshot = mission.forRiderRead(summary = !includeRecipientDetails, closed = closed)
         val assigned = mission.courierId != null && mission.courierId == courierId
         if (!assigned && !(mission.courierId == null && mission.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER)) {
-            return mission
+            return riderSnapshot
         }
-        val order = orders.findById(mission.orderId).orElse(null) ?: return mission
+        val order = orders.findById(mission.orderId).orElse(null) ?: return riderSnapshot
         val payload = pendingCheckouts.findById(order.checkoutId).orElse(null)?.requestPayload
         val destination = payload?.let { objectMapper.readPendingRequest(it).homeDestination }
         val subOrder = mission.merchantSubOrderId?.let { merchantSubOrders.findById(it).orElse(null) }
             ?.takeIf { it.orderId == order.id }
         val seller = subOrder?.let { lines.findByOrderIdAndSellerIdOrderByLineIndexAsc(order.id, it.merchantId).firstOrNull()?.sellerName }
-        val finalConsolidation = mission.merchantSubOrderId == null && mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS &&
-            consolidationManifests.findByOrderId(order.id)?.finalPackageId != null
-        val active = mission.status in setOf(DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER,
-            DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER, DeliveryMissionRecordStatus.PROBLEM_REPORTED)
-        return mission.copy(
-            packageCount = subOrder?.packageCount ?: if (finalConsolidation) 1 else mission.packageCount,
-            pickupName = if (finalConsolidation) "SEQUO consolidation" else seller,
+        val storefront = subOrder?.merchantId?.let { storefronts.findById(it).orElse(null) }
+            ?.takeIf { it.active }
+        val storefrontArea = storefront?.area?.trim()?.takeIf(String::isNotBlank)
+        val operatorOrigin = mission.merchantSubOrderId == null && mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS
+        val finalConsolidation = if (operatorOrigin) finalConsolidationFor(order.id, mission.deliveryCode) else null
+        val relayPickup = if (operatorOrigin && finalConsolidation == null) relayPickupFor(mission.id, order.id) else null
+        val pickupSite = relayPickup?.relayPoint
+        val pickupDetailsAllowed = includePickupContact && assigned && mission.status == DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER
+        val finalPickupSite = if (pickupDetailsAllowed && finalConsolidation != null) {
+            consolidationReceivingSite.finalPickupSite()
+        } else null
+        val merchantReference = mission.merchantSubOrderReference ?: subOrder?.subOrderCode
+        val consolidationReceipt = if (includePickupContact && assigned &&
+            mission.destinationType == DeliveryMissionRecordDestination.SEQUO_CONSOLIDATION &&
+            (mission.status == DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER ||
+                mission.status == DeliveryMissionRecordStatus.HANDED_TO_SEQUO)
+        ) {
+            val awaitingReceipt = mission.status == DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER
+            val receivingSite = if (awaitingReceipt && isConsolidationSellerPackage(order.id, subOrder?.id)) {
+                consolidationReceivingSite.receivingSite()
+            } else null
+            RiderConsolidationReceiptSnapshot(merchantReference, awaitingReceipt, receivingSite)
+        } else null
+        val relayDestination = mission.relayDestination.takeIf {
+            mission.destinationType == DeliveryMissionRecordDestination.RELAY_POINT
+        }
+        val assignedRelay = mission.relayPointId?.takeIf {
+            mission.destinationType == DeliveryMissionRecordDestination.RELAY_POINT
+        }
+        val legacyRelay = assignedRelay?.takeIf { relayDestination == null }
+            ?.let { relayPoints.findById(it).orElse(null) }
+        val relayParcelReference = if (assigned && includePickupContact && assignedRelay != null &&
+            (mission.status in setOf(DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER,
+                DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER) || mission.pickupAt != null || mission.relayDepositedAt != null)
+        ) {
+            val parcelId = relayParcels.findByDeliveryMissionId(mission.id).singleOrNull()?.id
+                ?: relayDepositParcelId(mission.id)
+            references.referenceOrNull(PublicReferenceKind.PARCEL, parcelId)
+        } else null
+        return riderSnapshot.copy(
+            packageCount = subOrder?.packageCount ?: if (finalConsolidation != null || relayPickup != null) 1 else mission.packageCount,
+            merchantSubOrderReference = merchantReference,
+            pickupName = if (finalConsolidation != null) finalPickupSite?.name ?: "SEQUO consolidation" else pickupSite?.name ?: seller,
+            pickupArea = pickupSite?.let { listOfNotNull(it.neighborhood, it.city).distinct().joinToString(", ") } ?: storefrontArea,
+            pickupContactPhone = storefront?.contactPhone?.trim()?.takeIf {
+                it.isNotBlank() && pickupDetailsAllowed
+            },
             pickupSource = when {
-                finalConsolidation -> "SEQUO_CONSOLIDATION"
+                finalConsolidation != null -> OperatorPickupSource.SEQUO_CONSOLIDATION.name
+                relayPickup != null -> OperatorPickupSource.RELAY_POINT.name
                 subOrder != null -> "MERCHANT"
                 else -> null
             },
-            dropoffName = "SEQUO consolidation".takeIf { mission.destinationType == DeliveryMissionRecordDestination.SEQUO_CONSOLIDATION },
-            dropoffArea = destination?.takeIf { mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS }
-                ?.let { listOfNotNull(it.area, it.city).joinToString(", ") },
-            homeDestination = destination.takeIf { assigned && active && mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS },
+            pickupReference = if (pickupDetailsAllowed) {
+                finalConsolidation?.let {
+                    references.referenceOrNull(PublicReferenceKind.PACKAGE, it.id) ?: it.finalPackageId
+                } ?: relayPickup?.let { references.referenceOrNull(PublicReferenceKind.PARCEL, it.id) }
+            } else null,
+            pickupSite = finalPickupSite?.let {
+                RiderPickupSiteSnapshot(it.city, it.neighborhood, it.landmark, it.latitude, it.longitude, it.streetAddress)
+            } ?: pickupSite?.takeIf { pickupDetailsAllowed }?.toPickupSiteSnapshot(),
+            operatorPickupRequired = finalConsolidation != null || relayPickup != null,
+            dropoffName = when (mission.destinationType) {
+                DeliveryMissionRecordDestination.SEQUO_CONSOLIDATION -> "SEQUO consolidation"
+                DeliveryMissionRecordDestination.RELAY_POINT -> relayDestination?.name ?: legacyRelay?.name
+                DeliveryMissionRecordDestination.CUSTOMER_ADDRESS -> null
+            },
+            dropoffArea = when (mission.destinationType) {
+                DeliveryMissionRecordDestination.CUSTOMER_ADDRESS -> destination?.let { listOfNotNull(it.area, it.city) }
+                DeliveryMissionRecordDestination.RELAY_POINT -> relayDestination?.let { listOfNotNull(it.neighborhood, it.city) }
+                    ?: legacyRelay?.let { listOfNotNull(it.neighborhood, it.city) }
+                DeliveryMissionRecordDestination.SEQUO_CONSOLIDATION -> null
+            }?.joinToString(", "),
+            relayParcelReference = relayParcelReference,
+            consolidationReceipt = consolidationReceipt,
+            homeDestination = destination.takeIf {
+                includeRecipientDetails && assigned && mission.status == DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER &&
+                    mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS
+            },
+        )
+    }
+
+    private fun DeliveryMissionSnapshot.forRiderRead(summary: Boolean, closed: Boolean): DeliveryMissionSnapshot {
+        if (!summary && !closed) return this
+        return copy(
+            pickupProofMetadata = null,
+            pickupProofActorId = null,
+            pickupProofActorReference = null,
+            dropoffProofMetadata = null,
+            dropoffProofActorId = null,
+            dropoffProofActorReference = null,
+            problemMetadata = null,
+            assignmentReason = null,
+            incident = incident?.let { if (it.reasonCode == null) it.copy(note = null) else it },
+            homeDestination = null,
+            pickupContactPhone = null,
+            pickupSite = null,
+            consolidationReceipt = consolidationReceipt?.copy(receivingSite = null),
+            dropoffName = dropoffName ?: relayDestination?.name,
+            dropoffArea = dropoffArea ?: relayDestination?.let { listOfNotNull(it.neighborhood, it.city).joinToString(", ") },
+            relayDestination = relayDestination.takeUnless { closed },
         )
     }
 
@@ -437,8 +699,21 @@ class DeliveryMissionService(
     }
 
     @Transactional
-    fun create(command: CreateDeliveryMissionCommand, at: Instant = Instant.now()): DeliveryMissionSnapshot =
-        repository.save(
+    fun create(command: CreateDeliveryMissionCommand, at: Instant = Instant.now()): DeliveryMissionSnapshot {
+        // Manual creation must serialize with merchant cancellation just like readiness dispatch.
+        val order = orders.lockForCompletion(command.orderId)
+        if (order?.orderStatus == CustomerOrderStatus.CANCELLED) {
+            throw MerchantCancellationFailure(
+                HttpStatus.CONFLICT, "merchant_cancellation_not_allowed", "A cancelled order cannot enter dispatch.",
+            )
+        }
+        if (order != null && merchantCancellations.existsByOrderIdAndOutcome(order.id, MerchantCancellationOutcome.REVIEW_REQUESTED)) {
+            throw MerchantCancellationFailure(
+                HttpStatus.CONFLICT, "merchant_cancellation_review_required",
+                "Sequo must review the merchant cancellation request before dispatch.",
+            )
+        }
+        return repository.save(
             DeliveryMission(
                 deliveryCode = command.deliveryCode,
                 orderId = command.orderId,
@@ -457,6 +732,7 @@ class DeliveryMissionService(
                 updatedAt = at,
             )
         ).let(::missionSnapshot)
+    }
 
     @Transactional
     fun assignCourier(missionId: String, courierId: String, at: Instant = Instant.now()): DeliveryMissionServiceResult {
@@ -484,7 +760,7 @@ class DeliveryMissionService(
             return rejected("courier_paused", "Courier is paused and cannot receive delivery missions.")
         }
         val mission = repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
-        if (mission.status !in reassignableStatuses) {
+        if (mission.status !in reassignableStatuses || mission.hasRecordedCustody() || hasMerchantHandoff(mission)) {
             return rejected("mission_not_reassignable", "Only missions that have not been picked up can be reassigned.")
         }
 
@@ -497,28 +773,34 @@ class DeliveryMissionService(
         return success(repository.save(mission), "Courier reassigned; mission must be offered again.")
     }
 
-    @Transactional
-    fun acceptForCourier(missionId: String, courierId: String, at: Instant = Instant.now()): DeliveryMissionServiceResult {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun acceptForCourier(missionId: String, courierId: String, at: Instant = Instant.now(), allowOpenOffer: Boolean = true): DeliveryMissionServiceResult {
         if (courierId.isBlank()) return rejected("missing_courier", "Courier id is required.")
-        val resolvedCourierId = courierIdForActor(courierId)
-            ?: return rejected("courier_scope_mismatch", "Courier account is unavailable.")
-        if (courierAvailability.isPaused(resolvedCourierId, at)) {
-            return rejected("courier_paused", "Courier is paused and cannot accept delivery missions.")
-        }
         val mission = repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
-        if(!testBoundaryAllows(missionSnapshot(mission),resolvedCourierId)) return rejected("test_order_rider_boundary", "This rider cannot accept that order type.")
+        // Load the current workforce and vehicle under the same row lock as operations edits and dispatch.
+        val linkedCourier = couriers.lockByUserId(courierId)
+        val resolvedCourierId = linkedCourier?.id ?: legacyCourierIdForActor(courierId)
+            ?: return rejected("courier_scope_mismatch", "Courier account is unavailable.")
+        if(!testBoundaryAllows(mission.orderId,resolvedCourierId)) return rejected("test_order_rider_boundary", "This rider cannot accept that order type.")
         if (mission.courierId == resolvedCourierId && mission.acceptedAt != null) {
             return success(mission, "Courier acceptance was already recorded.")
         }
         if (mission.status != DeliveryMissionRecordStatus.OFFERED_TO_COURIER) {
             return rejected("invalid_mission_transition", "Only offered missions can be accepted by a rider.")
         }
-        if (mission.courierId != null && mission.courierId != resolvedCourierId) {
+        if (mission.courierId != resolvedCourierId && (mission.courierId != null || !allowOpenOffer)) {
             return rejected("courier_scope_mismatch", "Only the assigned courier can accept this mission.")
         }
+        if (offerDeclines.existsByMissionIdAndOfferAttemptAndCourierId(missionId, mission.offerAttempt, resolvedCourierId)) {
+            return rejected("offer_declined", "You already declined this offer.")
+        }
+        val courier = linkedCourier
+            ?: return rejected("courier_unavailable", "An active linked courier account is required for a new assignment.")
+        eligibility.rejection(courier, missionId, at)?.let { return it }
+        if (mission.courierId == null && !eligibility.matchesOpenOffer(courier, mission.deliveryMode, mission.subscriberPriority)) {
+            return rejected("courier_fleet_mismatch", "This courier is not eligible for this delivery mode.")
+        }
 
-        mission.courierId = resolvedCourierId
-        mission.assignedAt = mission.assignedAt ?: at
         val result = workflow.transition(
             DeliveryMissionTransitionRequest(
                 currentStatus = mission.status.toWorkflowStatus(),
@@ -528,13 +810,78 @@ class DeliveryMissionService(
         )
         if (!result.accepted) return rejected("invalid_mission_transition", result.reason)
 
+        if (mission.courierId == null) refreshWorkforce(mission, resolvedCourierId, "Rider accepted an open offer.")
+        mission.courierId = resolvedCourierId
+        mission.assignedAt = mission.assignedAt ?: at
         mission.status = result.nextStatus.toRecordStatus()
         mission.acceptedAt = at
         mission.updatedAt = at
         return success(repository.save(mission), result.reason)
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun declineForCourier(missionId: String, actorId: String, offerAttempt: Long, at: Instant = Instant.now()): Boolean {
+        if (offerAttempt <= 0 || actorId.isBlank()) return false
+        val mission = repository.lockForAction(missionId) ?: return false
+        val linkedCourier = couriers.lockByUserId(actorId)
+        val courierId = linkedCourier?.id ?: legacyCourierIdForActor(actorId) ?: return false
+        if (!testBoundaryAllows(mission.orderId, courierId)) return false
+        if (offerDeclines.existsByMissionIdAndOfferAttemptAndCourierId(missionId, offerAttempt, courierId)) return true
+        if (mission.status != DeliveryMissionRecordStatus.OFFERED_TO_COURIER || mission.offerAttempt != offerAttempt) return false
+        if (mission.acceptedAt != null || mission.pickupAt != null || mission.relayDepositedAt != null || mission.deliveredAt != null) {
+            return false
+        }
+
+        val targetedCourier = mission.courierId
+        if (targetedCourier == null) {
+            val courier = linkedCourier ?: return false
+            if (eligibility.rejection(courier, missionId, at) != null ||
+                !eligibility.matchesOpenOffer(courier, mission.deliveryMode, mission.subscriberPriority)
+            ) return false
+        } else if (targetedCourier != courierId) {
+            return false
+        }
+
+        offerDeclines.save(DeliveryOfferDecline(missionId = missionId, offerAttempt = offerAttempt, courierId = courierId, declinedAt = at))
+        if (targetedCourier != null) {
+            requeueForDispatch(mission, null, at)
+        }
+        return true
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun releaseForRider(
+        missionId: String,
+        actorId: String,
+        assignmentAttempt: Long,
+        reason: String,
+        at: Instant = Instant.now(),
+    ): Boolean {
+        require(assignmentAttempt >= 0) { "assignmentAttempt cannot be negative." }
+        val safeReason = ApiInputPolicy.requiredShortText(reason, "reason", 1000)
+        val mission = repository.lockForAction(missionId) ?: return false
+        val courierId = couriers.lockByUserId(actorId)?.id ?: legacyCourierIdForActor(actorId) ?: return false
+        if (!testBoundaryAllows(mission.orderId, courierId)) return false
+        administrativeAudit.riderReleaseReason(missionId, actorId, assignmentAttempt)?.let {
+            return it == safeReason
+        }
+        if (mission.courierId != courierId || mission.offerAttempt != assignmentAttempt ||
+            mission.status != DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER ||
+            mission.hasRecordedCustody() || hasMerchantHandoff(mission)
+        ) return false
+
+        requeueForDispatch(mission, null, at)
+        administrativeAudit.recordRiderRelease(missionId, actorId, assignmentAttempt, safeReason, at)
+        return true
+    }
+
+    @Transactional(readOnly = true)
+    fun hasRiderReleaseReceipt(missionId: String, actorId: String, assignmentAttempt: Long): Boolean {
+        require(assignmentAttempt >= 0) { "assignmentAttempt cannot be negative." }
+        return administrativeAudit.riderReleaseReason(missionId, actorId, assignmentAttempt) != null
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun expireStaleMissions(
         evaluatedAt: Instant = Instant.now(),
         offerTimeout: Duration = Duration.ofMinutes(20),
@@ -545,11 +892,15 @@ class DeliveryMissionService(
         require(!pickupTimeout.isZero && !pickupTimeout.isNegative) { "Pickup timeout must be positive." }
         require(limit in 1..200) { "Expiry scan limit must be between 1 and 200." }
 
-        return repository.findTop200ByStatusInOrderByUpdatedAtAsc(expirableNoShowStatuses)
-            .asSequence()
-            .take(limit)
-            .mapNotNull { mission -> mission.expireIfStale(evaluatedAt, offerTimeout, pickupTimeout) }
-            .toList()
+        return repository.findExpiryCandidateIds(
+            offered = DeliveryMissionRecordStatus.OFFERED_TO_COURIER,
+            offerCutoff = evaluatedAt.minus(offerTimeout),
+            accepted = DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER,
+            pickupCutoff = evaluatedAt.minus(pickupTimeout),
+            page = PageRequest.of(0, limit),
+        ).mapNotNull { id ->
+            repository.lockForAction(id)?.expireIfStale(evaluatedAt, offerTimeout, pickupTimeout)
+        }
     }
 
     @Transactional
@@ -567,6 +918,105 @@ class DeliveryMissionService(
             at = at,
             metadataPrefix = "cancelled",
         )
+
+    @Transactional
+    fun reportRiderProblem(
+        missionId: String,
+        actorId: String,
+        request: RiderDeliveryIncidentRequest,
+        at: Instant = Instant.now(),
+    ): DeliveryMissionServiceResult {
+        val key = request.idempotencyKey?.takeIf(String::isNotBlank)
+        if (key != null && key.length > 128) {
+            return rejected("invalid_idempotency_key", "Idempotency key must be 1-128 characters.")
+        }
+        val reasonCode = request.reasonCode?.let { supplied ->
+            DeliveryIncidentReason.entries.firstOrNull { it.name == supplied }
+                ?: return rejected("invalid_problem_reason", "Choose a supported issue reason.")
+        }
+        val note = request.note?.trim()?.takeIf(String::isNotBlank)
+        val reason = if (reasonCode != null) listOfNotNull(reasonCode.operationsLabel, note).joinToString("\n")
+            else request.reason?.trim().orEmpty()
+        if (reason.isBlank() || reason.length > 1000 || '\u0000' in reason || (note?.length ?: 0) > 500 ||
+            (reasonCode == DeliveryIncidentReason.OTHER && note == null)
+        ) {
+            return rejected("invalid_problem_reason", "A valid issue reason and concise note are required.")
+        }
+
+        val mission = repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
+        val courierId = courierIdForActor(actorId)
+        if (courierId == null || !testBoundaryAllows(mission.orderId, courierId)) {
+            return rejected("courier_scope_mismatch", "Only the assigned courier can report this issue.")
+        }
+        val fingerprint = request.problemFingerprint(reason)
+        key?.let(idempotencyKeys::findByIdempotencyKey)?.let { report ->
+            if (report.actorUserId != actorId && mission.courierId != courierId) {
+                return rejected("courier_scope_mismatch", "Only the assigned courier can report this issue.")
+            }
+            if (report.missionId != missionId || report.actorUserId != actorId ||
+                report.eventType != DeliveryMissionEvent.ReportProblem ||
+                (report.requestFingerprint != null && report.requestFingerprint != fingerprint)
+            ) {
+                return rejected("idempotency_key_conflict", "This retry differs from the recorded issue.")
+            }
+            if (mission.courierId != courierId) {
+                return rejected("incident_assignment_released", "Read the recorded issue outcome.")
+            }
+            return success(mission, "Delivery issue already recorded.")
+        }
+        if (mission.courierId != courierId) {
+            return rejected("courier_scope_mismatch", "Only the assigned courier can report this issue.")
+        }
+        if (request.expectedUpdatedAt != null && request.expectedUpdatedAt != mission.updatedAt) {
+            return rejected("incident_route_changed", "Refresh the mission before reporting this issue.")
+        }
+        if (mission.status !in riderReportableStatuses) {
+            return rejected("invalid_mission_transition", "Only active pickup or delivery missions can report a field issue.")
+        }
+        val holder = currentParcelHolder(mission, merchantPart(mission))
+        val reportedAt = at.truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+        val result = transitionAuthorized(
+            missionId, actorId, DeliveryMissionEvent.ReportProblem, null, false, false, false, reason, reportedAt,
+        )
+        if (result is DeliveryMissionServiceResult.Rejected) return result
+        idempotencyKeys.save(DeliveryMissionIdempotencyKey(
+            idempotencyKey = key ?: "incident-${java.util.UUID.randomUUID()}",
+            missionId = missionId,
+            actorUserId = actorId,
+            eventType = DeliveryMissionEvent.ReportProblem,
+            createdAt = reportedAt,
+            requestFingerprint = fingerprint,
+            reportHolder = holder,
+            reportReasonCode = reasonCode,
+        ))
+        return success(mission, "Delivery issue reported.")
+    }
+
+    @Transactional(readOnly = true)
+    fun riderIncidentReceipt(missionId: String, actorId: String, key: String?): RiderIncidentReceipt? {
+        val report = if (key == null) {
+            idempotencyKeys.findFirstByMissionIdAndActorUserIdAndEventTypeOrderByCreatedAtDesc(
+                missionId, actorId, DeliveryMissionEvent.ReportProblem,
+            )
+        } else {
+            if (key.isBlank() || key.length > 128) return null
+            idempotencyKeys.findByIdempotencyKey(key)
+        } ?: return null
+        if (report.missionId != missionId || report.actorUserId != actorId || report.eventType != DeliveryMissionEvent.ReportProblem) return null
+        val mission = find(missionId) ?: return null
+        val courierId = courierIdForActor(actorId) ?: return null
+        if (!testBoundaryAllows(mission.orderId, courierId)) return null
+        val active = if (mission.courierId == courierId &&
+            (mission.updatedAt == report.createdAt || mission.status == DeliveryMissionRecordStatus.CANCELLED)
+        ) {
+            incidentSnapshot(mission, merchantPart(mission))
+        } else null
+        val resolved = problemResolutions.findByMissionIdOrderByResolvedAtAsc(missionId)
+            .firstOrNull { it.resolvedAt.isAfter(report.createdAt) }
+        val assignmentReleased = resolved != null && active?.holder != DeliveryParcelHolder.RIDER &&
+            (resolved.action == DeliveryProblemResolutionAction.CANCEL_MISSION || resolved.replacementCourierId != courierId)
+        return RiderIncidentReceipt(assignmentReleased, active)
+    }
 
     @Transactional
     fun forceProblem(
@@ -602,17 +1052,10 @@ class DeliveryMissionService(
             return rejected("mission_not_in_problem", "Only missions in problem state can be resolved.")
         }
 
+        assignmentCloseBlock(mission)?.let { return it }
         when (action) {
             DeliveryProblemResolutionAction.REQUEUE_FOR_DISPATCH -> {
-                if (mission.pickupAt != null || mission.relayDepositedAt != null || mission.deliveredAt != null) {
-                    return rejected("mission_already_in_custody", "Picked-up missions cannot be returned to dispatch without a support investigation.")
-                }
-                if (replacementCourierId != null) refreshWorkforce(mission, replacementCourierId)
-                else { mission.assignmentWorkforceType = null; mission.assignmentReason = null }
-                mission.status = DeliveryMissionRecordStatus.CREATED
-                mission.courierId = replacementCourierId
-                mission.assignedAt = replacementCourierId?.let { at }
-                mission.acceptedAt = null
+                requeueForDispatch(mission, replacementCourierId, at)
                 mission.problemMetadata = "resolved_requeued by $actorId: $reason"
             }
             DeliveryProblemResolutionAction.CANCEL_MISSION -> {
@@ -636,9 +1079,20 @@ class DeliveryMissionService(
 
     @Transactional
     fun lockDelivery(missionId: String, courierId: String): DeliveryMissionServiceResult {
-        val mission = repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
+        val mission = lockMissionForCustomerProof(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
         if (mission.courierId == null || mission.courierId != courierIdForActor(courierId)) return rejected("courier_scope_mismatch", "Only the assigned courier can update this mission.")
+        if (!testBoundaryAllows(mission.orderId, requireNotNull(mission.courierId))) {
+            return rejected("test_order_rider_boundary", "This rider cannot deliver that order type.")
+        }
         return success(mission, "Delivery mission locked.")
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    internal fun lockMissionForCustomerProof(missionId: String): DeliveryMission? {
+        val orderId = repository.orderReference(missionId) ?: return null
+        // Completion and credential issuance serialize with other holder actions at the order first.
+        orders.lockForCompletion(orderId)
+        return repository.lockForAction(missionId)
     }
 
     @Transactional
@@ -654,7 +1108,7 @@ class DeliveryMissionService(
             return rejected("invalid_mission_transition", "Package must be picked up before direct delivery.")
         }
         if (mission.destinationType != DeliveryMissionRecordDestination.CUSTOMER_ADDRESS) {
-            return rejected("invalid_mission_transition", "Only customer-address missions can be delivered directly.")
+            return rejected("unsupported_delivery_destination", "Only customer-address missions can be delivered directly.")
         }
         return success(mission, "Direct delivery attempt can proceed.")
     }
@@ -671,15 +1125,29 @@ class DeliveryMissionService(
         identityValidated: Boolean = false,
         problemReason: String? = null,
         at: Instant = Instant.now(),
+        receivedPackageCount: Int? = null,
+        expectedAssignmentAt: Instant? = null,
     ): DeliveryMissionServiceResult {
-        repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
-        if (idempotencyKey.isNullOrBlank()) {
-            return transition(missionId, actorId, event, proof, deliveryPinValidated, relayPickupValidated, identityValidated, problemReason, at)
+        val mission = if (event == DeliveryMissionEvent.CourierPicksUpFromSeller) lockMissionForCustomerProof(missionId)
+            else repository.lockForAction(missionId)
+        if (mission == null) return rejected("mission_not_found", "Delivery mission was not found.")
+        replayIdempotentOperation(missionId, actorId, event, idempotencyKey)?.let { replay ->
+            if (event == DeliveryMissionEvent.CourierPicksUpFromSeller &&
+                receivedPackageCount != null && replay is DeliveryMissionServiceResult.Success &&
+                (replay.mission.merchantSubOrderId == null || receivedPackageCount <= 0 ||
+                    receivedPackageCount != replay.mission.packageCount ||
+                    proof != replay.mission.pickupProofMetadata)
+            ) {
+                return rejected("idempotency_key_conflict", "This pickup retry differs from the recorded proof or package count.")
+            }
+            return replay
         }
-        replayIdempotentOperation(missionId, actorId, event, idempotencyKey)?.let { return it }
 
-        val result = transition(missionId, actorId, event, proof, deliveryPinValidated, relayPickupValidated, identityValidated, problemReason, at)
-        if (result is DeliveryMissionServiceResult.Success) {
+        val result = transitionAuthorized(
+            missionId, actorId, event, proof, deliveryPinValidated, relayPickupValidated, identityValidated,
+            problemReason, at, receivedPackageCount = receivedPackageCount, expectedAssignmentAt = expectedAssignmentAt,
+        )
+        if (result is DeliveryMissionServiceResult.Success && !idempotencyKey.isNullOrBlank()) {
             idempotencyKeys.save(
                 DeliveryMissionIdempotencyKey(
                     idempotencyKey = idempotencyKey,
@@ -713,12 +1181,42 @@ class DeliveryMissionService(
         if (event in courierScopedEvents && (mission.courierId == null || mission.courierId != courierIdForActor(actorId))) {
             return rejected("courier_scope_mismatch", "Only the assigned courier can replay this mission.")
         }
+        if (event == DeliveryMissionEvent.CourierPicksUpFromSeller &&
+            !testBoundaryAllows(mission.orderId, requireNotNull(mission.courierId))
+        ) return rejected("test_order_rider_boundary", "This rider cannot collect that order type.")
         return success(mission, "Idempotent delivery operation replayed.")
     }
 
     @Transactional
     fun transition(missionId: String, actorId: String, event: DeliveryMissionEvent, proof: String? = null, deliveryPinValidated: Boolean = false, relayPickupValidated: Boolean = false, identityValidated: Boolean = false, problemReason: String? = null, at: Instant = Instant.now()): DeliveryMissionServiceResult {
+        if (event == DeliveryMissionEvent.CourierPicksUpFromSeller && lockMissionForCustomerProof(missionId) == null) {
+            return rejected("mission_not_found", "Delivery mission was not found.")
+        }
         return transitionAuthorized(missionId, actorId, event, proof, deliveryPinValidated, relayPickupValidated, identityValidated, problemReason, at)
+    }
+
+    /** Called only by a holder-scoped service that records its own custody event in the same transaction. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    internal fun completeOperatorPickup(
+        missionId: String,
+        courierId: String,
+        assignmentAttempt: Long,
+        operatorId: String,
+        proof: String,
+        source: OperatorPickupSource,
+        at: Instant,
+    ): DeliveryMissionServiceResult {
+        val mission = repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
+        if (mission.status != DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER || mission.courierId != courierId ||
+            mission.offerAttempt != assignmentAttempt || mission.hasRecordedCustody() || operatorPickupSource(mission) != source
+        ) return rejected("operator_pickup_unavailable", "This pickup is unavailable for the selected rider.")
+        if (!testBoundaryAllows(mission.orderId, courierId)) {
+            return rejected("test_order_rider_boundary", "This rider cannot collect that order type.")
+        }
+        return transitionAuthorized(
+            missionId, operatorId, DeliveryMissionEvent.CourierPicksUpFromSeller, proof,
+            false, false, false, null, at, operatorPickup = true,
+        )
     }
 
     /** SEQUO can confirm physical relay receipt after an actual rider pickup; the real staff actor is retained. */
@@ -738,10 +1236,37 @@ class DeliveryMissionService(
 
     private fun transitionAuthorized(missionId: String, actorId: String, event: DeliveryMissionEvent, proof: String?,
         deliveryPinValidated: Boolean, relayPickupValidated: Boolean, identityValidated: Boolean, problemReason: String?,
-        at: Instant, sequoRelayDeposit: Boolean = false): DeliveryMissionServiceResult {
+        at: Instant, sequoRelayDeposit: Boolean = false, receivedPackageCount: Int? = null,
+        operatorPickup: Boolean = false, expectedAssignmentAt: Instant? = null): DeliveryMissionServiceResult {
         val mission = repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
-        if (!sequoRelayDeposit && event in courierScopedEvents && (mission.courierId == null || mission.courierId != courierIdForActor(actorId))) {
+        if (!sequoRelayDeposit && !operatorPickup && event in courierScopedEvents &&
+            (mission.courierId == null || mission.courierId != courierIdForActor(actorId))
+        ) {
             return rejected("courier_scope_mismatch", "Only the assigned courier can update this mission.")
+        }
+        if (event == DeliveryMissionEvent.CourierDeliversToCustomer) {
+            if (!testBoundaryAllows(mission.orderId, requireNotNull(mission.courierId))) {
+                return rejected("test_order_rider_boundary", "This rider cannot deliver that order type.")
+            }
+            if (mission.status == DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER &&
+                requiresDeliveryPin(mission) && !deliveryPinValidated
+            ) {
+                return rejected("delivery_pin_required", "Confirm the recipient's delivery PIN before handing over the parcel.")
+            }
+        }
+        val riderPickup = event == DeliveryMissionEvent.CourierPicksUpFromSeller && !operatorPickup
+        if (riderPickup && expectedAssignmentAt != null && expectedAssignmentAt != (mission.acceptedAt ?: mission.assignedAt)) {
+            return rejected("pickup_assignment_changed", "Refresh the mission before confirming pickup for this assignment.")
+        }
+        if (riderPickup && operatorPickupSource(mission) != null) {
+            return rejected("pickup_operator_confirmation_required", "The current package holder must confirm pickup.")
+        }
+        if (event == DeliveryMissionEvent.RelayReleasesToCustomer &&
+            relayParcels.findByDeliveryMissionId(missionId).any {
+                it.riderPickupMissionId != null && it.status != RelayParcelStatus.PickedUp
+            }
+        ) {
+            return rejected("relay_parcel_reserved_for_rider", "Recorded relay customer custody is required for this release.")
         }
         if (proof != null && proof.isNotBlank() && event in proofEvents && proofAlreadySubmitted(mission, event)) {
             return rejected("proof_already_submitted", "Proof for this delivery step was already submitted.")
@@ -759,6 +1284,9 @@ class DeliveryMissionService(
             )
         )
         if (!result.accepted) return rejected("invalid_mission_transition", result.reason)
+        if (riderPickup) {
+            recordMerchantPickup(mission, receivedPackageCount, at)?.let { return it }
+        }
         mission.status = result.nextStatus.toRecordStatus()
         mission.updatedAt = at
         when (event) {
@@ -768,7 +1296,8 @@ class DeliveryMissionService(
             DeliveryMissionEvent.RelayReleasesToCustomer -> { mission.deliveredAt = at; mission.dropoffProofMetadata = proof; mission.dropoffProofActorId = actorId }
             DeliveryMissionEvent.CourierDepositsAtRelay -> { mission.relayDepositedAt = at; mission.relayDepositProofMetadata = proof; mission.relayDepositProofActorId = actorId }
             DeliveryMissionEvent.ReportProblem -> mission.problemMetadata = problemReason
-            DeliveryMissionEvent.OfferToCourier, DeliveryMissionEvent.Cancel -> Unit
+            DeliveryMissionEvent.OfferToCourier -> mission.offerAttempt++
+            DeliveryMissionEvent.Cancel -> Unit
         }
         val saved = repository.save(mission)
         val collectedSubOrderId = saved.merchantSubOrderId
@@ -789,6 +1318,10 @@ class DeliveryMissionService(
                 DeliveryMissionEvent.RelayReleasesToCustomer)) publisher.publishEvent(
             dev.orestegabo.sequo_api.domain.settlement.DeliverySettlementReadyEvent(requireNotNull(saved.id)))
         if (event == DeliveryMissionEvent.ReportProblem) publishProblemEvent(saved)
+        if (event == DeliveryMissionEvent.OfferToCourier) {
+            publishRiderMissionEvent(saved, NotificationEventType.RIDER_MISSION_OFFERED,
+                "rider-offer:${saved.offerAttempt}", offerAttempt = saved.offerAttempt)
+        }
         return success(saved, result.reason)
     }
 
@@ -803,6 +1336,9 @@ class DeliveryMissionService(
         if (actorId.isBlank()) return rejected("missing_actor", "Actor id is required.")
         if (reason.isBlank()) return rejected("missing_reason", "A reason is required.")
         val mission = repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
+        if (event == DeliveryMissionEvent.Cancel) {
+            assignmentCloseBlock(mission, allowRecordedRelayReturn = true)?.let { return it }
+        }
         val result = workflow.transition(
             DeliveryMissionTransitionRequest(
                 currentStatus = mission.status.toWorkflowStatus(),
@@ -822,6 +1358,100 @@ class DeliveryMissionService(
     }
 
     private fun find(id: String) = repository.findById(id).orElse(null)
+
+    private fun hasMerchantHandoff(mission: DeliveryMission): Boolean =
+        mission.merchantSubOrderId?.let(merchantSubOrders::lockForAction)?.hasRecordedHandoff() == true
+
+    private fun isConsolidationSellerPackage(orderId: String, subOrderId: String?): Boolean {
+        if (subOrderId == null) return false
+        val manifest = consolidationManifests.findByOrderId(orderId) ?: return false
+        return objectMapper.readTree(manifest.sellerPackagesJson).any { it.path("subOrderId").asText() == subOrderId }
+    }
+
+    private fun finalConsolidationFor(orderId: String, deliveryCode: String): ConsolidationManifestRecord? {
+        if (!deliveryCode.startsWith("SEQ-FINAL-")) return null
+        return consolidationManifests.findByOrderId(orderId)?.takeIf {
+            !it.finalPackageId.isNullOrBlank() && deliveryCode == finalDeliveryCode(it.id)
+        }
+    }
+
+    private fun relayPickupFor(missionId: String, orderId: String): RelayParcelRecord? =
+        relayParcels.findByRiderPickupMissionId(missionId)?.takeIf { it.orderId == orderId }
+
+    private fun operatorPickupSource(mission: DeliveryMission): OperatorPickupSource? {
+        if (mission.merchantSubOrderId != null || mission.destinationType != DeliveryMissionRecordDestination.CUSTOMER_ADDRESS) return null
+        return when {
+            finalConsolidationFor(mission.orderId, mission.deliveryCode) != null -> OperatorPickupSource.SEQUO_CONSOLIDATION
+            relayPickupFor(requireNotNull(mission.id), mission.orderId) != null -> OperatorPickupSource.RELAY_POINT
+            else -> null
+        }
+    }
+
+    private fun recordMerchantPickup(
+        mission: DeliveryMission,
+        receivedPackageCount: Int?,
+        at: Instant,
+    ): DeliveryMissionServiceResult.Rejected? {
+        // Rider pickup has already locked the order before the mission, like other custody actions.
+        val part = mission.merchantSubOrderId?.let(merchantSubOrders::lockForAction)
+        val order = orders.findById(mission.orderId).orElse(null)
+        if (!testBoundaryAllows(order, requireNotNull(mission.courierId))) {
+            return rejected("test_order_rider_boundary", "This rider cannot collect that order type.")
+        }
+        if (order?.route == dev.orestegabo.sequo_api.domain.order.OrderRoute.Pickup) {
+            return rejected("customer_pickup_confirmation_required", "The customer confirms collection separately.")
+        }
+        if (mission.merchantSubOrderId == null) {
+            if (merchantCancellations.existsByOrderIdAndOutcome(mission.orderId, MerchantCancellationOutcome.REVIEW_REQUESTED)) {
+                return rejected("merchant_cancellation_review_required", "Sequo must review this order before pickup.")
+            }
+            return if (receivedPackageCount == null) null else pickupPackageCountMismatch()
+        }
+        if (part == null || part.orderId != mission.orderId ||
+            order?.paymentStatus != PaymentValidationStatus.Validated ||
+            order.orderStatus != CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT || part.packageCount <= 0 ||
+            (part.status != MerchantSubOrderStatus.PACKED_READY && part.status != MerchantSubOrderStatus.HANDED_TO_COURIER)
+        ) return rejected("merchant_pickup_not_ready", "The merchant parcel is not ready for handoff.")
+        if (merchantCancellations.existsBySubOrderIdAndOutcome(requireNotNull(part.id), MerchantCancellationOutcome.REVIEW_REQUESTED)) {
+            return rejected("merchant_cancellation_review_required", "Sequo must review this merchant part before pickup.")
+        }
+        if (mission.destinationType != order.merchantFulfillmentMode(mission.destinationType).riderDestination() ||
+            (mission.destinationType == DeliveryMissionRecordDestination.SEQUO_CONSOLIDATION &&
+                consolidationManifests.findByOrderId(order.id)?.hasReadySellerHandoff(part, objectMapper) != true)) {
+            return rejected("merchant_pickup_route_unavailable", "The package is not ready for collection on this route.")
+        }
+        if (receivedPackageCount != null && (receivedPackageCount <= 0 || receivedPackageCount != part.packageCount)) {
+            return pickupPackageCountMismatch()
+        }
+        if (part.status == MerchantSubOrderStatus.PACKED_READY || part.handedToCourierAt == null) {
+            part.applyTransition(
+                MerchantSubOrderStatus.HANDED_TO_COURIER,
+                MerchantFulfillmentEvent.CourierCollectsPackage,
+                packageCount = part.packageCount,
+                occurredAt = at,
+                rejectionReason = null,
+            )
+        }
+        return null
+    }
+
+    private fun pickupPackageCountMismatch() =
+        rejected("pickup_package_count_mismatch", "The received package count does not match the merchant parcel.")
+
+    private fun requeueForDispatch(mission: DeliveryMission, replacementCourierId: String?, at: Instant) {
+        if (replacementCourierId != null) {
+            refreshWorkforce(mission, replacementCourierId)
+        } else {
+            mission.assignmentWorkforceType = null
+            mission.assignmentReason = null
+        }
+        mission.status = DeliveryMissionRecordStatus.CREATED
+        mission.courierId = replacementCourierId
+        mission.assignedAt = replacementCourierId?.let { at }
+        mission.acceptedAt = null
+        mission.updatedAt = at
+    }
+
     private fun proofAlreadySubmitted(mission: DeliveryMission, event: DeliveryMissionEvent) =
         when (event) {
             DeliveryMissionEvent.CourierPicksUpFromSeller -> mission.pickupProofMetadata != null
@@ -830,7 +1460,7 @@ class DeliveryMissionService(
             DeliveryMissionEvent.CourierDepositsAtRelay -> mission.relayDepositProofMetadata != null
             else -> false
         }
-    private fun refreshWorkforce(mission: DeliveryMission, courierId: String) {
+    private fun refreshWorkforce(mission: DeliveryMission, courierId: String, reason: String = "Explicit staff assignment.") {
         val courier = couriers.findById(courierId).orElse(null)
         require(courier == null || courier.status == "ACTIVE") { "Courier is unavailable." }
         val estimate = mission.freelancerFeeEstimateCfa ?: mission.courierFeeCfa
@@ -840,19 +1470,137 @@ class DeliveryMissionService(
             "FREELANCER", "INDEPENDENT" -> DeliveryWorkforceType.Freelancer
             else -> null
         }
-        mission.assignmentReason = "Explicit staff assignment."
+        mission.assignmentReason = reason
         mission.courierFeeCfa = if (mission.assignmentWorkforceType == DeliveryWorkforceType.SequoSalaried) 0 else estimate
         mission.shortfallCfa = if (mission.assignmentWorkforceType == DeliveryWorkforceType.SequoSalaried) 0 else (estimate - mission.customerDeliveryFeeCfa).coerceAtLeast(0)
     }
 
-    internal fun missionSnapshot(mission: DeliveryMission): DeliveryMissionSnapshot {
-        val subOrder = mission.merchantSubOrderId?.let { merchantSubOrders.findById(it).orElse(null) }
+    private fun merchantPart(mission: DeliveryMission): MerchantSubOrder? =
+        mission.merchantSubOrderId?.let { merchantSubOrders.findById(it).orElse(null) }
             ?.takeIf { it.orderId == mission.orderId }
+
+    private fun activeRiderReport(mission: DeliveryMission): DeliveryMissionIdempotencyKey? =
+        idempotencyKeys.findFirstByMissionIdAndEventTypeOrderByCreatedAtDesc(
+            requireNotNull(mission.id), DeliveryMissionEvent.ReportProblem,
+        )?.takeIf { it.createdAt == mission.updatedAt }
+
+    private fun assignmentCloseBlock(
+        mission: DeliveryMission,
+        allowRecordedRelayReturn: Boolean = false,
+    ): DeliveryMissionServiceResult.Rejected? {
+        val parcels = relayParcels.findByDeliveryMissionId(requireNotNull(mission.id))
+        // The authorized relay seller-return transaction records custody before closing its delivery.
+        if (allowRecordedRelayReturn && parcels.singleOrNull()?.status == RelayParcelStatus.ReturnedToSeller) return null
+        val report = if (mission.status == DeliveryMissionRecordStatus.PROBLEM_REPORTED) activeRiderReport(mission) else null
+        val part = mission.merchantSubOrderId?.let(merchantSubOrders::lockForAction)?.takeIf { it.orderId == mission.orderId }
+        return assignmentCloseBlock(mission, part, parcels, report) { currentParcelHolder(mission, part, parcels) }
+    }
+
+    private fun assignmentCloseBlock(
+        mission: DeliveryMission,
+        part: MerchantSubOrder?,
+        parcels: List<RelayParcelRecord>,
+        report: DeliveryMissionIdempotencyKey?,
+        holder: () -> DeliveryParcelHolder,
+    ): DeliveryMissionServiceResult.Rejected? {
+        if (mission.hasRecordedCustody() || part?.hasRecordedHandoff() == true ||
+            report?.reportHolder == DeliveryParcelHolder.RIDER ||
+            parcels.any { it.status != RelayParcelStatus.Created }
+        ) {
+            return rejected("mission_already_in_custody", "Keep this mission open until the parcel's custody is resolved.")
+        }
+        // An operations no-show before any acceptance can still be resolved as before.
+        if (mission.status == DeliveryMissionRecordStatus.PROBLEM_REPORTED &&
+            (mission.acceptedAt != null || report != null) && holder() == DeliveryParcelHolder.UNKNOWN
+        ) {
+            return rejected("incident_holder_unknown", "Confirm who holds the parcel before closing this assignment.")
+        }
+        return null
+    }
+
+    private fun currentParcelHolder(
+        mission: DeliveryMission,
+        part: MerchantSubOrder?,
+        parcels: List<RelayParcelRecord> = relayParcels.findByDeliveryMissionId(requireNotNull(mission.id)),
+    ): DeliveryParcelHolder {
+        val missionId = requireNotNull(mission.id)
+        if (parcels.size > 1) return DeliveryParcelHolder.UNKNOWN
+        val deposited = parcels.singleOrNull()
+        if (deposited != null) {
+            return when {
+                deposited.status.awaitingPickup ||
+                    (deposited.status == RelayParcelStatus.Problem && deposited.depositedAt != null) -> DeliveryParcelHolder.RELAY
+                deposited.status == RelayParcelStatus.ReturnedToSeller -> DeliveryParcelHolder.MERCHANT
+                deposited.status == RelayParcelStatus.CollectedBySequo -> DeliveryParcelHolder.SEQUO
+                else -> DeliveryParcelHolder.UNKNOWN
+            }
+        }
+        if (mission.deliveredAt != null) return DeliveryParcelHolder.UNKNOWN
+        if (mission.relayDepositedAt != null) return DeliveryParcelHolder.RELAY
+        if (mission.destinationType == DeliveryMissionRecordDestination.SEQUO_CONSOLIDATION &&
+            mission.dropoffProofActorId != null && !mission.dropoffProofMetadata.isNullOrBlank()
+        ) return DeliveryParcelHolder.SEQUO
+        val reserved = relayPickupFor(missionId, mission.orderId)
+        if (reserved?.status?.awaitingPickup == true) return DeliveryParcelHolder.RELAY
+        if (reserved?.status == RelayParcelStatus.CollectedByCourier ||
+            mission.status == DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER ||
+            mission.pickupAt != null || mission.pickupProofActorId != null || !mission.pickupProofMetadata.isNullOrBlank() ||
+            part?.hasRecordedHandoff() == true
+        ) return DeliveryParcelHolder.RIDER
+        if (finalConsolidationFor(mission.orderId, mission.deliveryCode)?.sequoCustodyAt != null) return DeliveryParcelHolder.SEQUO
+        return if (part != null) DeliveryParcelHolder.MERCHANT else DeliveryParcelHolder.UNKNOWN
+    }
+
+    private fun incidentSnapshot(mission: DeliveryMission, part: MerchantSubOrder?): DeliveryIncidentSnapshot? {
+        if (mission.status != DeliveryMissionRecordStatus.PROBLEM_REPORTED &&
+            mission.status != DeliveryMissionRecordStatus.CANCELLED
+        ) return null
+        val report = activeRiderReport(mission)
+        val parcels = relayParcels.findByDeliveryMissionId(requireNotNull(mission.id))
+        val current = currentParcelHolder(mission, part, parcels)
+        val holder = if (current == DeliveryParcelHolder.UNKNOWN || current == DeliveryParcelHolder.MERCHANT) {
+            report?.reportHolder?.takeIf { it == DeliveryParcelHolder.RIDER } ?: current
+        } else current
+        // Historical cancellations that retained the parcel still require custody recovery.
+        if (mission.status == DeliveryMissionRecordStatus.CANCELLED && holder != DeliveryParcelHolder.RIDER) return null
+        val nextAction = when (holder) {
+            DeliveryParcelHolder.RIDER -> DeliveryIncidentNextAction.KEEP_PARCEL_AND_CONTACT_OPERATIONS
+            DeliveryParcelHolder.UNKNOWN -> DeliveryIncidentNextAction.CONTACT_OPERATIONS
+            else -> DeliveryIncidentNextAction.WAIT_FOR_OPERATIONS
+        }
+        return DeliveryIncidentSnapshot(
+            holder = holder,
+            nextAction = nextAction,
+            canResolveBeforePickup = mission.status == DeliveryMissionRecordStatus.PROBLEM_REPORTED &&
+                assignmentCloseBlock(mission, part, parcels, report) { current } == null,
+            reasonCode = report?.reportReasonCode,
+            note = mission.problemMetadata?.let {
+                if (report?.reportReasonCode != null) it.substringAfter('\n', "").takeIf(String::isNotBlank) else it
+            },
+            reportedAt = report?.createdAt ?: mission.updatedAt.takeIf { mission.status == DeliveryMissionRecordStatus.PROBLEM_REPORTED },
+        )
+    }
+
+    internal fun missionSnapshot(mission: DeliveryMission): DeliveryMissionSnapshot {
+        val subOrder = merchantPart(mission)
         val finalPackage = mission.merchantSubOrderId == null &&
             mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS &&
-            consolidationManifests.findByOrderId(mission.orderId)?.finalPackageId != null
-        return mission.toSnapshot(references).copy(packageCount = subOrder?.packageCount ?: if (finalPackage) 1 else 0)
+            finalConsolidationFor(mission.orderId, mission.deliveryCode) != null
+        val snapshot = mission.toSnapshot(references)
+        return snapshot.copy(
+            packageCount = subOrder?.packageCount ?: if (finalPackage) 1 else 0,
+            incident = incidentSnapshot(mission, subOrder),
+            assignmentAttempt = snapshot.assignmentAttempt.takeUnless { subOrder?.hasRecordedHandoff() == true },
+            deliveryPinRequired = if (mission.status == DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER ||
+                mission.status == DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER
+            ) requiresDeliveryPin(mission) else null,
+        )
     }
+
+    private fun requiresDeliveryPin(mission: DeliveryMission): Boolean =
+        mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS &&
+            (orders.findById(mission.orderId).orElse(null)?.paymentStatus == PaymentValidationStatus.Validated ||
+                deliveryPins.isRequiredForMission(requireNotNull(mission.id)))
 
     private fun success(mission: DeliveryMission, message: String) = DeliveryMissionServiceResult.Success(missionSnapshot(mission), message)
     private fun rejected(code: String, message: String) = DeliveryMissionServiceResult.Rejected(code, message)
@@ -867,6 +1615,14 @@ class DeliveryMissionService(
             DeliveryMissionRecordStatus.PROBLEM_REPORTED,
         )
         val activeOperationalStatuses = activeCourierStatuses
+        private val riderReportableStatuses = setOf(
+            DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER,
+            DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER,
+        )
+        private val pendingAssignmentStatuses = setOf(
+            DeliveryMissionRecordStatus.CREATED,
+            DeliveryMissionRecordStatus.OFFERED_TO_COURIER,
+        )
         val reassignableStatuses = setOf(
             DeliveryMissionRecordStatus.CREATED,
             DeliveryMissionRecordStatus.OFFERED_TO_COURIER,
@@ -885,10 +1641,6 @@ class DeliveryMissionService(
             DeliveryMissionEvent.CourierDepositsAtRelay,
             DeliveryMissionEvent.RelayReleasesToCustomer,
         )
-        val expirableNoShowStatuses = setOf(
-            DeliveryMissionRecordStatus.OFFERED_TO_COURIER,
-            DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER,
-        )
     }
 
     private fun DeliveryMission.expireIfStale(
@@ -898,7 +1650,7 @@ class DeliveryMissionService(
     ): DeliveryMissionSnapshot? {
         val (startedAt, timeout, reason) = when (status) {
             DeliveryMissionRecordStatus.OFFERED_TO_COURIER -> Triple(
-                assignedAt ?: updatedAt,
+                updatedAt,
                 offerTimeout,
                 "Courier offer expired before acceptance.",
             )
@@ -919,30 +1671,44 @@ class DeliveryMissionService(
         return missionSnapshot(saved)
     }
 
+    internal fun publishRiderRelayReroute(mission: DeliveryMission) {
+        publishRiderMissionEvent(mission, NotificationEventType.RIDER_MISSION_UPDATED,
+            "relay-rerouted:${requireNotNull(mission.relayReroutedAt)}")
+    }
+
     private fun publishProblemEvent(mission: DeliveryMission) {
-        val courierId = mission.courierId?.takeIf { it.isNotBlank() }
-            ?: return
+        publishRiderMissionEvent(mission, NotificationEventType.DELIVERY_PROBLEM_REPORTED,
+            "delivery-problem:${mission.updatedAt}")
+    }
+
+    private fun publishRiderMissionEvent(
+        mission: DeliveryMission,
+        eventType: NotificationEventType,
+        eventSuffix: String,
+        offerAttempt: Long? = null,
+    ) {
+        val courierId = mission.courierId ?: return
+        val userId = couriers.findById(courierId).orElse(null)?.userId ?: return
+        val user = administrativeUsers.findById(userId).orElse(null) ?: return
+        if (!user.active || !user.status.canAuthenticate() || RoleCode.COURIER !in user.roles) return
+
         val missionId = requireNotNull(mission.id)
+        val messagePayload = buildMap<String, Any> {
+            put("missionId", missionId)
+            references.referenceOrNull(PublicReferenceKind.DELIVERY, missionId)?.let { put("missionReference", it) }
+            offerAttempt?.let { put("offerAttempt", it) }
+        }
         publisher.publishEvent(
             NotificationWorkflowEvent(
-                eventId = "$missionId:delivery-problem-reported",
-                eventType = NotificationEventType.DELIVERY_PROBLEM_REPORTED,
+                eventId = "$missionId:$eventSuffix",
+                eventType = eventType,
                 aggregateType = "DELIVERY_MISSION",
                 aggregateId = missionId,
                 payload = objectMapper.writeValueAsString(
                     mapOf(
-                        "riderUserIds" to listOf(courierId),
-                        "title" to "Delivery problem reported",
-                        "body" to "A delivery mission needs support attention.",
-                        "actionUrl" to "/admin/delivery/missions/$missionId",
-                        "severity" to NotificationSeverity.URGENT.name,
-                        "messagePayload" to mapOf(
-                            "missionId" to missionId,
-                            "orderId" to mission.orderId,
-                            "deliveryCode" to mission.deliveryCode,
-                            "courierId" to courierId,
-                            "problemMetadata" to mission.problemMetadata,
-                        ),
+                        "riderUserIds" to listOf(userId),
+                        "actionUrl" to "sequo://rider/missions/$missionId",
+                        "messagePayload" to messagePayload,
                     )
                 ),
             )
@@ -959,6 +1725,7 @@ fun DeliveryMission.toSnapshot(references: PublicReferenceRegistry? = null) =
         merchantSubOrderReference = references.referenceOrNull(PublicReferenceKind.MERCHANT_ORDER, merchantSubOrderId),
         courierReference = references.referenceOrNull(PublicReferenceKind.COURIER, courierId),
         relayReference = references.referenceOrNull(PublicReferenceKind.RELAY, relayPointId),
+        relayPointId = relayPointId.takeIf { destinationType == DeliveryMissionRecordDestination.RELAY_POINT },
         pickupProofActorReference = references.referenceOrNull(PublicReferenceKind.USER, pickupProofActorId),
         dropoffProofActorReference = references.referenceOrNull(PublicReferenceKind.USER, dropoffProofActorId),
         orderId = orderId,
@@ -966,6 +1733,10 @@ fun DeliveryMission.toSnapshot(references: PublicReferenceRegistry? = null) =
         courierId = courierId,
         deliveryMode = deliveryMode,
         status = status,
+        offerAttempt = offerAttempt.takeIf { status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER },
+        assignmentAttempt = offerAttempt.takeIf {
+            status == DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER && courierId != null && !hasRecordedCustody()
+        },
         destinationType = destinationType,
         assignedAt = assignedAt,
         acceptedAt = acceptedAt,
@@ -988,6 +1759,21 @@ fun DeliveryMission.toSnapshot(references: PublicReferenceRegistry? = null) =
         assignmentReason = assignmentReason,
         relayDestination = relayDestinationPayload?.let { dev.orestegabo.sequo_api.domain.relay.readRelayDestination(it) },
     )
+
+private fun DeliveryMission.hasRecordedCustody(): Boolean =
+    pickupAt != null || pickupProofMetadata != null || pickupProofActorId != null ||
+        relayDepositedAt != null || relayDepositProofMetadata != null || relayDepositProofActorId != null ||
+        deliveredAt != null || dropoffProofMetadata != null || dropoffProofActorId != null
+
+private fun MerchantSubOrder.hasRecordedHandoff(): Boolean =
+    handedToCourierAt != null || status == MerchantSubOrderStatus.HANDED_TO_COURIER
+
+private fun RelayPointRecord.toPickupSiteSnapshot(): RiderPickupSiteSnapshot {
+    val lat = latitude
+    val lon = longitude
+    val validPin = lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0
+    return RiderPickupSiteSnapshot(city, neighborhood, landmark, lat.takeIf { validPin }, lon.takeIf { validPin })
+}
 
 fun DeliveryProblemResolutionRecord.toSnapshot(references: PublicReferenceRegistry? = null) =
     DeliveryProblemResolutionSnapshot(
@@ -1028,6 +1814,14 @@ internal fun DeliveryMission.toTrackingSnapshot(references: PublicReferenceRegis
         assignmentReason = assignmentReason,
         relayDestination = relayDestinationPayload?.let { dev.orestegabo.sequo_api.domain.relay.readRelayDestination(it) },
     )
+
+private val riderHistoryStatuses = setOf(
+    DeliveryMissionRecordStatus.DEPOSITED_AT_RELAY,
+    DeliveryMissionRecordStatus.RELEASED_BY_RELAY,
+    DeliveryMissionRecordStatus.HANDED_TO_SEQUO,
+    DeliveryMissionRecordStatus.DELIVERED_TO_CUSTOMER,
+    DeliveryMissionRecordStatus.CANCELLED,
+)
 
 private val trackingTerminalStatuses = setOf(
     DeliveryMissionRecordStatus.DELIVERED_TO_CUSTOMER,

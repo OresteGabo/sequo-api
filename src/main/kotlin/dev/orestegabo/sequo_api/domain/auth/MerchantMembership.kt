@@ -16,6 +16,12 @@ import jakarta.persistence.UniqueConstraint
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import java.time.Instant
 
+data class MerchantWorkspace(
+    val merchantId: String,
+    val name: String,
+    val roles: Set<RoleCode>,
+)
+
 @Entity
 @Table(
     name = "merchant_memberships",

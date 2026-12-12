@@ -1,7 +1,9 @@
 package dev.orestegabo.sequo_api.domain.payment
 
 import dev.orestegabo.sequo_api.SequoApiApplication
+import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
+import dev.orestegabo.sequo_api.domain.order.PaymentWebhookReconciliationListener
 import java.nio.file.Path
 import java.time.Instant
 import java.util.UUID
@@ -14,12 +16,16 @@ class PaymentReconciliationRestartTest {
     @TempDir lateinit var databaseDirectory: Path
 
     @Test
-    fun verifiedRetryResumesDurablePendingEvidenceAfterRestartWhileLegacyEvidenceStaysForReview() {
+    fun recoveryAfterRestartUsesVerifiedEvidenceAndCallbackReplayDoesNotDuplicateParts() {
         lateinit var interrupted: StoredFixture
+        lateinit var retryable: StoredFixture
+        lateinit var unresolved: StoredFixture
         lateinit var legacy: StoredFixture
         start().use { context ->
-            interrupted = stored(context, legacy = false)
-            legacy = stored(context, legacy = true)
+            interrupted = stored(context, PaymentWebhookReconciliationStatus.PENDING)
+            retryable = stored(context, PaymentWebhookReconciliationStatus.ERROR)
+            unresolved = stored(context, PaymentWebhookReconciliationStatus.REVIEW_REQUIRED)
+            legacy = stored(context, PaymentWebhookReconciliationStatus.LEGACY_REVIEW_REQUIRED)
             assertNull(context.getBean(CustomerOrderRecordRepository::class.java).findByCheckoutId(interrupted.pending.checkoutId))
         }
         start().use { context ->
@@ -27,6 +33,17 @@ class PaymentReconciliationRestartTest {
             val orders = context.getBean(CustomerOrderRecordRepository::class.java)
             assertEquals(PaymentWebhookReconciliationStatus.PENDING, events.findById(interrupted.id).orElseThrow().reconciliationStatus)
             assertNull(orders.findByCheckoutId(interrupted.pending.checkoutId))
+            assertEquals(PaymentWebhookReconciliationStatus.ERROR, events.findById(retryable.id).orElseThrow().reconciliationStatus)
+            val recovery = context.getBean(PaymentWebhookReconciliationListener::class.java)
+            val parts = context.getBean(MerchantSubOrderRepository::class.java)
+            recovery.recoverVerifiedReceipts(Instant.now().plusSeconds(31))
+            for (fixture in listOf(interrupted, retryable)) {
+                val order = assertNotNull(orders.findByCheckoutId(fixture.pending.checkoutId))
+                assertEquals(1, parts.findByOrderId(order.id).size)
+                assertEquals(PaymentWebhookReconciliationStatus.FULFILLED, events.findById(fixture.id).orElseThrow().reconciliationStatus)
+            }
+            assertNull(orders.findByCheckoutId(unresolved.pending.checkoutId))
+            assertEquals(PaymentWebhookReconciliationStatus.REVIEW_REQUIRED, events.findById(unresolved.id).orElseThrow().reconciliationStatus)
             val port = context.environment.getRequiredProperty("local.server.port").toInt()
             val retained = CallbackFixtures.send(port, legacy.pending.provider, legacy.body)
             assertEquals(202, retained.statusCode(), retained.body())
@@ -56,7 +73,7 @@ class PaymentReconciliationRestartTest {
     }
 
     private data class StoredFixture(val pending: CallbackPending, val id: String, val body: String, val receivedAt: Instant)
-    private fun stored(context: ConfigurableApplicationContext, legacy: Boolean): StoredFixture {
+    private fun stored(context: ConfigurableApplicationContext, status: PaymentWebhookReconciliationStatus): StoredFixture {
         val pending = CallbackFixtures.pending(context, SequoPaymentProviders.YasTogo)
         val eventId = "restart-evidence-${UUID.randomUUID()}"
         val body = CallbackFixtures.event(pending, eventId)
@@ -69,7 +86,7 @@ class PaymentReconciliationRestartTest {
             checkoutId = pending.checkoutId, paymentReference = pending.checkoutId,
             providerReference = payload["providerReference"].asText(), amountCfa = 2400, status = PaymentWebhookProviderStatus.VALIDATED,
             occurredAt = Instant.parse(payload["occurredAt"].asText()), payloadHash = hash(body), receivedAt = Instant.now(),
-            reconciliationStatus = if (legacy) PaymentWebhookReconciliationStatus.LEGACY_REVIEW_REQUIRED else PaymentWebhookReconciliationStatus.PENDING))
+            reconciliationStatus = status))
         return StoredFixture(pending, id, body, events.findById(id).orElseThrow().receivedAt)
     }
 
@@ -86,7 +103,8 @@ class PaymentReconciliationRestartTest {
         }
         return SpringApplicationBuilder(SequoApiApplication::class.java, PaymentWebhookFixtureConfiguration::class.java).run(*(
             database + listOf("--server.port=0", "--sequo.wallets.yas-togo.webhook-secret=isolated-callback-yas-secret",
-                "--sequo.wallets.moov-africa.webhook-secret=isolated-callback-moov-secret")
+                "--sequo.wallets.moov-africa.webhook-secret=isolated-callback-moov-secret",
+                "--sequo.payments.reconciliation.fixed-delay-ms=120000")
         ).toTypedArray())
     }
 }

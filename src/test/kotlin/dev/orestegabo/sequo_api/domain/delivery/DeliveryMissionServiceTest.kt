@@ -196,6 +196,9 @@ class DeliveryMissionServiceTest @Autowired constructor(
     fun supportCanRequeueProblemMissionBeforePickupWithAuditTrail() {
         val mission = createOfferedMission("MISSION-RESOLVE-REQUEUE", "courier-resolve-old", Instant.parse("2026-09-09T09:00:00Z"))
         service.forceProblem(mission.id, "support-resolve", "Courier did not answer.")
+        val incident = requireNotNull(service.get(mission.id)?.incident)
+        assertEquals(DeliveryParcelHolder.UNKNOWN, incident.holder)
+        assertTrue(incident.canResolveBeforePickup)
 
         val resolved = service.resolveProblem(
             missionId = mission.id,

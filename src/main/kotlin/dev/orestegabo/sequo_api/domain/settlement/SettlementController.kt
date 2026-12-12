@@ -5,6 +5,7 @@ import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.domain.auth.MerchantMembershipRepository
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController
 @RequestMapping("/api/settlements")
 class SettlementController(
     private val service: SettlementPersistenceService,
+    private val merchantMemberships: MerchantMembershipRepository,
     private val references: PublicReferenceRegistry? = null,
 ) {
     @GetMapping("/merchant-payouts")
@@ -59,7 +61,8 @@ class SettlementController(
 
     private fun Authentication.canReadMerchantPayouts(merchantId: String): Boolean =
         hasAnyRole(RoleGroups.AdminOnly) || (
-            hasAnyRole(setOf(RoleCode.MERCHANT_OWNER, RoleCode.MERCHANT_STAFF)) && hasMerchantScope(merchantId)
+            hasAnyRole(setOf(RoleCode.MERCHANT_OWNER, RoleCode.MERCHANT_STAFF)) && hasMerchantScope(merchantId) &&
+                merchantMemberships.existsByUserIdAndMerchantIdAndActiveTrue(name, merchantId)
         )
 
     private fun authenticated(
@@ -94,6 +97,18 @@ data class MerchantPayoutResponse(
     val merchantReference: String? = null,
     val orderReference: String? = null,
     val sourceOrderItemReference: String? = null,
+    val transferStatus: MerchantPayoutTransferStatus = MerchantPayoutTransferStatus.NOT_INTEGRATED,
+    val adjustments: List<MerchantPayoutAdjustmentResponse> = emptyList(),
+)
+
+enum class MerchantPayoutTransferStatus { NOT_INTEGRATED, UNCONFIRMED }
+
+data class MerchantPayoutAdjustmentResponse(
+    val id: String,
+    val direction: SettlementLedgerDirection,
+    val amountCfa: Int,
+    val createdAt: Instant,
+    val publicReference: String? = null,
 )
 
 data class SettlementLedgerEntryResponse(
@@ -136,6 +151,16 @@ private fun MerchantPayoutAccrual.toResponse(references: PublicReferenceRegistry
     activeReturnHold = activeReturnHold,
     activeDisputeHold = activeDisputeHold,
     ledgerEntries = ledgerEntries.map { it.toResponse(references) },
+    transferStatus = when (status) {
+        MerchantPayoutStatus.SentToProvider, MerchantPayoutStatus.Paid -> MerchantPayoutTransferStatus.UNCONFIRMED
+        else -> MerchantPayoutTransferStatus.NOT_INTEGRATED
+    },
+    adjustments = adjustments.map {
+        MerchantPayoutAdjustmentResponse(
+            it.id, it.direction, it.amountCfa, it.createdAt,
+            references.referenceOrNull(PublicReferenceKind.LEDGER, it.id),
+        )
+    },
 )
 
 private fun SettlementLedgerEntry.toResponse(references: PublicReferenceRegistry? = null) = SettlementLedgerEntryResponse(

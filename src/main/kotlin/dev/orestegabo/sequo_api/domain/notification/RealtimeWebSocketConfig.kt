@@ -1,15 +1,21 @@
 package dev.orestegabo.sequo_api.domain.notification
 
 import dev.orestegabo.sequo_api.domain.auth.JwtService
+import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
 import dev.orestegabo.sequo_api.domain.auth.JwtAuthenticationDetails
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.UserSession
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.auth.toGrantedAuthority
 import java.security.Principal
+import java.util.concurrent.ConcurrentHashMap
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.event.EventListener
 import org.springframework.messaging.Message
 import org.springframework.messaging.MessageChannel
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor
+import org.springframework.messaging.simp.SimpMessageType
 import org.springframework.messaging.simp.config.ChannelRegistration
 import org.springframework.messaging.simp.config.MessageBrokerRegistry
 import org.springframework.messaging.simp.stomp.StompCommand
@@ -18,14 +24,16 @@ import org.springframework.messaging.support.ChannelInterceptor
 import org.springframework.messaging.support.MessageHeaderAccessor
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.Authentication
+import org.springframework.stereotype.Component
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer
+import org.springframework.web.socket.messaging.SessionDisconnectEvent
 
 @Configuration
 @EnableWebSocketMessageBroker
 class RealtimeWebSocketConfig(
-    private val jwtService: JwtService,
+    private val sessionAccess: RealtimeSessionAccess,
     @Value("\${sequo.security.cors.allowed-origins:}") private val corsAllowedOrigins: List<String>,
 ) : WebSocketMessageBrokerConfigurer {
     override fun registerStompEndpoints(registry: StompEndpointRegistry) {
@@ -41,18 +49,34 @@ class RealtimeWebSocketConfig(
 
     override fun configureClientInboundChannel(registration: ChannelRegistration) {
         registration.interceptors(
-            StompJwtAuthenticationInterceptor(jwtService),
+            sessionAccess,
             StompSubscriptionAuthorizationInterceptor(RealtimeSubscriptionAuthorizationService()),
         )
     }
+
+    override fun configureClientOutboundChannel(registration: ChannelRegistration) {
+        registration.interceptors(object : ChannelInterceptor {
+            override fun preSend(message: Message<*>, channel: MessageChannel): Message<*>? =
+                sessionAccess.authorizeDelivery(message)
+        })
+    }
 }
 
-class StompJwtAuthenticationInterceptor(
+@Component
+class RealtimeSessionAccess(
     private val jwtService: JwtService,
+    private val accountAccess: AccountAccessPolicy,
 ) : ChannelInterceptor {
+    private val sessions = ConcurrentHashMap<String, UserSession>()
+
     override fun preSend(message: Message<*>, channel: MessageChannel): Message<*>? {
         val accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor::class.java) ?: return message
-        if (accessor.command != StompCommand.CONNECT) return message
+        if (accessor.command != StompCommand.CONNECT) {
+            if (accessor.command in ProtectedCommands && !isAllowed(accessor.sessionId)) {
+                throw RealtimeAuthenticationException()
+            }
+            return message
+        }
 
         val rawHeader = accessor.getFirstNativeHeader("Authorization")
             ?: accessor.getFirstNativeHeader("authorization")
@@ -63,6 +87,8 @@ class StompJwtAuthenticationInterceptor(
 
         val session = jwtService.parseAccessToken(rawHeader.removePrefix("Bearer ").trim())
             ?: throw RealtimeAuthenticationException()
+        val connectionId = accessor.sessionId ?: throw RealtimeAuthenticationException()
+        if (!accountAccess.allows(session)) throw RealtimeAuthenticationException()
         val authentication = UsernamePasswordAuthenticationToken(
             session.userId,
             null,
@@ -78,11 +104,29 @@ class StompJwtAuthenticationInterceptor(
             ?: NotificationAppFamily.SEQUO_CUSTOMER
         accessor.sessionAttributes?.put(WebSocketPresenceEventListener.NotificationAppFamilyAttribute, appFamily)
         accessor.user = authentication
+        sessions[connectionId] = session
         return message
     }
 
+    fun authorizeDelivery(message: Message<*>): Message<*>? =
+        if (SimpMessageHeaderAccessor.getMessageType(message.headers) == SimpMessageType.MESSAGE &&
+            !isAllowed(SimpMessageHeaderAccessor.getSessionId(message.headers))
+        ) null else message
+
+    @EventListener
+    fun disconnected(event: SessionDisconnectEvent) {
+        sessions.remove(event.sessionId)
+    }
+
+    private fun isAllowed(connectionId: String?): Boolean =
+        connectionId?.let(sessions::get)?.let(accountAccess::allows) == true
+
     private fun parseAppFamily(rawValue: String): NotificationAppFamily? =
         NotificationAppFamily.entries.firstOrNull { it.name == rawValue.trim().uppercase() }
+
+    private companion object {
+        val ProtectedCommands = setOf(StompCommand.SUBSCRIBE, StompCommand.SEND)
+    }
 }
 
 class StompSubscriptionAuthorizationInterceptor(

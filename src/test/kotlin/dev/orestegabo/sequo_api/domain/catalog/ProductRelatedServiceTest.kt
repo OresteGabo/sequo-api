@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.catalog
 
+import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.commerce.CommerceProductRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceService
 import java.time.Instant
@@ -7,9 +8,11 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.transaction.annotation.Transactional
 
 @SpringBootTest
@@ -17,7 +20,43 @@ import org.springframework.transaction.annotation.Transactional
 class ProductRelatedServiceTest @Autowired constructor(
     private val productRepository: CommerceProductRepository,
     private val commerceService: CommerceService,
+    private val jdbc: JdbcTemplate,
 ) {
+    @Test
+    fun catalogUsesTheExistingCoverAndOrderedApprovedFirstPartyGalleryImages() {
+        val target = ProductRecord(UUID.randomUUID().toString(), name = "Gallery target", category = "GeneralGoods")
+        val cover = "https://api.sequoservice.com/test-catalog/cover.jpg"
+        val first = "https://api.sequoservice.com/test-catalog/first.jpg"
+        val second = "https://api.sequoservice.com/test-catalog/second.jpg"
+        val gallery = ProductRecord(UUID.randomUUID().toString(), name = "Gallery product", category = "GeneralGoods", imageUrl = cover)
+        productRepository.saveAllAndFlush(listOf(target, gallery))
+
+        val now = Instant.parse("2026-12-01T10:00:00Z")
+        listOf(
+            Triple(first, "Approved", 1L), Triple(second, "Approved", 2L),
+            Triple(first, "Approved", 3L), Triple(cover, "Approved", 4L),
+            Triple("https://api.sequoservice.com/test-catalog/rejected.jpg", "Rejected", 5L),
+            Triple("https://example.test/legacy-reference.jpg", "Approved", 6L),
+        ).forEach { (url, status, seconds) ->
+            val id = UUID.randomUUID().toString()
+            jdbc.update(
+                """insert into catalog_images (id, product_id, storage_key, public_url, source, moderation_status,
+                    created_at, updated_at, version) values (?, ?, ?, ?, ?, ?, ?, ?, 0)""".trimIndent(),
+                id, gallery.id, id, url, "GenericCatalogReference", status,
+                java.sql.Timestamp.from(now.plusSeconds(seconds)), java.sql.Timestamp.from(now.plusSeconds(seconds)),
+            )
+        }
+
+        val homeProducts = commerceService.home(category = "GeneralGoods").products
+        val listed = homeProducts.single { it.id == gallery.id }
+        assertEquals(cover, listed.imageUrl)
+        assertEquals(listOf(cover, first, second), listed.imageUrls)
+        assertEquals(listed.imageUrls, commerceService.listProducts("GeneralGoods", null, null, false).single { it.id == gallery.id }.imageUrls)
+        assertEquals(listed.imageUrls, commerceService.relatedProducts(target.id, 6).single { it.id == gallery.id }.imageUrls)
+        val legacy = ObjectMapper().valueToTree<com.fasterxml.jackson.databind.JsonNode>(homeProducts.single { it.id == target.id })
+        assertFalse(legacy.has("imageUrls"))
+    }
+
     @Test
     fun relatedProductsUseSameCategoryActiveProductsAndExcludeTarget() {
         val targetId = UUID.randomUUID()

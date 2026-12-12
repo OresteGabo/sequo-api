@@ -1,6 +1,7 @@
 package dev.orestegabo.sequo_api.domain.returns
 
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.domain.auth.MerchantMembershipRepository
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.RestController
 @RequestMapping("/api/returns")
 class ReturnController(
     private val service: ReturnPersistenceService,
+    private val merchantMemberships: MerchantMembershipRepository,
     private val relayAccess: dev.orestegabo.sequo_api.domain.relay.RelayOperatorAccess,
 ) {
     data class CreateReturnRequest(
@@ -102,8 +104,12 @@ class ReturnController(
         roleRequired(authentication, RoleGroups.MerchantOperators) { actor ->
             val scopes = actor.merchantScopeIds()
             val merchant = merchantId?.let { ApiInputPolicy.requiredIdentifier(it, "merchantId") } ?: scopes.singleOrNull()
-            if (merchant == null || (!actor.hasAnyRole(RoleGroups.AdminOnly) && merchant !in scopes))
+                ?: return@roleRequired ResponseEntity.status(403).build()
+            if (!actor.hasAnyRole(RoleGroups.AdminOnly) &&
+                (merchant !in scopes || !merchantMemberships.existsByUserIdAndMerchantIdAndActiveTrue(actor.name, merchant))
+            ) {
                 return@roleRequired ResponseEntity.status(403).build()
+            }
             ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.listForMerchant(merchant))
         }
 

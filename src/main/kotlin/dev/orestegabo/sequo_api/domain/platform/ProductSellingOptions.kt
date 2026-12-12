@@ -22,6 +22,16 @@ internal fun priceForProductMeasure(baseCfa: Int, amount: String?): Int {
     return value.intValueExact()
 }
 
+internal fun ProductCustomizationQuote.measuredDeliveryWeightGrams(): Int? {
+    val amount = measurementAmount?.toBigDecimal() ?: return null
+    val grams = when (measurementUnit) {
+        ProductMeasureUnit.KG -> amount.movePointRight(3)
+        ProductMeasureUnit.G -> amount
+        else -> return null
+    }
+    return grams.setScale(0, RoundingMode.CEILING).intValueExact()
+}
+
 internal fun selectedProductMeasurement(groups: List<ProductCustomizationGroupDto>, selections: List<FoodCustomizationSelection>): Pair<String, ProductMeasureUnit>? {
     val measured = groups.filter { it.active && it.type == ProductOptionType.MEASURE }
     require(measured.size <= 1) { "A product can have only one active measurement group." }

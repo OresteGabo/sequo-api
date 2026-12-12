@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.order
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
@@ -7,14 +8,26 @@ import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 import dev.orestegabo.sequo_api.domain.delivery.CreateMerchantSubOrderCommand
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordStatus
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionSnapshot
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationOutcome
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationRepository
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationService
+import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrder
+import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderStatus
+import dev.orestegabo.sequo_api.domain.delivery.responseState
 import dev.orestegabo.sequo_api.domain.delivery.MerchantFulfillmentService
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderRepository
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderSnapshot
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.commerce.MAX_FOOD_PREPARATION_NOTE_LENGTH
 import dev.orestegabo.sequo_api.domain.commission.MerchantCommissionConfigurationService
 import dev.orestegabo.sequo_api.domain.notification.NotificationEventType
 import dev.orestegabo.sequo_api.domain.notification.NotificationWorkflowEvent
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
+import dev.orestegabo.sequo_api.domain.relay.RelayParcelRecordRepository
+import dev.orestegabo.sequo_api.domain.relay.RelayParcelStatus
+import dev.orestegabo.sequo_api.domain.relay.isRelayRiderPickupAttempt
+import dev.orestegabo.sequo_api.domain.returns.ReturnRequestRecordRepository
+import dev.orestegabo.sequo_api.domain.returns.ReturnStatus
 import dev.orestegabo.sequo_api.domain.settlement.DeliveryShortfallCommand
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualCommand
 import dev.orestegabo.sequo_api.domain.settlement.SettlementPersistenceService
@@ -43,6 +56,7 @@ import java.util.Base64
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 
 enum class CustomerOrderStatus {
@@ -57,6 +71,8 @@ enum class CustomerOrderEventType {
     ACCEPTED_FOR_FULFILLMENT,
     MERCHANT_RESPONSE_EXPIRED,
     MERCHANT_RESPONSE_REJECTED,
+    MERCHANT_CANCELLED_ORDER,
+    MERCHANT_CANCELLATION_REVIEW_REQUESTED,
     DELIVERED,
     RETURN_WINDOW_OPENED,
 }
@@ -92,11 +108,14 @@ class CustomerOrderRecord(
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant,
     @Version @Column(nullable = false) var version: Long = 0,
 ) {
+    fun paidItemSubtotalCfa(): Int = (totalCfa - deliveryFeeCfa).coerceIn(0, itemSubtotalCfa)
+
     fun effectiveCustomerFacingStatus(): String = when (orderStatus) {
         CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT -> customerFacingStatus
         CustomerOrderStatus.DELIVERED -> "Delivered"
         CustomerOrderStatus.CANCELLED -> if (customerFacingStatus in setOf(dev.orestegabo.sequo_api.domain.delivery.MerchantResponseDeadlineService.CANCELLED_MESSAGE,
-            dev.orestegabo.sequo_api.domain.delivery.MerchantResponseDeadlineService.REJECTED_CANCELLED_MESSAGE)) customerFacingStatus else "Cancelled"
+            dev.orestegabo.sequo_api.domain.delivery.MerchantResponseDeadlineService.REJECTED_CANCELLED_MESSAGE,
+            MerchantCancellationService.CUSTOMER_CANCELLED_MESSAGE)) customerFacingStatus else "Cancelled"
         CustomerOrderStatus.RETURN_REQUESTED -> "Return requested"
         CustomerOrderStatus.REFUNDED -> "Refunded"
     }
@@ -117,7 +136,7 @@ class CustomerOrderEventRecord(
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "actor_user_id", insertable = false, updatable = false, foreignKey = ForeignKey(name = "fk_order_events_actor_user"))
     val actorUser: User? = null,
-    @Column(nullable = true) val metadata: String?,
+    @Column(nullable = true, length = 1000) val metadata: String?,
     @Column(name = "created_at", nullable = false) val createdAt: Instant,
 )
 
@@ -149,6 +168,8 @@ class CustomerOrderLineRecord(
     @Column(name = "line_index", nullable = false) val lineIndex: Int,
     @Column(name = "created_at", nullable = false) val createdAt: Instant,
     @Column(name = "option_label", columnDefinition = "text") val optionLabel: String? = null,
+    @Column(name = "preparation_note", length = MAX_FOOD_PREPARATION_NOTE_LENGTH) val preparationNote: String? = null,
+    @Column(name = "packing_snapshot", columnDefinition = "text") val packingSnapshot: String? = null,
 )
 
 @Entity
@@ -189,6 +210,7 @@ class OrderPricingSnapshotRecord(
     @Column(name = "bargaining_lock_ids", length = 2000) val bargainingLockIds: String?,
     @Column(name = "total_cfa", nullable = false) val totalCfa: Int,
     @Column(name = "created_at", nullable = false) val createdAt: Instant,
+    @Column(name = "welcome_credit_applied_cfa", nullable = false) val welcomeCreditAppliedCfa: Int = 0,
 )
 
 interface CustomerOrderRecordRepository : JpaRepository<CustomerOrderRecord, String> {
@@ -198,10 +220,28 @@ interface CustomerOrderRecordRepository : JpaRepository<CustomerOrderRecord, Str
 
     fun findByCheckoutId(checkoutId: String): CustomerOrderRecord?
     fun findByCustomerIdOrderByCreatedAtDesc(customerId: String): List<CustomerOrderRecord>
+    @org.springframework.data.jpa.repository.Query("""
+        select count(o) > 0 from CustomerOrderRecord o
+        where o.customerId = :customerId and o.itemSubtotalCfa >= :minimumSubtotalCfa
+          and o.orderStatus <> :cancelledStatus and o.paymentStatus = :validatedStatus
+          and substring(o.paymentReference, 1, length(:testPaymentPrefix)) <> :testPaymentPrefix
+          and substring(o.paymentReference, 1, length(:sandboxPaymentPrefix)) <> :sandboxPaymentPrefix
+    """)
+    fun hasQualifyingPaidOrder(
+        customerId: String,
+        minimumSubtotalCfa: Int,
+        cancelledStatus: CustomerOrderStatus,
+        validatedStatus: PaymentValidationStatus,
+        testPaymentPrefix: String,
+        sandboxPaymentPrefix: String,
+    ): Boolean
 }
 
 interface CustomerOrderLineRecordRepository : JpaRepository<CustomerOrderLineRecord, String> {
     fun findByOrderIdAndSellerIdOrderByLineIndexAsc(orderId: String, sellerId: String): List<CustomerOrderLineRecord>
+
+    @org.springframework.data.jpa.repository.Query("select distinct l.sellerId from CustomerOrderLineRecord l where l.orderId = :orderId")
+    fun findSellerIdsForOrder(orderId: String): List<String>
     fun findByOrderIdOrderByLineIndexAsc(orderId: String): List<CustomerOrderLineRecord>
 }
 
@@ -264,6 +304,8 @@ data class CustomerOrderLineSnapshot(
     val productReference: String? = null,
     val sellerReference: String? = null,
     val optionLabel: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val preparationNote: String? = null,
 )
 
 data class CustomerOrderEventSnapshot(
@@ -312,20 +354,38 @@ data class OrderPricingAuditSnapshot(
     val bargainingLockIds: List<String>,
     val totalCfa: Int,
     val createdAt: Instant,
+    val welcomeCreditAppliedCfa: Int = 0,
 )
+
+data class CustomerMerchantOrderProgress(
+    val id: String,
+    val merchantId: String,
+    val publicReference: String?,
+    val status: MerchantSubOrderStatus,
+    val responseState: String,
+    val packageCount: Int,
+    val acceptedAt: Instant?,
+    val preparingAt: Instant?,
+    val packedReadyAt: Instant?,
+    val handedToCourierAt: Instant?,
+    val cancellationReviewPending: Boolean,
+)
+
+enum class CustomerRefundStatus { NOT_RECORDED, INSTRUCTION_RECORDED, UNCONFIRMED }
 
 data class CustomerOrderDetails(
     val order: CustomerOrderSnapshot,
     val lines: List<CustomerOrderLineSnapshot>,
-    val pricingSnapshot: OrderPricingAuditSnapshot?,
-    val merchantSubOrders: List<MerchantSubOrderSnapshot>,
+    val merchantSubOrders: List<CustomerMerchantOrderProgress>,
     val timeline: List<CustomerOrderTimelineItem>,
     val deliveries: List<DeliveryTrackingSnapshot> = emptyList(),
+    val orderUnderReview: Boolean,
+    val refundStatus: CustomerRefundStatus,
 )
 
 data class OrderFulfillmentResponse(
     val processing: OrderProcessingResult.AcceptedForFulfillment,
-    val fulfillment: PersistedOrderFulfillment,
+    val fulfillment: CustomerOrderDetails,
 )
 
 @Service
@@ -337,15 +397,18 @@ class OrderFulfillmentPersistenceService(
     private val merchantFulfillment: MerchantFulfillmentService,
     private val commissions: MerchantCommissionConfigurationService,
     private val deliveryMissions: DeliveryMissionRepository,
+    private val merchantParts: MerchantSubOrderRepository,
+    private val merchantCancellations: MerchantCancellationRepository,
+    private val returns: ReturnRequestRecordRepository,
     private val references: PublicReferenceRegistry? = null,
 ) {
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun listForCustomer(customerId: String): List<CustomerOrderDetails> {
         require(customerId.isNotBlank()) { "customerId cannot be blank." }
         return orders.findByCustomerIdOrderByCreatedAtDesc(customerId).map(::toCustomerDetails)
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun getForCustomer(orderId: String, customerId: String): CustomerOrderDetails? {
         require(orderId.isNotBlank()) { "orderId cannot be blank." }
         require(customerId.isNotBlank()) { "customerId cannot be blank." }
@@ -353,6 +416,10 @@ class OrderFulfillmentPersistenceService(
         if (order.customerId != customerId) return null
         return toCustomerDetails(order)
     }
+
+    @Transactional(readOnly = true)
+    internal fun loadPersisted(order: CustomerOrderRecord): PersistedOrderFulfillment =
+        persistedSnapshot(order, merchantFulfillment.listForOrder(order.id))
 
     @Transactional
     fun persistAcceptedOrder(
@@ -386,25 +453,68 @@ class OrderFulfillmentPersistenceService(
             merchantFulfillment.listForOrder(orderRecord.id)
         }
 
-        return PersistedOrderFulfillment(
-            order = orderRecord.toSnapshot(references),
-            lines = lines.findByOrderIdOrderByLineIndexAsc(orderRecord.id).map { it.toSnapshot(references) },
-            pricingSnapshot = pricingSnapshots.findById(orderRecord.id).orElse(null)?.toSnapshot(),
-            merchantSubOrders = merchantSubOrders,
-        )
+        return persistedSnapshot(orderRecord, merchantSubOrders)
     }
 
-    private fun toCustomerDetails(order: CustomerOrderRecord): CustomerOrderDetails =
-        CustomerOrderDetails(
+    private fun persistedSnapshot(order: CustomerOrderRecord, merchantSubOrders: List<MerchantSubOrderSnapshot>) =
+        PersistedOrderFulfillment(
             order = order.toSnapshot(references),
             lines = lines.findByOrderIdOrderByLineIndexAsc(order.id).map { it.toSnapshot(references) },
             pricingSnapshot = pricingSnapshots.findById(order.id).orElse(null)?.toSnapshot(),
-            merchantSubOrders = merchantFulfillment.listForOrder(order.id),
-            deliveries = deliveryMissions.findByOrderIdOrderByCreatedAtAsc(order.id).map { it.toTrackingSnapshot(references) },
+            merchantSubOrders = merchantSubOrders,
+        )
+
+    private fun toCustomerDetails(order: CustomerOrderRecord): CustomerOrderDetails {
+        val parts = merchantParts.findByOrderId(order.id)
+        val merchantsByPart = parts.associate { it.id to it.merchantId }
+        val underReview = merchantFulfillment.orderUnderReview(order)
+        val cancellationReviews = if (underReview) merchantCancellations.findSubOrderIdsByOrderIdAndOutcome(
+            order.id, MerchantCancellationOutcome.REVIEW_REQUESTED,
+        ).toSet() else emptySet()
+        val customerOrder = order.toSnapshot(references).let {
+            if (order.orderStatus == CustomerOrderStatus.REFUNDED) it.copy(customerFacingStatus = "Refund confirmation is unavailable.") else it
+        }
+        return CustomerOrderDetails(
+            order = customerOrder,
+            lines = lines.findByOrderIdOrderByLineIndexAsc(order.id).map { it.toSnapshot(references) },
+            merchantSubOrders = parts.map { part -> part.customerProgress(part.id?.let(cancellationReviews::contains) == true) },
+            deliveries = deliveryMissions.findByOrderIdOrderByCreatedAtAsc(order.id).map {
+                it.toTrackingSnapshot(references).customerView(merchantsByPart[it.merchantSubOrderId])
+            },
             timeline = events.findByOrderIdOrderByCreatedAtAsc(order.id).map {
                 CustomerOrderTimelineItem(it.eventType, it.createdAt)
             },
+            orderUnderReview = underReview,
+            refundStatus = refundStatus(order),
         )
+    }
+
+    private fun MerchantSubOrder.customerProgress(cancellationReviewPending: Boolean) = CustomerMerchantOrderProgress(
+        id = requireNotNull(id),
+        merchantId = merchantId,
+        publicReference = references.referenceOrNull(PublicReferenceKind.MERCHANT_ORDER, id),
+        status = status,
+        responseState = responseState(),
+        packageCount = packageCount,
+        acceptedAt = acceptedAt,
+        preparingAt = preparingAt,
+        packedReadyAt = packedReadyAt,
+        handedToCourierAt = handedToCourierAt,
+        cancellationReviewPending = cancellationReviewPending,
+    )
+
+    private fun refundStatus(order: CustomerOrderRecord): CustomerRefundStatus {
+        if (order.orderStatus !in setOf(CustomerOrderStatus.DELIVERED, CustomerOrderStatus.RETURN_REQUESTED, CustomerOrderStatus.REFUNDED)) {
+            return CustomerRefundStatus.NOT_RECORDED
+        }
+        val ownedReturns = returns.findByOrderIdOrderByCreatedAtDesc(order.id).filter { it.customerId == order.customerId }
+        return when {
+            order.orderStatus == CustomerOrderStatus.REFUNDED -> CustomerRefundStatus.UNCONFIRMED
+            ownedReturns.any { it.refundInstructionId != null } -> CustomerRefundStatus.INSTRUCTION_RECORDED
+            ownedReturns.any { it.status == ReturnStatus.RefundPending || it.refundIdempotencyKey != null } -> CustomerRefundStatus.UNCONFIRMED
+            else -> CustomerRefundStatus.NOT_RECORDED
+        }
+    }
 
     private fun createMissingMerchantSubOrders(
         orderId: String,
@@ -441,6 +551,7 @@ class OrderDeliveryLifecycleService(
     private val missions: DeliveryMissionRepository,
     @org.springframework.beans.factory.annotation.Value("\${sequo.returns.window-hours:72}") private val returnWindowHours: Long = 72,
     private val references: PublicReferenceRegistry? = null,
+    private val relayParcels: RelayParcelRecordRepository? = null,
 ) {
     private val objectMapper = ObjectMapper()
 
@@ -464,8 +575,28 @@ class OrderDeliveryLifecycleService(
         val orderMissions = missions.findByOrderIdOrderByCreatedAtAsc(order.id)
         if (orderMissions.isNotEmpty()) {
             val completed = setOf(DeliveryMissionRecordStatus.DELIVERED_TO_CUSTOMER, DeliveryMissionRecordStatus.RELEASED_BY_RELAY, DeliveryMissionRecordStatus.HANDED_TO_SEQUO)
-            val covered = orderMissions.filter { it.status in completed }.mapNotNull { it.merchantSubOrderId }.toSet()
-            if (orderMissions.any { it.status !in completed } || (orderMissions.any { it.merchantSubOrderId != null } && merchantSubOrders.findByOrderId(order.id).any { it.id !in covered })) return null
+            val relayPickupParcels = if (orderMissions.any {
+                it.status == DeliveryMissionRecordStatus.DEPOSITED_AT_RELAY || it.status == DeliveryMissionRecordStatus.CANCELLED
+            }) {
+                relayParcels?.findByOrderIdOrderByCreatedAtAsc(order.id).orEmpty().filter { it.riderPickupMissionId != null }
+            } else emptyList()
+            // A recorded rider handoff closes the inbound leg. Its linked outbound mission still has to finish.
+            val orderMissionIds = orderMissions.mapNotNull { it.id }.toSet()
+            val transferredDeposits = relayPickupParcels.filter {
+                it.status == RelayParcelStatus.CollectedByCourier && it.riderPickupMissionId in orderMissionIds
+            }
+                .mapNotNull { it.deliveryMissionId }.toSet()
+            val requiredMissions = orderMissions.filterNot { attempt ->
+                attempt.status == DeliveryMissionRecordStatus.CANCELLED && relayPickupParcels.any { parcel ->
+                    isRelayRiderPickupAttempt(parcel.id, attempt.deliveryCode) &&
+                        (parcel.riderPickupMissionId != attempt.id || parcel.status != RelayParcelStatus.CollectedByCourier)
+                }
+            }
+            val completedMissions = requiredMissions.filter { it.status in completed || it.id in transferredDeposits }
+            val covered = completedMissions.mapNotNull { it.merchantSubOrderId }.toSet()
+            if (completedMissions.size != requiredMissions.size ||
+                (requiredMissions.any { it.merchantSubOrderId != null } && merchantSubOrders.findByOrderId(order.id).any { it.id !in covered })
+            ) return null
         }
         if (order.route == OrderRoute.GroupedSequo && orderMissions.none { it.merchantSubOrderId == null && it.status in setOf(DeliveryMissionRecordStatus.DELIVERED_TO_CUSTOMER, DeliveryMissionRecordStatus.RELEASED_BY_RELAY) }) return null
         val returnWindowEndsAt = deliveredAt.plus(java.time.Duration.ofHours(returnWindowHours))
@@ -500,6 +631,7 @@ class OrderDeliveryLifecycleService(
             )
         )
         accrueMerchantPayouts(saved, deliveredAt)
+        publisher.publishEvent(saved.deliveryCompletedEvent(deliveredAt, returnWindowEndsAt))
         publisher.publishEvent(saved.deliveryNotificationEvent(mission, lines.findByOrderIdOrderByLineIndexAsc(order.id)))
         return saved.toSnapshot(references)
     }
@@ -619,6 +751,7 @@ private fun OrderProcessingResult.AcceptedForFulfillment.toPricingSnapshotRecord
     }.joinToString(",").ifBlank { null },
     totalCfa = order.pricing.totalCfa,
     createdAt = createdAt,
+    welcomeCreditAppliedCfa = order.pricing.welcomeCreditAppliedCfa,
 )
 
 private fun OrderLineRequest.toLineRecord(orderId: String, index: Int, createdAt: Instant): CustomerOrderLineRecord {
@@ -641,6 +774,8 @@ private fun OrderLineRequest.toLineRecord(orderId: String, index: Int, createdAt
         lineIndex = index,
         createdAt = createdAt,
         optionLabel = optionLabel,
+        preparationNote = preparationNote,
+        packingSnapshot = packingSnapshot?.toStoredPackingJson(),
     )
 }
 
@@ -722,6 +857,7 @@ private fun CustomerOrderLineRecord.toSnapshot(references: PublicReferenceRegist
     photoEvidenceType = photoEvidenceType,
     lineIndex = lineIndex,
     optionLabel = optionLabel,
+    preparationNote = preparationNote,
 )
 
 private fun OrderPricingSnapshotRecord.toSnapshot() = OrderPricingAuditSnapshot(
@@ -751,6 +887,7 @@ private fun OrderPricingSnapshotRecord.toSnapshot() = OrderPricingAuditSnapshot(
     bargainingLockIds = bargainingLockIds?.splitCsv() ?: emptyList(),
     totalCfa = totalCfa,
     createdAt = createdAt,
+    welcomeCreditAppliedCfa = welcomeCreditAppliedCfa,
 )
 
 private fun CustomerOrderEventRecord.toSnapshot(references: PublicReferenceRegistry? = null) = CustomerOrderEventSnapshot(

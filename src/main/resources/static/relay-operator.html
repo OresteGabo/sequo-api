@@ -40,6 +40,14 @@ body{font:18px system-ui,sans-serif;max-width:64rem;margin:2rem auto;padding:0 1
 <form id="issue"><h3>Code de retrait client</h3><p>Le code et le QR sont accessibles uniquement dans la commande du client connecté. La création ou le renouvellement conserve l’historique.</p><button>Créer ou renouveler le code client</button></form>
 <form id="review" hidden><h3>Décision opérateur</h3><label>Instruction / demande de prise en charge SEQUO<textarea id="review-note" required maxlength="2000"></textarea></label><button>Conserver au relais et consigner la décision</button></form>
 <form id="seller-return" hidden><h3>Retour vendeur confirmé</h3><label>Référence de remise au vendeur<textarea id="return-note" required maxlength="2000"></textarea></label><label><input id="return-confirmed" type="checkbox" required> Retour physique au vendeur confirmé</label><button>Enregistrer le retour vendeur</button></form>
+<section id="rider-handoff" hidden>
+<h3>Remise au coursier</h3><p id="rider-handoff-assignment"></p>
+<form id="rider-release" hidden>
+<label>Note de remise<textarea id="rider-handoff-note" required maxlength="1000" autocomplete="off"></textarea></label>
+<label><input id="rider-handoff-confirmed" type="checkbox" required> J’ai vérifié le coursier affecté et lui ai remis ce colis physiquement.</label>
+<button>Confirmer la remise au coursier</button>
+</form>
+</section>
 <form id="release"><h3>Valider le retrait</h3><label>Code numérique<input id="pickup" inputmode="numeric" pattern="[0-9]{6}"></label><label>Ou valeur du QR présenté<input id="qr-pickup"></label><label><input id="identity" type="checkbox" required> Pièce d’identité vérifiée et correspondante</label><button>Confirmer le retrait</button></form>
 <form id="problem"><h3>Signaler un problème</h3><label>Description<textarea id="reason" maxlength="2000" required></textarea></label><button>Enregistrer le problème</button></form>
 </section>

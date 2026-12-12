@@ -1,6 +1,10 @@
 package dev.orestegabo.sequo_api.domain.hub
 
 import dev.orestegabo.sequo.reference.PublicReferenceKind
+import dev.orestegabo.sequo_api.domain.auth.AccountAccessRevocation
+import dev.orestegabo.sequo_api.domain.auth.UserRepository
+import dev.orestegabo.sequo_api.domain.auth.UserStatus
+import dev.orestegabo.sequo_api.domain.notification.DeviceTokenService
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.notification.NotificationAppFamily
 import dev.orestegabo.sequo_api.domain.relay.RelayCredentialHasher
@@ -11,13 +15,16 @@ import dev.orestegabo.sequo_api.domain.relay.RelayPickupCodeRecord
 import dev.orestegabo.sequo_api.domain.relay.RelayPickupCodeRecordRepository
 import dev.orestegabo.sequo_api.domain.relay.RelayStorageFeeAssessmentRecordRepository
 import dev.orestegabo.sequo_api.domain.relay.Sha256RelayCredentialHasher
+import jakarta.persistence.EntityManager
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import org.springframework.data.domain.PageRequest
+import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.web.server.ResponseStatusException
 
 data class HubScanResolveCommand(
     val hubId: String,
@@ -282,6 +289,10 @@ class HubMobileService(
     private val accountDeletionRequests: AccountDeletionRequestRepository,
     private val controlDecisions: HubControlDecisionRepository,
     private val userPreferences: UserAppPreferenceRepository,
+    private val users: UserRepository,
+    private val accessRevocation: AccountAccessRevocation,
+    private val deviceTokens: DeviceTokenService,
+    private val entityManager: EntityManager,
     private val credentialHasher: RelayCredentialHasher = Sha256RelayCredentialHasher(),
     private val publicReferences: PublicReferenceRegistry? = null,
 ) {
@@ -336,7 +347,7 @@ class HubMobileService(
                 "Occupied custody must be recorded by the guarded parcel deposit workflow."
             }
             require(existing?.status != HubLockerStatus.OCCUPIED && parcels.findByRelayPointIdOrderByUpdatedAtDesc(command.relayPointId).none {
-                it.lockerId == command.lockerId && it.status !in setOf(RelayParcelStatus.PickedUp, RelayParcelStatus.ReturnedToSeller, RelayParcelStatus.CollectedBySequo)
+                it.lockerId == command.lockerId && !it.status.hasClearedRelayCustody
             }) { "Resolve current parcel custody through pickup or collection before changing this logical slot." }
         }
         val locker = existing ?: RelayLockerRecord(
@@ -513,20 +524,27 @@ class HubMobileService(
         if (command.confirmation != REQUIRED_DELETION_CONFIRMATION) {
             throw IllegalArgumentException("confirmation must be $REQUIRED_DELETION_CONFIRMATION.")
         }
+        val user = users.lockCheckoutOwner(command.userId) ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
+        entityManager.refresh(user)
         val existing = accountDeletionRequests.findFirstByUserIdAndStatusInOrderByRequestedAtDesc(
             command.userId,
-            ACTIVE_DELETION_STATUSES,
+            activeAccountDeletionStatuses,
         )
-        if (existing != null) return existing.toSnapshot()
-
-        return accountDeletionRequests.save(
+        val record = existing ?: accountDeletionRequests.save(
             AccountDeletionRequestRecord(
                 userId = command.userId,
                 reason = command.reason,
                 confirmation = command.confirmation,
                 requestedAt = occurredAt,
             )
-        ).toSnapshot()
+        )
+        if (existing == null || user.active || user.status.canAuthenticate() || user.authorizationVersion == null) {
+            user.active = false
+            if (user.status.canAuthenticate()) user.status = UserStatus.LOCKED
+            accessRevocation.invalidate(user, occurredAt)
+            deviceTokens.revokeAllForUser(command.userId, occurredAt)
+        }
+        return record.toSnapshot()
     }
 
     @Transactional(readOnly = true)
@@ -756,11 +774,6 @@ class HubMobileService(
             RelayParcelStatus.Deposited,
             RelayParcelStatus.Delayed,
             RelayParcelStatus.ReturnToSellerReview,
-        )
-        val ACTIVE_DELETION_STATUSES = setOf(
-            AccountDeletionRequestStatus.REQUESTED,
-            AccountDeletionRequestStatus.UNDER_REVIEW,
-            AccountDeletionRequestStatus.APPROVED,
         )
         val SERVICE_CONTROL_TARGETS = listOf(
             HubControlTarget.LOCKER_INTAKE,

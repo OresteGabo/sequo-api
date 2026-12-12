@@ -68,6 +68,7 @@ class RelayParcelRecord(
     @Column(name = "created_at", nullable = false) val createdAt: java.time.Instant,
     @Column(name = "updated_at", nullable = false) var updatedAt: java.time.Instant,
     @Version @Column(nullable = false) var version: Long = 0,
+    @Column(name = "rider_pickup_mission_id", unique = true) var riderPickupMissionId: String? = null,
 )
 
 @Entity
@@ -129,11 +130,21 @@ class RelayStorageFeeAssessmentRecord(
     @Version @Column(nullable = false) var version: Long = 0,
 )
 
-interface RelayParcelReference { val orderId: String?; val deliveryMissionId: String? }
+interface RelayParcelReference { val orderId: String?; val deliveryMissionId: String?; val riderPickupMissionId: String? }
 
 interface RelayParcelRecordRepository : JpaRepository<RelayParcelRecord, String> {
-    @org.springframework.data.jpa.repository.Query("select p.orderId as orderId, p.deliveryMissionId as deliveryMissionId from RelayParcelRecord p where p.id = :id")
+    @org.springframework.data.jpa.repository.Query("select p.orderId as orderId, p.deliveryMissionId as deliveryMissionId, p.riderPickupMissionId as riderPickupMissionId from RelayParcelRecord p where p.id = :id")
     fun reference(id: String): RelayParcelReference?
+
+    fun findByRiderPickupMissionId(riderPickupMissionId: String): RelayParcelRecord?
+
+    @Query("""
+        select count(p) > 0 from RelayParcelRecord p where p.id = :id and exists (
+            select m.id from DeliveryMission m where m.id = p.riderPickupMissionId
+            and m.status <> dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordStatus.CANCELLED
+        )
+    """)
+    fun hasActiveRiderPickup(id: String): Boolean
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select p from RelayParcelRecord p where p.relayPointId = :site order by p.id")
     fun lockForReview(site: String): List<RelayParcelRecord>
@@ -200,6 +211,10 @@ class RelayParcelPersistenceService(
     fun lockReviewParcels(site: String): List<RelayParcel> = parcels.lockForReview(site).map { requireNotNull(findParcel(it.id)) }
 
     fun lockParcel(id: String): RelayParcel? = parcels.lockForPickup(id)?.let { findParcel(id) }
+    fun hasActiveRiderPickup(parcel: RelayParcel): Boolean =
+        parcel.riderPickupMissionId != null && parcels.hasActiveRiderPickup(parcel.id)
+
+    fun appendRiderCustodyEvent(event: RelayCustodyEvent) { entityManager.persist(event.toRecord()) }
     fun codeExists(id: String): Boolean = pickupCodes.existsById(id)
     fun eventExists(id: String): Boolean = events.existsById(id)
     fun saveRejectedCode(code: RelayPickupCode) { pickupCodes.save(code.toRecord()) }
@@ -337,6 +352,7 @@ class RelayParcelApplicationService(
     fun createPickupCode(command: RelayPickupCodeCreateCommand): RelayParcelServiceResult {
         val parcel = persistence.lockParcel(command.parcel.id)
             ?: return RelayParcelServiceResult.Rejected(RelayParcelRejection("parcel_not_found", "Relay parcel was not found."))
+        if (persistence.hasActiveRiderPickup(parcel)) return reservedForRider()
         if (persistence.codeExists(command.codeId))
             return RelayParcelServiceResult.Rejected(RelayParcelRejection("pickup_code_already_exists", "Credential already exists; reload the parcel before issuing a new credential."))
         val result = domain.createPickupCode(command.copy(parcel = parcel))
@@ -390,6 +406,7 @@ class RelayParcelApplicationService(
     ): RelayParcelServiceResult {
         val parcel = persistence.lockParcel(parcelId)
             ?: return RelayParcelServiceResult.Rejected(RelayParcelRejection("parcel_not_found", "Relay parcel was not found."))
+        if (persistence.hasActiveRiderPickup(parcel)) return reservedForRider()
         val code = persistence.findPickupCode(parcelId)
             ?: return RelayParcelServiceResult.Rejected(RelayParcelRejection("pickup_code_not_found", "Pickup code was not found."))
         val result = domain.verifyPickup(
@@ -420,6 +437,10 @@ class RelayParcelApplicationService(
 
     @Transactional(readOnly = true)
     fun getParcel(parcelId: String): RelayParcel? = persistence.findParcel(parcelId)
+
+    private fun reservedForRider() = RelayParcelServiceResult.Rejected(
+        RelayParcelRejection("parcel_reserved_for_rider", "This parcel is reserved for an assigned rider. Contact SEQUO to change the reservation."),
+    )
 
     @Transactional
     fun evaluateDelayed(relayPointId: String, evaluatedAt: java.time.Instant): List<RelayParcel> =
@@ -475,9 +496,10 @@ class RelayParcelApplicationService(
         parcel.custodyEvents.firstOrNull { it.type == RelayCustodyEventType.Problem && it.idempotencyKey == idempotencyKey }?.let {
             return RelayParcelServiceResult.Accepted(RelayParcelAccepted(parcel, event = it))
         }
-        if (parcel.status == RelayParcelStatus.PickedUp || parcel.status == RelayParcelStatus.CollectedBySequo || parcel.status == RelayParcelStatus.ReturnedToSeller) {
+        if (parcel.status.hasClearedRelayCustody) {
             return RelayParcelServiceResult.Rejected(RelayParcelRejection("parcel_not_reportable", "Resolved parcel cannot be reported as a problem."))
         }
+        if (persistence.hasActiveRiderPickup(parcel)) return reservedForRider()
         if (persistence.eventExists(eventId)) return RelayParcelServiceResult.Rejected(RelayParcelRejection("event_id_conflict", "Event identifier already exists."))
         val event = RelayCustodyEvent(eventId, parcelId, actorUserId, RelayCustodyEventType.Problem, metadata, idempotencyKey, reportedAt)
         val updated = parcel.copy(status = RelayParcelStatus.Problem, updatedAt = reportedAt, custodyEvents = parcel.custodyEvents + event)
@@ -505,6 +527,7 @@ class RelayParcelApplicationService(
         }?.let { existing ->
             return RelayParcelServiceResult.Accepted(RelayParcelAccepted(parcel, event = existing))
         }
+        if (persistence.hasActiveRiderPickup(parcel)) return reservedForRider()
         if (!domain.canReturnToSeller(parcel, returnedAt)) {
             return RelayParcelServiceResult.Rejected(
                 RelayParcelRejection("return_review_required", "Parcel must be due for return-to-seller review before it can be returned."),
@@ -535,7 +558,7 @@ class RelayParcelApplicationService(
         evaluatedAt: java.time.Instant,
     ): RelayStorageFeeAssessment? {
         val depositedAt = depositedAt ?: return null
-        if (status == RelayParcelStatus.PickedUp || status == RelayParcelStatus.CollectedBySequo || status == RelayParcelStatus.ReturnedToSeller) {
+        if (status.hasClearedRelayCustody) {
             return null
         }
         val feeStartsAt = feeStartsAt ?: return null
@@ -622,6 +645,7 @@ private fun RelayParcel.toRecord() = RelayParcelRecord(
     collectedAt = collectedAt,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    riderPickupMissionId = riderPickupMissionId,
 )
 
 private fun RelayPickupCode.toRecord() = RelayPickupCodeRecord(
@@ -663,6 +687,7 @@ private fun RelayParcelRecord.toDomain(custodyEvents: List<RelayCustodyEvent> = 
     custodyEvents = custodyEvents,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    riderPickupMissionId = riderPickupMissionId,
 )
 private fun RelayPickupCodeRecord.toDomain() = RelayPickupCode(id, relayParcelId, codeHash, qrNonceHash, identityCheckRequired, expiresAt, usedAt, attemptCount, createdAt, customerDeliveryVersion)
 private fun RelayCustodyEventRecord.toDomain() = RelayCustodyEvent(id, relayParcelId, actorUserId, type, metadata, idempotencyKey, createdAt)
@@ -698,6 +723,7 @@ private fun RelayParcelStatus.toSqlValue(): String =
         RelayParcelStatus.Deposited -> "DEPOSITED"
         RelayParcelStatus.PickedUp -> "PICKED_UP"
         RelayParcelStatus.CollectedBySequo -> "COLLECTED_BY_SEQUO"
+        RelayParcelStatus.CollectedByCourier -> "COLLECTED_BY_COURIER"
         RelayParcelStatus.Delayed -> "DELAYED"
         RelayParcelStatus.ReturnToSellerReview -> "RETURN_TO_SELLER_REVIEW"
         RelayParcelStatus.ReturnedToSeller -> "RETURNED_TO_SELLER"
@@ -710,6 +736,7 @@ private fun String.toRelayParcelStatus(): RelayParcelStatus =
         "DEPOSITED" -> RelayParcelStatus.Deposited
         "PICKED_UP" -> RelayParcelStatus.PickedUp
         "COLLECTED_BY_SEQUO" -> RelayParcelStatus.CollectedBySequo
+        "COLLECTED_BY_COURIER" -> RelayParcelStatus.CollectedByCourier
         "DELAYED" -> RelayParcelStatus.Delayed
         "RETURN_TO_SELLER_REVIEW" -> RelayParcelStatus.ReturnToSellerReview
         "RETURNED_TO_SELLER" -> RelayParcelStatus.ReturnedToSeller
@@ -723,6 +750,8 @@ private fun RelayCustodyEventType.toSqlValue(): String =
         RelayCustodyEventType.Pickup -> "PICKUP"
         RelayCustodyEventType.RelayRelease -> "RELAY_RELEASE"
         RelayCustodyEventType.SequoCollection -> "SEQUO_COLLECTION"
+        RelayCustodyEventType.RiderPickupReserved -> "RIDER_PICKUP_RESERVED"
+        RelayCustodyEventType.RiderCollection -> "RIDER_COLLECTION"
         RelayCustodyEventType.ReturnDropoff -> "RETURN_DROPOFF"
         RelayCustodyEventType.Problem -> "PROBLEM"
         RelayCustodyEventType.Delay -> "DELAY"
@@ -735,6 +764,8 @@ private fun String.toRelayCustodyEventType(): RelayCustodyEventType =
         "PICKUP" -> RelayCustodyEventType.Pickup
         "RELAY_RELEASE" -> RelayCustodyEventType.RelayRelease
         "SEQUO_COLLECTION" -> RelayCustodyEventType.SequoCollection
+        "RIDER_PICKUP_RESERVED" -> RelayCustodyEventType.RiderPickupReserved
+        "RIDER_COLLECTION" -> RelayCustodyEventType.RiderCollection
         "RETURN_DROPOFF" -> RelayCustodyEventType.ReturnDropoff
         "PROBLEM" -> RelayCustodyEventType.Problem
         "DELAY" -> RelayCustodyEventType.Delay

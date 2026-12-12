@@ -1,7 +1,13 @@
 package dev.orestegabo.sequo_api.domain.notification
 
+import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
+import dev.orestegabo.sequo_api.domain.auth.UserDeviceRepository
+import dev.orestegabo.sequo_api.domain.auth.UserRepository
+import jakarta.persistence.EntityManager
+import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.web.server.ResponseStatusException
 import java.time.Instant
 import java.time.ZoneId
 
@@ -14,6 +20,7 @@ data class RegisterFcmTokenCommand(
     val appVersion: String? = null,
     val locale: String? = null,
     val timezone: String? = null,
+    val sessionId: String? = null,
 ) {
     val normalizedAppVersion: String? = appVersion?.trim()?.takeIf { it.isNotEmpty() }
     val normalizedLocale: String? = locale?.trim()?.takeIf { it.isNotEmpty() }
@@ -24,7 +31,9 @@ data class RegisterFcmTokenCommand(
         require(deviceId.isNotBlank()) { "deviceId cannot be blank." }
         require(deviceId.length <= 128) { "deviceId cannot exceed 128 characters." }
         require(fcmToken.isNotBlank()) { "fcmToken cannot be blank." }
-        require(fcmToken.length in 32..4096) { "fcmToken must be between 32 and 4096 characters." }
+        require(fcmToken.length in 32..4096 && fcmToken.all { it in '!'..'~' }) {
+            "fcmToken must be between 32 and 4096 printable ASCII characters."
+        }
         require(normalizedAppVersion == null || normalizedAppVersion.length <= 64) { "appVersion cannot exceed 64 characters." }
         require(normalizedLocale == null || normalizedLocale.length <= 32) { "locale cannot exceed 32 characters." }
         require(normalizedLocale == null || DeviceTokenMetadataPolicy.isValidLocaleTag(normalizedLocale)) {
@@ -63,18 +72,40 @@ data class DeviceFcmTokenSnapshot(
     val updatedAt: Instant,
 )
 
+internal class FcmInstallationConflict : RuntimeException("Registration belongs to another installation.")
+
 @Service
 class DeviceTokenService(
     private val repository: DeviceFcmTokenRepository,
     private val tokenProtector: FcmTokenProtector,
+    private val users: UserRepository,
+    private val accountAccess: AccountAccessPolicy,
+    private val entityManager: EntityManager,
+    private val userDevices: UserDeviceRepository,
+    private val merchantAudience: MerchantNotificationAudience,
 ) {
     @Transactional
     fun registerOrRotate(
         command: RegisterFcmTokenCommand,
         occurredAt: Instant = Instant.now(),
     ): DeviceFcmTokenSnapshot {
+        val user = users.lockCheckoutOwner(command.userId) ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
+        entityManager.refresh(user)
+        if (!accountAccess.canAuthenticate(user)) throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
+        if (command.appFamily == NotificationAppFamily.SEQUO_MERCHANT) {
+            val session = command.sessionId?.let { userDevices.findByIdAndUserId(it, command.userId) }
+            if (session == null || session.deviceId != command.deviceId || session.revokedAt != null || !session.expiresAt.isAfter(occurredAt) ||
+                !merchantAudience.hasActiveMembership(command.userId)) {
+                throw ResponseStatusException(HttpStatus.FORBIDDEN)
+            }
+            require(command.platform != NotificationPlatform.WEB) { "Merchant push requires an Android or iOS device." }
+        }
         val tokenHash = NotificationTokenHashing.sha256Base64Url(command.fcmToken)
-        val existingByHash = repository.findByFcmTokenHash(tokenHash)
+        val existingByHash = repository.lockByTokenHash(tokenHash)
+        if (existingByHash != null && (NotificationAppFamily.SEQUO_MERCHANT in setOf(existingByHash.appFamily, command.appFamily)) &&
+            (existingByHash.appFamily != command.appFamily || existingByHash.deviceId != command.deviceId || existingByHash.platform != command.platform)) {
+            throw FcmInstallationConflict()
+        }
         if (existingByHash != null) {
             repository.findFirstByUserIdAndDeviceIdAndAppFamilyAndStatus(
                 userId = command.userId,
@@ -133,6 +164,16 @@ class DeviceTokenService(
     }
 
     @Transactional
+    fun revokeAllForUser(userId: String, at: Instant) {
+        repository.revokeAllForUser(userId, at, DeviceFcmTokenStatus.ACTIVE, DeviceFcmTokenStatus.REVOKED)
+    }
+
+    @Transactional
+    fun revokeMerchantDevices(userId: String, at: Instant) {
+        repository.revokeActiveForFamily(userId, NotificationAppFamily.SEQUO_MERCHANT, at, DeviceFcmTokenStatus.ACTIVE, DeviceFcmTokenStatus.REVOKED)
+    }
+
+    @Transactional
     fun revokeDevice(
         userId: String,
         deviceId: String,
@@ -141,6 +182,7 @@ class DeviceTokenService(
     ): Boolean {
         require(userId.isNotBlank()) { "userId cannot be blank." }
         require(deviceId.isNotBlank()) { "deviceId cannot be blank." }
+        if (appFamily == NotificationAppFamily.SEQUO_MERCHANT && users.lockCheckoutOwner(userId) == null) return false
 
         val token = repository.findFirstByUserIdAndDeviceIdAndAppFamilyAndStatus(
             userId,
@@ -177,8 +219,30 @@ class DeviceTokenService(
         appFamily: NotificationAppFamily,
     ): List<DeviceFcmTokenSnapshot> {
         require(userId.isNotBlank()) { "userId cannot be blank." }
+        if (!accountAccess.canAuthenticate(userId)) return emptyList()
         return repository.findByUserIdAndAppFamilyAndStatus(userId, appFamily, DeviceFcmTokenStatus.ACTIVE)
             .map { it.toSnapshot() }
+    }
+
+    @Transactional(readOnly = true)
+    fun merchantTargets(userId: String, merchantId: String, now: Instant): List<String> =
+        merchantDeliveryTokens(userId, merchantId, now).map { merchantFcmTarget(it.deviceId) }.distinct()
+
+    @Transactional
+    fun merchantDeliveryToken(userId: String, merchantId: String, targetRef: String, now: Instant): DeviceFcmToken? {
+        // Serialize delivery with registration and logout for this account/device. A rotated
+        // token remains reachable through the installation target used by the queued message.
+        val user = users.lockCheckoutOwner(userId) ?: return null
+        entityManager.refresh(user)
+        return merchantDeliveryTokens(userId, merchantId, now).firstOrNull { merchantFcmTarget(it.deviceId) == targetRef }
+    }
+
+    private fun merchantDeliveryTokens(userId: String, merchantId: String, now: Instant): List<DeviceFcmToken> {
+        if (!merchantAudience.hasActiveMembership(userId, merchantId)) return emptyList()
+        val signedInDevices = userDevices.findAllByUserIdAndRevokedAtIsNullAndExpiresAtAfter(userId, now)
+            .mapTo(hashSetOf()) { it.deviceId }
+        return repository.findByUserIdAndAppFamilyAndStatus(userId, NotificationAppFamily.SEQUO_MERCHANT, DeviceFcmTokenStatus.ACTIVE)
+            .filter { it.deviceId in signedInDevices && it.platform != NotificationPlatform.WEB }
     }
 
     @Transactional
@@ -188,6 +252,8 @@ class DeviceTokenService(
             updatedAt = updatedBefore,
         )
 }
+
+private fun merchantFcmTarget(deviceId: String): String = "fcm:installation:${NotificationTokenHashing.sha256Base64Url(deviceId)}"
 
 private fun DeviceFcmToken.touch(command: RegisterFcmTokenCommand, occurredAt: Instant) {
     appVersion = command.normalizedAppVersion

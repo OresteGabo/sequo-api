@@ -3,14 +3,20 @@ package dev.orestegabo.sequo_api.domain.returns
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.auth.*
+import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderLineRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.order.OrderProductCategory
+import dev.orestegabo.sequo_api.domain.order.OrderRoute
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelCategory
 import dev.orestegabo.sequo_api.domain.relay.RelayPointRepository
 import dev.orestegabo.sequo_api.domain.payment.*
+import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualCommand
 import dev.orestegabo.sequo_api.domain.settlement.SettlementLedgerEntryRecordRepository
+import dev.orestegabo.sequo_api.domain.settlement.SettlementPersistenceService
+import dev.orestegabo.sequo_api.domain.settlement.SettlementResult
+import dev.orestegabo.sequo_api.domain.settlement.SettlementWorkflowType
 import java.net.http.HttpResponse
 import java.time.Clock
 import java.time.Instant
@@ -56,6 +62,7 @@ class ReturnCustodyHttpTest @Autowired constructor(
     }
 
     @MockitoBean(name = "returnClock") private lateinit var returnClock: Clock
+    @MockitoSpyBean private lateinit var returnPolicy: CustomerReturnPolicy
     @MockitoSpyBean(name = "yasTogoPaymentProviderAdapter") private lateinit var yasAdapter: YasTogoPaymentProviderAdapter
     @MockitoSpyBean(name = "moovAfricaPaymentProviderAdapter") private lateinit var moovAdapter: MoovAfricaPaymentProviderAdapter
     @LocalServerPort private var port = 0
@@ -81,7 +88,20 @@ class ReturnCustodyHttpTest @Autowired constructor(
         val merchantId = context.getBean(CustomerOrderLineRecordRepository::class.java).findByOrderIdOrderByLineIndexAsc(fixture.orderId).single().sellerId
         val vendor = ReturnCustodyFixtures.actor(context, RoleCode.MERCHANT_OWNER, merchantId)
         val id = "custody-return-${UUID.randomUUID()}"
+        accruePayout(fixture.orderId, merchantId, returnHold = true, disputeHold = false)
+        val eligible = get("/api/returns/orders/${fixture.orderId}/eligibility", fixture.owner.token)
+        assertTrue(eligible["eligible"].asBoolean())
         val created = post("/api/returns", fixture.owner.token, ReturnJourneyFixtures.body(id, fixture.orderId))
+        val merchantPath = "/api/returns/merchant?merchantId=$merchantId"
+        fun merchantCustody() = get(merchantPath, vendor.token).single()["custodyState"].asText()
+        val createdForMerchant = get(merchantPath, vendor.token).single()
+        assertEquals(merchantId, createdForMerchant["merchantId"].asText())
+        assertEquals("AWAITING_DROPOFF", createdForMerchant["custodyState"].asText())
+        assertEquals("NONE", createdForMerchant["sellerAction"].asText())
+        assertEquals("RETURN_HOLD", createdForMerchant["payoutEffect"].asText())
+        assertFalse(createdForMerchant["eligibility"]["eligible"].asBoolean())
+        assertEquals("return_already_requested", createdForMerchant["eligibility"]["code"].asText())
+        assertEquals(eligible["returnWindowEndsAt"], createdForMerchant["eligibility"]["returnWindowEndsAt"])
         val pin = created["returnPin"].asText()
         val root = "/api/returns/$id"
         val collection = ReturnCustodyFixtures.collectionBody("collection-$id")
@@ -101,6 +121,7 @@ class ReturnCustodyHttpTest @Autowired constructor(
         time(now.plusSeconds(60))
         post("$root/relay-dropoff", relay.operator.token, ReturnCustodyFixtures.dropoffBody(relay.id, pin, "dropoff-$id"))
         audit(get(root, admin.token), relay.operator.id, now.plusSeconds(60), startingHistory + 1)
+        assertEquals("WITH_RELAY", merchantCustody())
         assertEquals(id, get("/api/returns/relay?relayPointId=${relay.id}", relay.operator.token).single()["id"].asText())
         assertEquals(403, call("GET", "/api/returns/relay?relayPointId=forged-other-site", relay.operator.token).statusCode())
         assertEquals(400, call("POST", "$root/refund", admin.token, refund).statusCode())
@@ -111,6 +132,7 @@ class ReturnCustodyHttpTest @Autowired constructor(
         assertEquals(collector.id, collected["collectingOperatorId"].asText())
         assertEquals(now.plusSeconds(120), Instant.parse(collected["collectedBySequoAt"].asText()))
         audit(get(root, admin.token), collector.id, now.plusSeconds(120), startingHistory + 2)
+        assertEquals("COLLECTED_BY_SEQUO", merchantCustody())
         assertEquals(400, call("POST", "$root/refund", admin.token, refund).statusCode())
         assertEquals(200, call("POST", "$root/collection", collector.token, collection).statusCode())
         time(now.plusSeconds(180))
@@ -119,6 +141,7 @@ class ReturnCustodyHttpTest @Autowired constructor(
         assertEquals(receiver.id, received["receivingOperatorId"].asText())
         assertEquals(now.plusSeconds(180), Instant.parse(received["receivedBySequoAt"].asText()))
         audit(get(root, admin.token), receiver.id, now.plusSeconds(180), startingHistory + 3)
+        assertEquals("RECEIVED_BY_SEQUO", merchantCustody())
         assertEquals(400, call("POST", "$root/refund", admin.token, refund).statusCode())
         assertEquals(200, call("POST", "$root/physical-receipt", receiver.token, receipt).statusCode())
         assertDenied(call("POST", "$root/physical-receipt", receiver.token, receipt.replace("Packaging arrived sealed.", "Changed evidence on replay.")))
@@ -158,16 +181,115 @@ class ReturnCustodyHttpTest @Autowired constructor(
         val customer = get(root, fixture.owner.token)
         assertEquals("RefundPending", customer["status"].asText())
         assertEquals("NOT_SUBMITTED", customer["refundInstruction"]["paymentStatus"].asText())
+        val orderDetail = get("/api/orders/${fixture.orderId}", fixture.owner.token)
+        assertEquals("RETURN_REQUESTED", orderDetail["order"]["orderStatus"].asText())
+        assertEquals("Validated", orderDetail["order"]["paymentStatus"].asText())
+        assertEquals("INSTRUCTION_RECORDED", orderDetail["refundStatus"].asText())
+        assertFalse(orderDetail.toString().contains(instruction["id"].asText()))
         val merchant = get("/api/returns/merchant?merchantId=$merchantId", vendor.token).single()
         assertEquals(id, merchant["id"].asText())
         assertEquals("RefundPending", merchant["status"].asText())
         assertEquals("REQUESTED", merchant["refundInstructionState"].asText())
         assertEquals("NOT_SUBMITTED", merchant["refundPaymentStatus"].asText())
         assertEquals("Validated", merchant["orderPaymentStatus"].asText())
+        assertEquals("RECEIVED_BY_SEQUO", merchant["custodyState"].asText())
+        assertEquals("RETURN_HOLD", merchant["payoutEffect"].asText())
+        assertEquals(now.plusSeconds(240), Instant.parse(merchant["inspectedAt"].asText()))
+        assertEquals(now.plusSeconds(300), Instant.parse(merchant["refundInstructedAt"].asText()))
+        assertEquals(now.plusSeconds(300), Instant.parse(merchant["updatedAt"].asText()))
         assertEquals(1, merchant["lines"].single()["quantity"].asInt())
-        for (privateField in listOf("customerId", "returnPin", "returnPinHash", "reason", "history", "requestedRefundCfa", "refundInstruction"))
+        for (privateField in listOf("customerId", "returnPin", "returnPinHash", "reason", "history", "requestedRefundCfa",
+            "refundAmountCfa", "refundInstruction", "conditionAssessment", "receivingOperatorId", "relayPointId"))
             assertFalse(merchant.has(privateField), privateField)
         assertEquals(403, call("GET", "/api/returns/merchant?merchantId=forged-other-merchant", vendor.token).statusCode())
+    }
+
+    @Test
+    fun mixedShopReturnContainsOnlyOwnPaidItemsAndRecordedPayoutHolds() {
+        val fixture = ReturnJourneyFixtures.order(context, now.minusSeconds(3600), mixed = true)
+        val lines = context.getBean(CustomerOrderLineRecordRepository::class.java).findByOrderIdOrderByLineIndexAsc(fixture.orderId)
+        val firstShop = lines.first().sellerId
+        val secondShop = lines.last().sellerId
+        val owner = ReturnCustodyFixtures.actor(context, RoleCode.MERCHANT_OWNER, firstShop)
+        val staff = ReturnCustodyFixtures.actor(context, RoleCode.MERCHANT_STAFF, secondShop)
+        val id = "mixed-return-${UUID.randomUUID()}"
+        post("/api/returns", fixture.owner.token, ReturnJourneyFixtures.body(id, fixture.orderId))
+        accruePayout(fixture.orderId, secondShop, returnHold = false, disputeHold = true)
+        val firstPath = "/api/returns/merchant?merchantId=$firstShop"
+        val secondPath = "/api/returns/merchant?merchantId=$secondShop"
+        val firstReturn = get(firstPath, owner.token).single()
+        val secondReturn = get(secondPath, staff.token).single()
+
+        assertEquals(id, firstReturn["id"].asText())
+        assertEquals(id, secondReturn["id"].asText())
+        assertEquals(firstShop, firstReturn["merchantId"].asText())
+        assertEquals(secondShop, secondReturn["merchantId"].asText())
+        assertEquals(lines.first().productId, firstReturn["lines"].single()["productId"].asText())
+        assertEquals(lines.last().productId, secondReturn["lines"].single()["productId"].asText())
+        assertEquals("Fixture two-pack", secondReturn["lines"].single()["optionLabel"].asText())
+        assertFalse(firstReturn.toString().contains(lines.last().productName))
+        assertFalse(secondReturn.toString().contains(lines.first().productName))
+        assertEquals("NO_PAYOUT_RECORD", firstReturn["payoutEffect"].asText())
+        assertEquals("DISPUTE_HOLD", secondReturn["payoutEffect"].asText())
+        assertEquals(403, call("GET", firstPath, staff.token).statusCode())
+        assertEquals(403, call("GET", secondPath, owner.token).statusCode())
+        assertEquals(403, call("GET", firstPath, fixture.owner.token).statusCode())
+
+        accruePayout(fixture.orderId, firstShop, returnHold = true, disputeHold = true)
+        assertEquals("BOTH_HOLDS", get(firstPath, owner.token).single()["payoutEffect"].asText())
+
+        val memberships = context.getBean(MerchantMembershipRepository::class.java)
+        val removed = memberships.findAllByUserIdAndActiveTrue(staff.id).single()
+        removed.active = false
+        memberships.save(removed)
+        assertEquals(403, call("GET", secondPath, staff.token).statusCode())
+    }
+
+    @Test
+    fun merchantCoordinationAppearsOnlyForConfiguredSellerManagedPickup() {
+        val fixture = ReturnJourneyFixtures.order(context, now.minusSeconds(3600), route = OrderRoute.Pickup)
+        val merchantId = context.getBean(CustomerOrderLineRecordRepository::class.java)
+            .findByOrderIdOrderByLineIndexAsc(fixture.orderId).single().sellerId
+        val vendor = ReturnCustodyFixtures.actor(context, RoleCode.MERCHANT_OWNER, merchantId)
+        val merchantPath = "/api/returns/merchant?merchantId=$merchantId"
+        val id = "seller-managed-return-${UUID.randomUUID()}"
+        post("/api/returns", fixture.owner.token, ReturnJourneyFixtures.body(id, fixture.orderId))
+        val pending = get(merchantPath, vendor.token).single()
+        assertEquals("AWAITING_SEQUO_INSTRUCTIONS", pending["custodyState"].asText())
+        assertEquals("NONE", pending["sellerAction"].asText())
+        accruePayout(fixture.orderId, merchantId, returnHold = false, disputeHold = false)
+        assertEquals("NO_HOLD_RECORDED", get(merchantPath, vendor.token).single()["payoutEffect"].asText())
+
+        Mockito.doReturn(ClickAndCollectReturnMode.SELLER_MANAGED).`when`(returnPolicy).clickAndCollectMode
+        val sellerManaged = get(merchantPath, vendor.token).single()
+        assertEquals("AWAITING_SELLER_COORDINATION", sellerManaged["custodyState"].asText())
+        assertEquals("COORDINATE_CUSTOMER_MANAGED_RETURN", sellerManaged["sellerAction"].asText())
+        assertEquals(403, call("POST", "/api/returns/$id/physical-receipt", vendor.token,
+            ReturnCustodyFixtures.receiptBody("merchant-receipt-$id")).statusCode())
+
+        // An older record may have receipt evidence even if it missed the status transition.
+        returns.save(returns.findById(id).orElseThrow().apply { receivedBySequoAt = now })
+        val legacyReceipt = get(merchantPath, vendor.token).single()
+        assertEquals("RECEIVED_BY_SEQUO", legacyReceipt["custodyState"].asText())
+        assertEquals("NONE", legacyReceipt["sellerAction"].asText())
+    }
+
+    private fun accruePayout(orderId: String, merchantId: String, returnHold: Boolean, disputeHold: Boolean) {
+        val part = context.getBean(MerchantSubOrderRepository::class.java).findByOrderId(orderId).single { it.merchantId == merchantId }
+        val result = context.getBean(SettlementPersistenceService::class.java).accrueMerchantPayout(MerchantPayoutAccrualCommand(
+            accrualId = "return-fixture-payout-${part.id}",
+            merchantId = merchantId,
+            orderId = orderId,
+            sourceOrderItemId = requireNotNull(part.id),
+            merchantNetCfa = part.merchantNetCfa,
+            commissionCfa = part.commissionCfa,
+            platformMarginCfa = 0,
+            packageReceivedAt = now.minusSeconds(3600),
+            workflowType = SettlementWorkflowType.DeliveryConfirmed,
+            activeReturnHold = returnHold,
+            activeDisputeHold = disputeHold,
+        ))
+        assertIs<SettlementResult.Accrued>(result)
     }
 
     @Test
@@ -251,6 +373,15 @@ class ReturnCustodyHttpTest @Autowired constructor(
         assertEquals("already-triggered-$legacyId", legacy.refundIdempotencyKey)
         assertEquals(1000, legacy.refundAmountCfa)
         assertNull(legacy.refundInstructionId)
+        val trackingPath = "/api/orders/${fixture.orderId}"
+        assertEquals("UNCONFIRMED", get(trackingPath, fixture.owner.token)["refundStatus"].asText())
+        orders.findById(fixture.orderId).orElseThrow().also {
+            it.orderStatus = CustomerOrderStatus.REFUNDED
+            orders.saveAndFlush(it)
+        }
+        val legacyTracked = get(trackingPath, fixture.owner.token)
+        assertEquals("UNCONFIRMED", legacyTracked["refundStatus"].asText())
+        assertEquals("Refund confirmation is unavailable.", legacyTracked["order"]["customerFacingStatus"].asText())
     }
 
     @Test

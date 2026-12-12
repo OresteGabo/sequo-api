@@ -93,11 +93,15 @@ class DeliveryMissionControllerTest @Autowired constructor(
             RiderMissionController.RiderActionRequest(proofMetadata = "pickup-photo-ref"),
         )
         val deliveryStart = riderController.startDelivery(rider, "courier-rider-mobile", mission.id)
+        val pin = "476283"
+        assertEquals(HttpStatus.OK, controller.createDeliveryPin(
+            admin, mission.id, DeliveryMissionController.CreateDeliveryPinRequest(pin, Instant.now().plusSeconds(3600))
+        ).statusCode)
         val delivered = riderController.completeDelivery(
             rider,
             "courier-rider-mobile",
             mission.id,
-            RiderMissionController.RiderActionRequest(proofMetadata = "dropoff-photo-ref"),
+            RiderMissionController.RiderActionRequest(deliveryPin = pin),
         )
 
         assertEquals(HttpStatus.OK, listBeforeAccept.statusCode)
@@ -595,6 +599,7 @@ class DeliveryMissionControllerTest @Autowired constructor(
         )
 
         val tracked = trackingController.track(customer, "CTRL-TRACK", "order-track")
+        val operationsRead = trackingController.track(admin, "CTRL-TRACK", "order-track")
         val otherCustomerRead = trackingController.track(otherCustomer, "CTRL-TRACK", "order-track")
         val wrongOrder = trackingController.track(customer, "CTRL-TRACK", "wrong-order")
         val wrongRole = trackingController.track(courier, "CTRL-TRACK", "order-track")
@@ -605,6 +610,11 @@ class DeliveryMissionControllerTest @Autowired constructor(
         assertEquals("On the way to customer", snapshot.currentStep)
         assertEquals("Customer delivery", snapshot.nextStep)
         assertFalse(snapshot.toString().contains("private-pickup-proof"))
+        assertNull(snapshot.assignmentReason)
+        assertNull(snapshot.assignmentWorkforceType)
+        assertEquals(HttpStatus.OK, operationsRead.statusCode)
+        assertEquals("Explicit staff assignment.", operationsRead.bodyAs<DeliveryTrackingSnapshot>().assignmentReason)
+        assertEquals(DeliveryWorkforceType.Freelancer, operationsRead.bodyAs<DeliveryTrackingSnapshot>().assignmentWorkforceType)
         assertEquals(HttpStatus.NOT_FOUND, otherCustomerRead.statusCode)
         assertEquals(HttpStatus.NOT_FOUND, wrongOrder.statusCode)
         assertEquals(HttpStatus.FORBIDDEN, wrongRole.statusCode)

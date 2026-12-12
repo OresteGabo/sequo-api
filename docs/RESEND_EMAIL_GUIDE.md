@@ -72,7 +72,7 @@ Codes expire after five minutes and are single-use. Requesting and verifying cod
 5. Copy the newest code from the email into **Email code** on that same page.
 6. Click **Verify and open workspace**.
 
-Browser sessions do not transfer automatically between Safari and Codex's in-app browser. A code already consumed in one browser cannot be reused to sign in elsewhere.
+Browser sessions do not transfer automatically between Safari and the in-app browser. A code already consumed in one browser cannot be reused to sign in elsewhere.
 
 On 9 November 2026, provider delivery, owner inbox receipt, code consumption and hosted dashboard access were verified. The owner also completed a separate successful Safari sign-in.
 

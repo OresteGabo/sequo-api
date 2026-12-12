@@ -1,0 +1,1046 @@
+package dev.orestegabo.sequo_api.domain.delivery
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.sun.net.httpserver.HttpServer
+import dev.orestegabo.sequo_api.domain.auth.AppSource
+import dev.orestegabo.sequo_api.domain.auth.AuthService
+import dev.orestegabo.sequo_api.domain.auth.DeviceBinding
+import dev.orestegabo.sequo_api.domain.auth.JwtService
+import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.User
+import dev.orestegabo.sequo_api.domain.auth.UserRepository
+import dev.orestegabo.sequo_api.domain.auth.UserSession
+import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
+import dev.orestegabo.sequo_api.domain.order.FulfillmentPriority
+import dev.orestegabo.sequo_api.domain.order.OrderRoute
+import dev.orestegabo.sequo_api.domain.order.OrderServiceLevel
+import dev.orestegabo.sequo_api.domain.party.CourierRecord
+import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
+import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordRepository
+import java.net.URI
+import java.net.InetSocketAddress
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Value
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
+    "server.address=127.0.0.1",
+    "spring.datasource.url=jdbc:h2:mem:rider_availability_http;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=15000",
+])
+class RiderAvailabilityHttpTest @Autowired constructor(
+    private val users: UserRepository,
+    private val auth: AuthService,
+    private val jwt: JwtService,
+    private val couriers: SettlementCourierRecordRepository,
+    private val orders: CustomerOrderRecordRepository,
+    private val merchants: CommerceMerchantRepository,
+    private val subOrders: MerchantSubOrderRepository,
+    private val missions: DeliveryMissionRepository,
+    private val delivery: DeliveryMissionService,
+    private val availability: CourierAvailabilityService,
+    private val jdbc: JdbcTemplate,
+    private val transactions: PlatformTransactionManager,
+    @Value("\${sequo.auth.jwt.secret}") signingSecret: String,
+    @Value("\${sequo.auth.jwt.issuer:sequo-api}") issuer: String,
+    @Value("\${sequo.auth.jwt.audience:sequo-mobile}") audience: String,
+) {
+    @LocalServerPort private var port = 0
+    private val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
+    private val json = ObjectMapper()
+    private val expiredJwt = JwtService(signingSecret, -120_000, 60_000, issuer, audience)
+
+    @Test
+    fun newlyEnrolledIndependentAndSalariedRidersReadOnlyTheirOwnStatus() {
+        val staff = token(user(RoleCode.STAFF_MANAGER))
+        val customer = token(user(RoleCode.CUSTOMER))
+        val first = user(RoleCode.COURIER)
+        val second = user(RoleCode.COURIER)
+        val firstToken = token(first)
+        val secondToken = token(second)
+
+        val expired = token(first, expiredJwt)
+        for (path in listOf(statusPath, missionsPath)) {
+            assertEquals(401, call("GET", path).statusCode())
+            assertEquals(401, call("GET", path, expired).statusCode())
+            assertEquals(403, call("GET", path, customer).statusCode())
+        }
+        assertEquals(403, call("GET", statusPath, staff).statusCode())
+        assertStatus(firstToken, "ACCOUNT_UNAVAILABLE")
+        val firstProfile = enroll(staff, first, DeliveryWorkforceType.Freelancer)
+        val secondProfile = enroll(staff, second, DeliveryWorkforceType.SequoSalaried)
+        assertStatus(firstToken)
+        assertStatus(secondToken)
+
+        val adminStatusPath = "$operationsPath/couriers/$firstProfile/availability"
+        assertEquals(403, call("GET", adminStatusPath, firstToken).statusCode())
+        assertEquals(200, call("GET", adminStatusPath, staff).statusCode())
+        assertEquals(403, call("POST", "$operationsPath/couriers/pause", firstToken,
+            mapOf("courierId" to secondProfile, "reason" to "Unauthorized fixture attempt")).statusCode())
+        pause(staff, firstProfile)
+        assertStatus(firstToken, "PAUSED")
+        val own = read(call("GET", "$statusPath?courierId=$firstProfile", secondToken))
+        assertTrue(own["canTakeNewWork"].asBoolean())
+        assertTrue(own["reason"].isNull)
+    }
+
+    @Test
+    fun pauseHidesNewOffersAndKeepsAcceptedWorkAndProof() {
+        val admin = token(user(RoleCode.ADMIN))
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val courier = profile(account)
+        val personal = newPaidMission()
+        assertEquals(200, call("POST", "$operationsPath/${personal.id}/assign", admin,
+            mapOf("courierId" to courier.id)).statusCode())
+        assertEquals(200, call("POST", "$operationsPath/${personal.id}/offer", admin).statusCode())
+        val shared = newSharedOffer()
+        assertStatus(rider)
+        assertEquals(setOf(personal.id), missionIds(rider))
+
+        pause(admin, courier.id)
+        assertStatus(rider, "PAUSED")
+        assertTrue(missionIds(rider).isEmpty())
+        assertEquals(403, call("GET", "$missionsPath/${personal.id}", rider).statusCode())
+        assertEquals(403, call("GET", "$missionsPath/${shared.id}", rider).statusCode())
+        assertRejected("courier_paused", call("POST", "$missionsPath/${personal.id}/accept", rider))
+        assertRejected("courier_paused", call("POST", "$operationsPath/${personal.id}/accept", rider))
+        assertRejected("courier_paused", call("POST", "$missionsPath/${shared.id}/accept", rider))
+        assertNull(delivery.get(personal.id)?.acceptedAt)
+        assertNull(delivery.get(shared.id)?.courierId)
+
+        assertEquals(200, call("POST", "$operationsPath/couriers/unpause", admin, mapOf("courierId" to courier.id)).statusCode())
+        val accepted = read(call("POST", "$operationsPath/${personal.id}/accept", rider))
+        assertEquals("ACCEPTED_BY_COURIER", accepted["status"].asText())
+        assertStatus(rider, "AT_CAPACITY")
+        pause(admin, courier.id)
+
+        assertEquals(setOf(personal.id), missionIds(rider))
+        assertEquals("ACCEPTED_BY_COURIER", read(call("GET", "$missionsPath/${personal.id}", rider))["status"].asText())
+        val replay = read(call("POST", "$missionsPath/${personal.id}/accept", rider))
+        assertEquals(accepted["acceptedAt"], replay["acceptedAt"])
+        val pickup = read(call("POST", "$missionsPath/${personal.id}/pickup/complete", rider,
+            mapOf("proofMetadata" to "Fixture pickup receipt", "idempotencyKey" to "pickup-${personal.id}")))
+        assertEquals("PICKED_UP_FROM_SELLER", pickup["status"].asText())
+        val delivered = read(call("POST", "$missionsPath/${personal.id}/delivery/complete", rider,
+            mapOf("proofMetadata" to "Fixture delivery receipt", "idempotencyKey" to "delivery-${personal.id}")))
+        assertEquals("DELIVERED_TO_CUSTOMER", delivered["status"].asText())
+        assertEquals(setOf(personal.id), missionIds(rider))
+        assertStatus(rider, "PAUSED")
+    }
+
+    @Test
+    fun statusUsesEffectivePauseAndCurrentAccountWorkforceAndVehicle() {
+        val operator = user(RoleCode.STAFF_MANAGER)
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val courier = profile(account, workforce = null, vehicle = "Moto")
+        val offer = newSharedOffer().id
+        assertStatus(rider, "WORKFORCE_UNSET")
+        assertTrue(offer !in missionIds(rider))
+        assertRejected("courier_workforce_unknown", call("POST", "$missionsPath/$offer/accept", rider))
+        courier.workforceType = "FREELANCER"
+        courier.vehicleType = "unknown"
+        val configured = couriers.saveAndFlush(courier)
+        assertStatus(rider, "VEHICLE_UNSUPPORTED")
+        assertTrue(offer !in missionIds(rider))
+        assertRejected("courier_vehicle_unknown", call("POST", "$missionsPath/$offer/accept", rider))
+        configured.vehicleType = "Moto"
+        couriers.saveAndFlush(configured)
+        val now = Instant.now()
+        availability.pause(courier.id, requireNotNull(operator.id), "Expired fixture pause",
+            pausedUntil = now.minusSeconds(1), at = now.minusSeconds(60))
+        assertStatus(rider)
+        assertTrue(offer in missionIds(rider))
+        val suspension = call("PUT", "/api/admin/web/users/${account.id}/access", token(operator), mapOf(
+            "expectedUpdatedAt" to account.updatedAt.toString(), "reason" to "Approved local suspension fixture",
+            "idempotencyKey" to "suspend-${account.id}", "active" to false, "status" to "SUSPENDED",
+        ))
+        assertEquals(200, suspension.statusCode())
+        assertEquals(401, call("GET", statusPath, rider).statusCode())
+        assertEquals(401, call("GET", missionsPath, rider).statusCode())
+    }
+
+    @Test
+    fun concurrentOpenOffersCannotConsumeTheSameCapacity() {
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val salaried = user(RoleCode.COURIER)
+        profile(account)
+        profile(salaried, workforce = "SEQUO_SALARIED")
+        val salariedToken = token(salaried)
+        val offers = listOf(newSharedOffer().id, newSharedOffer().id)
+        assertStatus(salariedToken)
+        assertTrue(missionIds(salariedToken).intersect(offers.toSet()).isEmpty())
+        assertEquals(403, call("GET", "$missionsPath/${offers.first()}", salariedToken).statusCode())
+        assertRejected("courier_fleet_mismatch", call("POST", "$missionsPath/${offers.first()}/accept", salariedToken))
+        assertTrue(missionIds(rider).containsAll(offers))
+
+        val responses = offers.associateWith { missionId ->
+            client.sendAsync(request("POST", "$missionsPath/$missionId/accept", rider), HttpResponse.BodyHandlers.ofString())
+        }.mapValues { (_, response) -> response.get(20, TimeUnit.SECONDS) }
+        assertEquals(listOf(200, 400), responses.values.map { it.statusCode() }.sorted())
+        val winner = responses.entries.single { it.value.statusCode() == 200 }.key
+        val loser = responses.entries.single { it.value.statusCode() == 400 }
+        assertEquals(DeliveryWorkforceType.Freelancer, delivery.get(winner)?.assignmentWorkforceType)
+        assertRejected("courier_capacity_exhausted", loser.value)
+        assertNull(delivery.get(loser.key)?.courierId)
+        assertEquals(setOf(winner), missionIds(rider))
+        assertStatus(rider, "AT_CAPACITY")
+        assertEquals(200, call("POST", "$missionsPath/$winner/accept", rider).statusCode())
+    }
+
+    @Test
+    fun duplicateClaimLeavesOneRecordedAssignment() {
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val admin = token(user(RoleCode.ADMIN))
+        val courier = profile(account)
+        val offer = newSharedOffer()
+        val path = "$missionsPath/${offer.id}"
+        val before = missions.findById(offer.id).orElseThrow().version
+
+        val first = client.sendAsync(request("POST", "$path/accept", rider), HttpResponse.BodyHandlers.ofString())
+        val duplicate = client.sendAsync(request("POST", "$path/accept", rider), HttpResponse.BodyHandlers.ofString())
+
+        val accepted = read(first.get(20, TimeUnit.SECONDS))
+        val replay = read(duplicate.get(20, TimeUnit.SECONDS))
+        assertEquals(accepted["acceptedAt"], replay["acceptedAt"])
+        assertStoredAcceptance(offer.id, courier.id, before + 1, rider, admin, replay)
+    }
+
+    @Test
+    fun riderReadRecoversAnAcceptanceWhoseResponseTimesOutAfterCommit() {
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val admin = token(user(RoleCode.ADMIN))
+        val courier = profile(account)
+        val offer = newSharedOffer()
+        val path = "$missionsPath/${offer.id}"
+        val before = missions.findById(offer.id).orElseThrow().version
+        val committed = CompletableFuture<Int>()
+        val finish = CountDownLatch(1)
+        val delayedResponse = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        delayedResponse.createContext("/accept") { exchange ->
+            try {
+                committed.complete(call("POST", "$path/accept", rider).statusCode())
+                finish.await(20, TimeUnit.SECONDS)
+            } catch (failure: Exception) {
+                committed.completeExceptionally(failure)
+            } finally {
+                exchange.close()
+            }
+        }
+        delayedResponse.start()
+
+        try {
+            val request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:${delayedResponse.address.port}/accept"))
+                .POST(HttpRequest.BodyPublishers.noBody()).build()
+            val pending = client.sendAsync(request, HttpResponse.BodyHandlers.discarding())
+            assertEquals(200, committed.get(20, TimeUnit.SECONDS))
+            assertFailsWith<TimeoutException> { pending.get(50, TimeUnit.MILLISECONDS) }
+            val recovered = read(call("GET", path, rider))
+            assertStoredAcceptance(offer.id, courier.id, before + 1, rider, admin, recovered)
+        } finally {
+            finish.countDown()
+            delayedResponse.stop(0)
+        }
+    }
+
+    @Test
+    fun simultaneousClaimsProduceOneOwnerAndHideTheOfferFromTheOtherRider() {
+        val firstAccount = user(RoleCode.COURIER)
+        val secondAccount = user(RoleCode.COURIER)
+        val profileBySession = mapOf(token(firstAccount) to profile(firstAccount), token(secondAccount) to profile(secondAccount))
+        val admin = token(user(RoleCode.ADMIN))
+        val missionId = newSharedOffer().id
+        val before = missions.findById(missionId).orElseThrow().version
+        val path = "$missionsPath/$missionId"
+        for (rider in profileBySession.keys) {
+            assertTrue(missionId in missionIds(rider))
+            val preview = read(call("GET", path, rider))
+            assertEquals("OFFERED_TO_COURIER", preview["status"].asText())
+            assertTrue(preview["homeDestination"].isNull)
+        }
+
+        val replies = profileBySession.keys.associateWith { rider ->
+            client.sendAsync(request("POST", "$path/accept", rider), HttpResponse.BodyHandlers.ofString())
+        }.mapValues { (_, reply) -> reply.get(20, TimeUnit.SECONDS) }
+        assertEquals(listOf(200, 400), replies.values.map { it.statusCode() }.sorted())
+        val claimingRider = replies.entries.single { it.value.statusCode() == 200 }.key
+        val otherRider = replies.entries.single { it.value.statusCode() == 400 }.key
+        val accepted = read(replies.getValue(claimingRider))
+        assertStoredAcceptance(missionId, profileBySession.getValue(claimingRider).id, before + 1, claimingRider, admin, accepted)
+        assertTrue(missionId in missionIds(claimingRider))
+        assertTrue(missionId !in missionIds(otherRider))
+        assertEquals(403, call("GET", path, otherRider).statusCode())
+        assertRejected("invalid_mission_transition", call("POST", "$path/accept", otherRider))
+    }
+
+    @Test
+    fun sharedDeclineIsPersistedForOneRiderAndAllowsAnotherToAccept() {
+        val firstAccount = user(RoleCode.COURIER)
+        val firstCourier = profile(firstAccount)
+        val secondAccount = user(RoleCode.COURIER)
+        val secondCourier = profile(secondAccount)
+        val firstRider = token(firstAccount)
+        val secondRider = token(secondAccount)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newSharedOffer()
+        val path = "$missionsPath/${mission.id}"
+        val offerAttempt = offerAttempt(mission.id, firstRider)
+        val before = missions.findById(mission.id).orElseThrow()
+        assertEquals(offerAttempt, offerAttempt(mission.id, secondRider))
+        assertTrue(mission.id in missionIds(firstRider))
+
+        val body = mapOf("offerAttempt" to offerAttempt)
+        assertEquals(401, call("POST", "$path/decline", body = body).statusCode())
+        assertEquals(403, decline(mission.id, token(user(RoleCode.CUSTOMER)), offerAttempt))
+        assertEquals(403, decline(mission.id, admin, offerAttempt))
+        val requests = List(2) {
+            client.sendAsync(request("POST", "$path/decline", firstRider, body), HttpResponse.BodyHandlers.ofString())
+        }
+        assertEquals(listOf(204, 204), requests.map { it.get(20, TimeUnit.SECONDS).statusCode() })
+        assertEquals(1, declineCount(mission.id, offerAttempt, firstCourier.id))
+        val stillOffered = missions.findById(mission.id).orElseThrow()
+        assertEquals(before.version, stillOffered.version)
+        assertEquals(DeliveryMissionRecordStatus.OFFERED_TO_COURIER, stillOffered.status)
+        assertNull(stillOffered.courierId)
+
+        val reopenedSession = token(users.findById(requireNotNull(firstAccount.id)).orElseThrow())
+        assertTrue(mission.id !in missionIds(reopenedSession))
+        assertEquals(403, call("GET", path, reopenedSession).statusCode())
+        assertRejected("offer_declined", call("POST", "$path/accept", reopenedSession))
+        assertTrue(mission.id in missionIds(secondRider))
+        val accepted = read(call("POST", "$path/accept", secondRider))
+        assertStoredAcceptance(mission.id, secondCourier.id, before.version + 1, secondRider, admin, accepted)
+        assertEquals(409, decline(mission.id, secondRider, offerAttempt))
+        assertEquals(0, declineCount(mission.id, offerAttempt, secondCourier.id))
+        assertEquals(204, decline(mission.id, reopenedSession, offerAttempt))
+        assertStoredAcceptance(mission.id, secondCourier.id, before.version + 1, secondRider, admin, accepted)
+    }
+
+    @Test
+    fun targetedDeclineRequeuesPackedPaidWorkForDispatchWithoutMovingTheParcel() {
+        val firstAccount = user(RoleCode.COURIER)
+        val firstCourier = profile(firstAccount)
+        val nextAccount = user(RoleCode.COURIER)
+        val nextCourier = profile(nextAccount)
+        val firstRider = token(firstAccount)
+        val nextRider = token(nextAccount)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission(packed = true)
+        val dispatchPath = "$operationsPath/${mission.id}"
+        val orderBefore = orders.findById(mission.orderId).orElseThrow()
+        val parcelId = requireNotNull(mission.merchantSubOrderId)
+        val parcelBefore = subOrders.findById(parcelId).orElseThrow()
+        read(call("POST", "$dispatchPath/assign", admin, mapOf("courierId" to firstCourier.id)))
+        read(call("POST", "$dispatchPath/offer", admin))
+        val offerAttempt = offerAttempt(mission.id, firstRider)
+        assertEquals(409, decline(mission.id, nextRider, offerAttempt))
+        assertEquals(0, declineCount(mission.id, offerAttempt, nextCourier.id))
+        assertEquals(offerAttempt, offerAttempt(mission.id, firstRider))
+
+        assertEquals(204, decline(mission.id, firstRider, offerAttempt))
+        assertEquals(204, decline(mission.id, firstRider, offerAttempt))
+        assertEquals(1, declineCount(mission.id, offerAttempt, firstCourier.id))
+        assertTrue(mission.id !in missionIds(firstRider))
+        val requeued = read(call("GET", dispatchPath, admin))
+        assertEquals("CREATED", requeued["status"].asText())
+        assertTrue(requeued["courierId"].isNull)
+        assertTrue(requeued["assignedAt"].isNull)
+        assertTrue(requeued["acceptedAt"].isNull)
+        assertTrue(requeued["offerAttempt"].isNull)
+        assertTrue(requeued["pickupAt"].isNull)
+        assertTrue(requeued["pickupProofMetadata"].isNull)
+        assertTrue(requeued["relayDepositedAt"].isNull)
+        assertTrue(requeued["deliveredAt"].isNull)
+        assertEquals(parcelId, requeued["merchantSubOrderId"].asText())
+
+        val orderAfter = orders.findById(mission.orderId).orElseThrow()
+        assertEquals(orderBefore.version, orderAfter.version)
+        assertEquals(orderBefore.paymentReference, orderAfter.paymentReference)
+        assertEquals(PaymentValidationStatus.Validated, orderAfter.paymentStatus)
+        assertEquals(CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT, orderAfter.orderStatus)
+        assertEquals(orderBefore.totalCfa, orderAfter.totalCfa)
+        val parcelAfter = subOrders.findById(parcelId).orElseThrow()
+        assertEquals(parcelBefore.version, parcelAfter.version)
+        assertEquals(MerchantSubOrderStatus.PACKED_READY, parcelAfter.status)
+        assertEquals(parcelBefore.packageCount, parcelAfter.packageCount)
+        assertNull(parcelAfter.handedToCourierAt)
+
+        read(call("POST", "$dispatchPath/assign", admin, mapOf("courierId" to nextCourier.id)))
+        read(call("POST", "$dispatchPath/offer", admin))
+        val nextAttempt = offerAttempt(mission.id, nextRider)
+        assertTrue(nextAttempt > offerAttempt)
+        assertEquals(409, decline(mission.id, nextRider, offerAttempt))
+        assertEquals(204, decline(mission.id, firstRider, offerAttempt))
+        assertEquals(nextAttempt, offerAttempt(mission.id, nextRider))
+        val accepted = read(call("POST", "$missionsPath/${mission.id}/accept", nextRider))
+        assertEquals(nextCourier.id, accepted["courierId"].asText())
+    }
+
+    @Test
+    fun expiredOfferRejectsNewDeclinesAndAReofferIsVisibleToTheOriginalDecliner() {
+        val originalAccount = user(RoleCode.COURIER)
+        val originalCourier = profile(originalAccount)
+        val otherAccount = user(RoleCode.COURIER)
+        val otherCourier = profile(otherAccount)
+        val originalRider = token(originalAccount)
+        val otherRider = token(otherAccount)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newSharedOffer()
+        val dispatchPath = "$operationsPath/${mission.id}"
+        val firstAttempt = offerAttempt(mission.id, originalRider)
+        assertEquals(204, decline(mission.id, originalRider, firstAttempt))
+
+        val stale = missions.findById(mission.id).orElseThrow()
+        stale.updatedAt = Instant.now().minus(Duration.ofMinutes(21))
+        missions.saveAndFlush(stale)
+        val expired = read(call("POST", "$operationsPath/expire-stale", admin, mapOf(
+            "evaluatedAt" to Instant.now().toString(), "offerTimeoutMinutes" to 20,
+            "pickupTimeoutMinutes" to 1440, "limit" to 200,
+        )))
+        assertTrue(expired.any { it["id"].asText() == mission.id && it["status"].asText() == "PROBLEM_REPORTED" })
+        assertEquals(409, decline(mission.id, otherRider, firstAttempt))
+        assertEquals(0, declineCount(mission.id, firstAttempt, otherCourier.id))
+        val requeued = read(call("POST", "$dispatchPath/resolve-problem", admin, mapOf(
+            "action" to "REQUEUE_FOR_DISPATCH", "reason" to "Reoffer expired fixture",
+            "replacementCourierId" to originalCourier.id,
+        )))
+        assertEquals("CREATED", requeued["status"].asText())
+        read(call("POST", "$dispatchPath/offer", admin))
+        val laterAttempt = offerAttempt(mission.id, originalRider)
+        assertTrue(laterAttempt > firstAttempt)
+        assertEquals(204, decline(mission.id, originalRider, firstAttempt))
+        assertEquals(0, declineCount(mission.id, laterAttempt, originalCourier.id))
+        assertTrue(mission.id in missionIds(originalRider))
+        val accepted = read(call("POST", "$missionsPath/${mission.id}/accept", originalRider))
+        assertEquals(originalCourier.id, accepted["courierId"].asText())
+    }
+
+    @Test
+    fun riderCancellationReturnsPackedPaidWorkToDispatchAndPreservesTheOrder() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val nextAccount = user(RoleCode.COURIER)
+        val nextCourier = profile(nextAccount)
+        val nextRider = token(nextAccount)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission(packed = true)
+        val orderBefore = orders.findById(mission.orderId).orElseThrow()
+        val customer = token(users.findById(orderBefore.customerId).orElseThrow())
+        val parcelId = requireNotNull(mission.merchantSubOrderId)
+        val parcelBefore = subOrders.findById(parcelId).orElseThrow()
+        val dispatchPath = "$operationsPath/${mission.id}"
+        val detailPath = "$missionsPath/${mission.id}"
+        val handoffPath = "/api/merchant/sub-orders/$parcelId/handoff"
+        val handoffBody = mapOf("merchantId" to parcelBefore.merchantId)
+        val trackingPath = "/api/delivery/tracking/${mission.deliveryCode}?orderId=${mission.orderId}"
+        val accepted = dispatchAndAccept(mission.id, admin, courier.id, rider)
+        val assignmentAttempt = accepted.path("assignmentAttempt").asLong(-1)
+        assertTrue(assignmentAttempt > 0)
+        assertEquals(assignmentAttempt, read(call("GET", detailPath, rider))["assignmentAttempt"].asLong())
+        assertEquals("ACCEPTED_BY_COURIER", read(call("GET", trackingPath, customer))["status"].asText())
+
+        val reason = "Vehicle unavailable before pickup"
+        val body = mapOf("assignmentAttempt" to assignmentAttempt, "reason" to " $reason ")
+        val receiptPath = "$detailPath/cancel?assignmentAttempt=$assignmentAttempt"
+        assertEquals(404, call("GET", receiptPath, rider).statusCode())
+        assertEquals(401, call("POST", "$detailPath/cancel", body = body).statusCode())
+        assertEquals(403, call("POST", "$detailPath/cancel", admin, body).statusCode())
+        assertEquals(403, call("POST", "$detailPath/cancel", customer, body).statusCode())
+        assertEquals(403, call("POST", "$dispatchPath/cancel", rider, mapOf("reason" to reason)).statusCode())
+        assertEquals(400, call("POST", "$detailPath/cancel", rider, body + ("reason" to " ")).statusCode())
+        assertEquals(400, call("POST", "$detailPath/cancel", rider, body + ("assignmentAttempt" to -1)).statusCode())
+        assertEquals(400, call("POST", "$detailPath/cancel", rider, mapOf("reason" to reason)).statusCode())
+        assertReleaseUnavailable(call("POST", "$detailPath/cancel", nextRider, body))
+        assertTrue(mission.id in missionIds(rider))
+
+        val requests = List(2) {
+            client.sendAsync(request("POST", "$detailPath/cancel", rider, body), HttpResponse.BodyHandlers.ofString())
+        }
+        assertEquals(listOf(204, 204), requests.map { it.get(20, TimeUnit.SECONDS).statusCode() })
+        assertEquals(204, call("GET", receiptPath, rider).statusCode())
+        assertEquals(404, call("GET", receiptPath, nextRider).statusCode())
+        assertEquals(403, call("GET", "$dispatchPath/admin-actions", rider).statusCode())
+        val release = releaseAudit(mission.id, admin).single()
+        assertEquals(account.id, release["actorUserId"].asText())
+        assertEquals(reason, release["reason"].asText())
+        assertEquals("ACCEPTED_BY_COURIER", release["beforeValue"].asText())
+        assertEquals("CREATED", release["afterValue"].asText())
+        assertTrue(mission.id !in missionIds(rider))
+        assertEquals(403, call("GET", detailPath, rider).statusCode())
+        assertRejected("courier_scope_mismatch", call("POST", "$detailPath/pickup/complete", rider,
+            mapOf("proofMetadata" to "Late pickup fixture")))
+        val prematureHandoff = call("POST", handoffPath, admin, handoffBody)
+        assertEquals(409, prematureHandoff.statusCode())
+        assertEquals("merchant_handoff_custody_required", json.readTree(prematureHandoff.body())["code"].asText())
+        val requeued = read(call("GET", dispatchPath, admin))
+        assertEquals("CREATED", requeued["status"].asText())
+        for (field in listOf("courierId", "assignedAt", "acceptedAt", "pickupAt", "pickupProofMetadata", "relayDepositedAt", "deliveredAt")) {
+            assertTrue(requeued.path(field).isNull, field)
+        }
+        assertFalse(requeued.hasNonNull("assignmentAttempt"))
+        assertEquals(parcelId, requeued["merchantSubOrderId"].asText())
+        val tracking = read(call("GET", trackingPath, customer))
+        assertEquals("CREATED", tracking["status"].asText())
+        assertFalse(tracking["courierAssigned"].asBoolean())
+        assertFalse(tracking["terminal"].asBoolean())
+
+        val orderAfter = orders.findById(mission.orderId).orElseThrow()
+        assertEquals(orderBefore.version, orderAfter.version)
+        assertEquals(CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT, orderAfter.orderStatus)
+        assertEquals(PaymentValidationStatus.Validated, orderAfter.paymentStatus)
+        assertEquals(orderBefore.totalCfa, orderAfter.totalCfa)
+        val parcelAfter = subOrders.findById(parcelId).orElseThrow()
+        assertEquals(parcelBefore.version, parcelAfter.version)
+        assertEquals(MerchantSubOrderStatus.PACKED_READY, parcelAfter.status)
+        assertEquals(parcelBefore.packageCount, parcelAfter.packageCount)
+        assertNull(parcelAfter.handedToCourierAt)
+
+        val nextAssignment = dispatchAndAccept(mission.id, admin, nextCourier.id, nextRider)
+        assertTrue(nextAssignment["assignmentAttempt"].asLong() > assignmentAttempt)
+        assertEquals(nextCourier.id, nextAssignment["courierId"].asText())
+        assertEquals("ACCEPTED_BY_COURIER", read(call("GET", trackingPath, customer))["status"].asText())
+        val pickedUp = read(call("POST", "$detailPath/pickup/complete", nextRider,
+            mapOf("proofMetadata" to "Replacement rider collected the fixture parcel")))
+        assertEquals("PICKED_UP_FROM_SELLER", pickedUp["status"].asText())
+        assertEquals(nextCourier.id, pickedUp["courierId"].asText())
+        val handoff = read(call("POST", handoffPath, admin, handoffBody))
+        assertEquals("HANDED_TO_COURIER", handoff["status"].asText())
+        assertEquals(pickedUp["pickupAt"], handoff["handedToCourierAt"])
+    }
+
+    @Test
+    fun pickupWinningTheMissionLockKeepsTheRecordedCourierAndProof() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission(packed = true)
+        val detailPath = "$missionsPath/${mission.id}"
+        val dispatchPath = "$operationsPath/${mission.id}"
+        val accepted = dispatchAndAccept(mission.id, admin, courier.id, rider)
+        val attempt = accepted["assignmentAttempt"].asLong()
+        val pickupKey = "fixture-pickup-${mission.id}"
+        val proof = "Fixture parcel received from merchant"
+        lateinit var cancellation: CompletableFuture<HttpResponse<String>>
+
+        TransactionTemplate(transactions).executeWithoutResult {
+            val pickup = delivery.transitionIdempotent(
+                missionId = mission.id, actorId = requireNotNull(account.id),
+                event = DeliveryMissionEvent.CourierPicksUpFromSeller, idempotencyKey = pickupKey, proof = proof,
+            )
+            assertTrue(pickup is DeliveryMissionServiceResult.Success)
+            cancellation = client.sendAsync(
+                request("POST", "$detailPath/cancel", rider, mapOf("assignmentAttempt" to attempt, "reason" to "Late release")),
+                HttpResponse.BodyHandlers.ofString(),
+            )
+            awaitRowLockWait("delivery_missions")
+        }
+
+        assertReleaseUnavailable(cancellation.get(20, TimeUnit.SECONDS))
+        assertTrue(releaseAudit(mission.id, admin).isEmpty())
+        val replay = read(call("POST", "$detailPath/pickup/complete", rider,
+            mapOf("proofMetadata" to proof, "idempotencyKey" to pickupKey)))
+        assertEquals("PICKED_UP_FROM_SELLER", replay["status"].asText())
+        assertEquals(proof, replay["pickupProofMetadata"].asText())
+        assertEquals(account.id, replay["pickupProofActorId"].asText())
+        assertEquals(courier.id, replay["courierId"].asText())
+        val problem = read(call("POST", "$detailPath/problem", rider, mapOf("reason" to "Fixture vehicle issue after pickup")))
+        assertEquals("PROBLEM_REPORTED", problem["status"].asText())
+        assertRejected("mission_already_in_custody", call("POST", "$dispatchPath/resolve-problem", admin, mapOf(
+            "action" to "REQUEUE_FOR_DISPATCH", "reason" to "Fixture attempt to redispatch during custody",
+        )))
+        val stored = read(call("GET", dispatchPath, admin))
+        assertEquals(courier.id, stored["courierId"].asText())
+        assertEquals(replay["pickupAt"], stored["pickupAt"])
+        assertEquals(replay["pickupProofActorId"], stored["pickupProofActorId"])
+        assertEquals(replay["pickupProofMetadata"], stored["pickupProofMetadata"])
+    }
+
+    @Test
+    fun legacyReportedMerchantCustodyStillBlocksRiderReleaseBeforeProof() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission(packed = true)
+        val parcelId = requireNotNull(mission.merchantSubOrderId)
+        val merchantId = subOrders.findById(parcelId).orElseThrow().merchantId
+        val accepted = dispatchAndAccept(mission.id, admin, courier.id, rider)
+        val handoffPath = "/api/merchant/sub-orders/$parcelId/handoff"
+        assertEquals(409, call("POST", handoffPath, admin, mapOf("merchantId" to merchantId)).statusCode())
+        val legacy = subOrders.findById(parcelId).orElseThrow()
+        val reportedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+        legacy.status = MerchantSubOrderStatus.HANDED_TO_COURIER
+        legacy.handedToCourierAt = reportedAt
+        subOrders.saveAndFlush(legacy)
+        val handoff = read(call("GET", "$handoffPath?merchantId=$merchantId", admin))
+        assertEquals("UNAVAILABLE", handoff["state"].asText())
+        assertEquals("CUSTODY_UNVERIFIED", handoff["reasonCode"].asText())
+        val riderDetail = read(call("GET", "$missionsPath/${mission.id}", rider))
+        assertFalse(riderDetail.hasNonNull("assignmentAttempt"))
+        assertReleaseUnavailable(call("POST", "$missionsPath/${mission.id}/cancel", rider, mapOf(
+            "assignmentAttempt" to accepted["assignmentAttempt"].asLong(), "reason" to "Vehicle issue after handoff",
+        )))
+        val stored = read(call("GET", "$operationsPath/${mission.id}", admin))
+        assertEquals("ACCEPTED_BY_COURIER", stored["status"].asText())
+        assertEquals(courier.id, stored["courierId"].asText())
+        assertTrue(stored["pickupAt"].isNull)
+        val parcel = subOrders.findById(parcelId).orElseThrow()
+        assertEquals(MerchantSubOrderStatus.HANDED_TO_COURIER, parcel.status)
+        assertEquals(reportedAt, parcel.handedToCourierAt)
+        assertTrue(releaseAudit(mission.id, admin).isEmpty())
+        val replacement = profile(user(RoleCode.COURIER))
+        assertRejected("mission_not_reassignable", call("POST", "$operationsPath/${mission.id}/reassign", admin,
+            mapOf("courierId" to replacement.id)))
+        val problem = read(call("POST", "$missionsPath/${mission.id}/problem", rider,
+            mapOf("reason" to "Fixture problem after the vendor handoff")))
+        assertEquals("PROBLEM_REPORTED", problem["status"].asText())
+        assertRejected("mission_already_in_custody", call("POST", "$operationsPath/${mission.id}/resolve-problem", admin,
+            mapOf("action" to "REQUEUE_FOR_DISPATCH", "reason" to "Fixture handoff under review")))
+        assertEquals(courier.id, read(call("GET", "$operationsPath/${mission.id}", admin))["courierId"].asText())
+    }
+
+    @Test
+    fun releaseAfterLostResponseCanReplayWithoutChangingANewAcceptanceForTheSameRider() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission()
+        val path = "$missionsPath/${mission.id}/cancel"
+        val firstAssignment = dispatchAndAccept(mission.id, admin, courier.id, rider)
+        val firstAttempt = firstAssignment["assignmentAttempt"].asLong()
+        val body = mapOf("assignmentAttempt" to firstAttempt, "reason" to "Fixture interrupted cancellation")
+        val committed = CompletableFuture<Int>()
+        val finish = CountDownLatch(1)
+        val delayedResponse = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        delayedResponse.createContext("/cancel") { exchange ->
+            try {
+                committed.complete(call("POST", path, rider, body).statusCode())
+                finish.await(20, TimeUnit.SECONDS)
+            } catch (failure: Exception) {
+                committed.completeExceptionally(failure)
+            } finally {
+                exchange.close()
+            }
+        }
+        delayedResponse.start()
+
+        try {
+            val request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:${delayedResponse.address.port}/cancel"))
+                .POST(HttpRequest.BodyPublishers.noBody()).build()
+            val pending = client.sendAsync(request, HttpResponse.BodyHandlers.discarding())
+            assertEquals(204, committed.get(20, TimeUnit.SECONDS))
+            assertFailsWith<TimeoutException> { pending.get(50, TimeUnit.MILLISECONDS) }
+            pending.cancel(true)
+        } finally {
+            finish.countDown()
+            delayedResponse.stop(0)
+        }
+
+        assertTrue(mission.id !in missionIds(rider))
+        val requeued = missions.findById(mission.id).orElseThrow()
+        assertEquals(DeliveryMissionRecordStatus.CREATED, requeued.status)
+        assertEquals(204, call("GET", "$path?assignmentAttempt=$firstAttempt", rider).statusCode())
+        assertEquals(204, call("POST", path, rider, body).statusCode())
+        assertEquals(requeued.version, missions.findById(mission.id).orElseThrow().version)
+        val newAssignment = dispatchAndAccept(mission.id, admin, courier.id, rider)
+        assertTrue(newAssignment["assignmentAttempt"].asLong() > firstAttempt)
+        val newVersion = missions.findById(mission.id).orElseThrow().version
+        assertEquals(204, call("POST", path, rider, body).statusCode())
+        assertEquals(404, call("GET", "$path?assignmentAttempt=${newAssignment["assignmentAttempt"].asLong()}", rider).statusCode())
+        assertStoredAcceptance(mission.id, courier.id, newVersion, rider, admin, newAssignment)
+        assertEquals(1, releaseAudit(mission.id, admin).size)
+    }
+
+    @Test
+    fun droppedPickupAndExpiredSessionCanRecoverWithoutCrossingAReopenedAssignment() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission(packed = true)
+        val routePath = "$missionsPath/${mission.id}"
+        val pickupPath = "$routePath/pickup/complete"
+        val legacyPickupPath = "$operationsPath/${mission.id}/pickup"
+        val firstDeviceId = "first-${mission.id}"
+        fun signIn(deviceId: String) = requireNotNull(auth.issueTokensForExistingUser(
+            requireNotNull(account.id), account.provider, DeviceBinding(deviceId, AppSource.SEQUO_RIDER, null),
+        ))
+        val firstDevice = signIn(firstDeviceId)
+        val secondDevice = signIn("second-${mission.id}")
+        assertTrue(firstDevice.accessToken != secondDevice.accessToken)
+        dispatchAndAccept(mission.id, admin, courier.id, firstDevice.accessToken)
+        fun route(token: String) = read(call("GET", routePath, token))
+        fun proof(snapshot: JsonNode, key: String) = mapOf(
+            "expectedAssignmentAt" to snapshot["acceptedAt"].asText(),
+            "proofMetadata" to "Fixture physical pickup",
+            "receivedPackageCount" to 2,
+            "idempotencyKey" to key,
+        )
+        val firstAssignment = route(firstDevice.accessToken)
+        val staleProof = proof(firstAssignment, "first-pickup-${mission.id}")
+
+        fun interruptPickup(forward: Boolean, rider: String, request: Map<String, Any>): Int? {
+            val upstream = CompletableFuture<Int?>()
+            val finish = CountDownLatch(1)
+            val proxy = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            proxy.createContext("/pickup") { exchange ->
+                try {
+                    upstream.complete(if (forward) call("POST", pickupPath, rider, request).statusCode() else null)
+                    finish.await(20, TimeUnit.SECONDS)
+                } catch (failure: Exception) {
+                    upstream.completeExceptionally(failure)
+                } finally {
+                    exchange.close()
+                }
+            }
+            proxy.start()
+            try {
+                val requestToProxy = HttpRequest.newBuilder(URI.create("http://127.0.0.1:${proxy.address.port}/pickup"))
+                    .POST(HttpRequest.BodyPublishers.noBody()).build()
+                val pending = client.sendAsync(requestToProxy, HttpResponse.BodyHandlers.discarding())
+                val upstreamStatus = upstream.get(20, TimeUnit.SECONDS)
+                assertFailsWith<TimeoutException> { pending.get(50, TimeUnit.MILLISECONDS) }
+                pending.cancel(true)
+                return upstreamStatus
+            } finally {
+                finish.countDown()
+                proxy.stop(0)
+            }
+        }
+
+        assertNull(interruptPickup(false, firstDevice.accessToken, staleProof))
+        val expired = expiredJwt.generateAccessToken(requireNotNull(jwt.parseAccessToken(firstDevice.accessToken)))
+        assertEquals(401, call("GET", routePath, expired).statusCode())
+        assertEquals(401, call("POST", pickupPath, expired, staleProof).statusCode())
+        val renewed = read(call("POST", "/api/auth/refresh", body = mapOf(
+            "refreshToken" to firstDevice.refreshToken, "deviceId" to firstDeviceId,
+        )))["accessToken"].asText()
+        val afterFailedRequests = route(renewed)
+        assertEquals(firstAssignment["acceptedAt"], afterFailedRequests["acceptedAt"])
+        assertEquals("ACCEPTED_BY_COURIER", afterFailedRequests["status"].asText())
+        assertTrue(afterFailedRequests["pickupAt"].isNull)
+
+        assertEquals(204, call("POST", "$routePath/cancel", secondDevice.accessToken, mapOf(
+            "assignmentAttempt" to firstAssignment["assignmentAttempt"].asLong(), "reason" to "Fixture changed assignment",
+        )).statusCode())
+        dispatchAndAccept(mission.id, admin, courier.id, secondDevice.accessToken)
+        val current = route(secondDevice.accessToken)
+        assertTrue(current["acceptedAt"] != firstAssignment["acceptedAt"])
+        assertRejected("pickup_assignment_changed", call("POST", pickupPath, renewed, staleProof))
+        assertRejected("pickup_assignment_changed", call("POST", legacyPickupPath, renewed, staleProof - "receivedPackageCount"))
+        assertTrue(route(renewed)["pickupAt"].isNull)
+
+        val currentProof = proof(current, "current-pickup-${mission.id}")
+        assertEquals(200, interruptPickup(true, secondDevice.accessToken, currentProof))
+        val collected = route(renewed)
+        assertEquals("PICKED_UP_FROM_SELLER", collected["status"].asText())
+        assertTrue(collected["pickupAt"].isTextual)
+        assertEquals(collected["pickupAt"], read(call("POST", pickupPath, renewed, currentProof))["pickupAt"])
+        val legacyProof = currentProof - "expectedAssignmentAt" - "receivedPackageCount"
+        assertEquals(collected["pickupAt"], read(call("POST", legacyPickupPath, renewed, legacyProof))["pickupAt"])
+        assertEquals(1, jdbc.queryForObject("select count(*) from delivery_mission_idempotency_keys where mission_id=?",
+            Int::class.java, mission.id))
+    }
+
+    @Test
+    fun legacyAcceptedMissionCanBeReleasedWithoutAnEarlierOfferAttempt() {
+        val account = user(RoleCode.COURIER)
+        val legacyCourierId = requireNotNull(account.id)
+        couriers.saveAndFlush(CourierRecord(legacyCourierId, workforceType = "FREELANCER", vehicleType = "Moto"))
+        val rider = token(account)
+        val mission = newPaidMission()
+        val legacy = missions.findById(mission.id).orElseThrow()
+        val at = Instant.now()
+        legacy.courierId = legacyCourierId
+        legacy.assignedAt = at
+        legacy.acceptedAt = at
+        legacy.status = DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER
+        missions.saveAndFlush(legacy)
+
+        val path = "$missionsPath/${mission.id}"
+        val accepted = read(call("GET", path, rider))
+        assertEquals(0L, accepted.path("assignmentAttempt").asLong(-1))
+        val body = mapOf("assignmentAttempt" to 0, "reason" to "Legacy fixture release before pickup")
+        assertEquals(204, call("POST", "$path/cancel", rider, body).statusCode())
+        assertEquals(204, call("POST", "$path/cancel", rider, body).statusCode())
+        assertEquals(DeliveryMissionRecordStatus.CREATED, missions.findById(mission.id).orElseThrow().status)
+        assertTrue(mission.id !in missionIds(rider))
+        val admin = token(user(RoleCode.ADMIN))
+        val cancelled = read(call("POST", "$operationsPath/${mission.id}/cancel", admin,
+            mapOf("reason" to "Fixture operations cancellation")))
+        assertEquals("CANCELLED", cancelled["status"].asText())
+    }
+
+    @Test
+    fun reassignedOfferRejectsTheOldRiderBeforeAndAfterInPlaceReoffer() {
+        val firstAccount = user(RoleCode.COURIER)
+        val nextAccount = user(RoleCode.COURIER)
+        val firstProfile = profile(firstAccount)
+        val nextProfile = profile(nextAccount)
+        val originalRider = token(firstAccount)
+        val nextRider = token(nextAccount)
+        val admin = token(user(RoleCode.ADMIN))
+        val missionId = newPaidMission().id
+        val path = "$missionsPath/$missionId"
+        val dispatchPath = "$operationsPath/$missionId"
+        read(call("POST", "$dispatchPath/assign", admin, mapOf("courierId" to firstProfile.id)))
+        read(call("POST", "$dispatchPath/offer", admin))
+        assertTrue(missionId in missionIds(originalRider))
+
+        val reassigned = read(call("POST", "$dispatchPath/reassign", admin, mapOf("courierId" to nextProfile.id)))
+        assertEquals("CREATED", reassigned["status"].asText())
+        assertRejected("invalid_mission_transition", call("POST", "$path/accept", originalRider))
+        read(call("POST", "$dispatchPath/offer", admin))
+        val before = missions.findById(missionId).orElseThrow()
+
+        assertRejected("courier_scope_mismatch", call("POST", "$path/accept", originalRider))
+        assertEquals(403, call("GET", path, originalRider).statusCode())
+        assertTrue(missionId !in missionIds(originalRider))
+        assertNull(missions.findById(missionId).orElseThrow().acceptedAt)
+        val accepted = read(call("POST", "$path/accept", nextRider))
+        assertStoredAcceptance(missionId, nextProfile.id, before.version + 1, nextRider, admin, accepted)
+    }
+
+    @Test
+    fun pendingClaimUsesWorkforceCommittedByOperationsBeforeItObtainsTheCourierLock() {
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val courier = profile(account)
+        val mission = newSharedOffer()
+        val path = "$missionsPath/${mission.id}"
+        assertTrue(mission.id in missionIds(rider))
+        lateinit var accepting: CompletableFuture<HttpResponse<String>>
+
+        TransactionTemplate(transactions).executeWithoutResult {
+            val edited = requireNotNull(couriers.lockForAdministration(courier.id))
+            edited.workforceType = "SEQUO_SALARIED"
+            couriers.saveAndFlush(edited)
+            accepting = client.sendAsync(request("POST", "$path/accept", rider), HttpResponse.BodyHandlers.ofString())
+            awaitRowLockWait("couriers")
+        }
+
+        assertRejected("courier_fleet_mismatch", accepting.get(20, TimeUnit.SECONDS))
+        val after = missions.findById(mission.id).orElseThrow()
+        assertNull(after.courierId)
+        assertNull(after.acceptedAt)
+        assertEquals(DeliveryMissionRecordStatus.OFFERED_TO_COURIER, after.status)
+        assertTrue(mission.id !in missionIds(rider))
+    }
+
+    private fun awaitRowLockWait(table: String) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
+        while (System.nanoTime() < deadline) {
+            val waiting = jdbc.queryForObject(
+                """SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS
+                    WHERE BLOCKER_ID IS NOT NULL AND LOWER(EXECUTING_STATEMENT) LIKE ?""",
+                Int::class.java, "%$table%",
+            ) ?: 0
+            if (waiting > 0) return
+            Thread.sleep(20)
+        }
+        error("The request did not reach the held $table row lock.")
+    }
+
+    private fun assertStoredAcceptance(
+        missionId: String,
+        courierId: String,
+        version: Long,
+        rider: String,
+        admin: String,
+        accepted: JsonNode,
+    ) {
+        val persisted = missions.findById(missionId).orElseThrow()
+        assertEquals(courierId, persisted.courierId)
+        assertEquals(DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER, persisted.status)
+        assertEquals(version, persisted.version)
+        val acceptedAt = requireNotNull(persisted.acceptedAt)
+        val assignedAt = requireNotNull(persisted.assignedAt)
+        val riderDetail = read(call("GET", "$missionsPath/$missionId", rider))
+        val dispatcherDetail = read(call("GET", "$operationsPath/$missionId", admin))
+        for (snapshot in listOf(accepted, riderDetail, dispatcherDetail)) {
+            assertEquals(courierId, snapshot["courierId"].asText())
+            assertEquals("ACCEPTED_BY_COURIER", snapshot["status"].asText())
+            assertEquals(acceptedAt, Instant.parse(snapshot["acceptedAt"].asText()))
+            assertEquals(assignedAt, Instant.parse(snapshot["assignedAt"].asText()))
+        }
+    }
+
+    @Test
+    fun unlinkedLegacyCourierRetainsAlreadyRecordedCustody() {
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val legacyId = requireNotNull(account.id)
+        couriers.saveAndFlush(CourierRecord(legacyId, workforceType = "FREELANCER", vehicleType = "Moto"))
+        val legacy = missions.findById(newPaidMission().id).orElseThrow()
+        val at = Instant.now()
+        legacy.courierId = legacyId
+        legacy.assignedAt = at
+        legacy.acceptedAt = at
+        legacy.pickupAt = at
+        legacy.status = DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER
+        missions.saveAndFlush(legacy)
+
+        val missionId = requireNotNull(legacy.id)
+        assertStatus(rider, "ACCOUNT_UNAVAILABLE")
+        assertEquals(setOf(missionId), missionIds(rider))
+        assertEquals("PICKED_UP_FROM_SELLER", read(call("GET", "$missionsPath/$missionId", rider))["status"].asText())
+        val delivered = read(call("POST", "$missionsPath/$missionId/delivery/complete", rider,
+            mapOf("proofMetadata" to "Fixture legacy delivery receipt", "idempotencyKey" to "delivery-$missionId")))
+        assertEquals("DELIVERED_TO_CUSTOMER", delivered["status"].asText())
+    }
+
+    private fun user(role: RoleCode): User = users.saveAndFlush(
+        User(email = "rider-eligibility-${UUID.randomUUID()}@fixture.invalid", roles = mutableSetOf(role)),
+    )
+
+    private fun token(user: User, signer: JwtService = jwt): String = signer.generateAccessToken(
+        UserSession(requireNotNull(user.id), user.email, user.provider, user.roles, authorizationVersion = user.authorizationVersion),
+    )
+
+    private fun profile(account: User, workforce: String? = "FREELANCER", vehicle: String = "Moto"): CourierRecord =
+        couriers.saveAndFlush(CourierRecord("courier-${account.id}", userId = account.id, workforceType = workforce, vehicleType = vehicle))
+
+    private fun enroll(staff: String, account: User, workforce: DeliveryWorkforceType): String =
+        read(call("POST", "/api/admin/web/enrollment/couriers", staff, mapOf(
+            "userId" to account.id, "expectedUserUpdatedAt" to account.updatedAt.toString(),
+            "workforceType" to workforce.name, "vehicleType" to "Moto",
+            "reason" to "Approved local rider fixture", "idempotencyKey" to "enroll-${account.id}",
+        )))["operation"]["entityId"].asText()
+
+    private fun pause(admin: String, courierId: String) {
+        assertEquals(200, call("POST", "$operationsPath/couriers/pause", admin, mapOf(
+            "courierId" to courierId, "reason" to "Private fixture operations note",
+            "pausedUntil" to Instant.now().plusSeconds(1200).toString(),
+        )).statusCode())
+    }
+
+    private fun newPaidMission(packed: Boolean = false): DeliveryMissionSnapshot {
+        val customer = user(RoleCode.CUSTOMER)
+        val orderId = "availability-${UUID.randomUUID()}"
+        val at = Instant.now()
+        orders.saveAndFlush(CustomerOrderRecord(
+            id = orderId, checkoutId = "$orderId-checkout", customerId = requireNotNull(customer.id),
+            serviceLevel = OrderServiceLevel.Regular, route = OrderRoute.FastDelivery,
+            fulfillmentPriority = FulfillmentPriority.Standard, requiresConsolidation = false,
+            customerFacingStatus = "Courier pickup pending.", itemSubtotalCfa = 2_000, deliveryFeeCfa = 400, totalCfa = 2_400,
+            paymentProvider = "fixture", paymentReference = "$orderId-payment", providerReference = null,
+            paymentStatus = PaymentValidationStatus.Validated, orderStatus = CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT,
+            createdAt = at, updatedAt = at,
+        ))
+        val parcelId = if (packed) {
+            val merchant = merchants.saveAndFlush(MerchantRecord("$orderId-merchant", name = "Fixture merchant"))
+            subOrders.saveAndFlush(MerchantSubOrder(
+                subOrderCode = "$orderId-packed", orderId = orderId, merchantId = merchant.id,
+                status = MerchantSubOrderStatus.PACKED_READY, packageCount = 2, packedReadyAt = at,
+            )).id
+        } else null
+        return delivery.create(CreateDeliveryMissionCommand(
+            deliveryCode = orderId, orderId = orderId, merchantSubOrderId = parcelId,
+            deliveryMode = DeliveryMissionRecordMode.STANDARD,
+            destinationType = DeliveryMissionRecordDestination.CUSTOMER_ADDRESS,
+        ))
+    }
+
+    private fun newSharedOffer(): DeliveryMissionSnapshot {
+        val mission = newPaidMission()
+        val result = delivery.transition(mission.id, "fixture-dispatch", DeliveryMissionEvent.OfferToCourier)
+        return (result as DeliveryMissionServiceResult.Success).mission
+    }
+
+    private fun assertStatus(rider: String, reason: String? = null) {
+        val response = call("GET", statusPath, rider)
+        val state = read(response)
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(""))
+        assertTrue(state.fieldNames().asSequence().all { it in setOf("canTakeNewWork", "reason") })
+        assertEquals(reason == null, state["canTakeNewWork"].asBoolean())
+        assertEquals(reason, state["reason"]?.takeUnless(JsonNode::isNull)?.asText())
+    }
+
+    private fun missionIds(rider: String): Set<String> =
+        read(call("GET", missionsPath, rider)).map { it["id"].asText() }.toSet()
+
+    private fun offerAttempt(missionId: String, rider: String): Long =
+        read(call("GET", "$missionsPath/$missionId", rider)).path("offerAttempt").asLong().also { assertTrue(it > 0) }
+
+    private fun dispatchAndAccept(missionId: String, admin: String, courierId: String, rider: String): JsonNode {
+        val dispatchPath = "$operationsPath/$missionId"
+        read(call("POST", "$dispatchPath/assign", admin, mapOf("courierId" to courierId)))
+        read(call("POST", "$dispatchPath/offer", admin))
+        return read(call("POST", "$missionsPath/$missionId/accept", rider))
+    }
+
+    private fun assertReleaseUnavailable(response: HttpResponse<String>) {
+        assertEquals(409, response.statusCode())
+        assertEquals("release_unavailable", json.readTree(response.body())["code"].asText())
+    }
+
+    private fun releaseAudit(missionId: String, admin: String): List<JsonNode> =
+        read(call("GET", "$operationsPath/$missionId/admin-actions", admin))
+            .filter { it["action"].asText() == "RIDER_RELEASE_ASSIGNMENT" }
+
+    private fun decline(missionId: String, rider: String, offerAttempt: Long): Int =
+        call("POST", "$missionsPath/$missionId/decline", rider, mapOf("offerAttempt" to offerAttempt)).statusCode()
+
+    private fun declineCount(missionId: String, offerAttempt: Long, courierId: String): Int? =
+        jdbc.queryForObject(
+            "select count(*) from delivery_offer_declines where mission_id = ? and offer_attempt = ? and courier_id = ?",
+            Int::class.java, missionId, offerAttempt, courierId,
+        )
+
+    private fun assertRejected(code: String, response: HttpResponse<String>) {
+        assertEquals(400, response.statusCode())
+        assertEquals(code, json.readTree(response.body())["code"].asText())
+    }
+
+    private fun read(response: HttpResponse<String>): JsonNode {
+        assertEquals(200, response.statusCode())
+        return json.readTree(response.body())
+    }
+
+    private fun call(method: String, path: String, token: String? = null, body: Map<String, Any?>? = null): HttpResponse<String> =
+        client.send(request(method, path, token, body), HttpResponse.BodyHandlers.ofString())
+
+    private fun request(method: String, path: String, token: String?, body: Map<String, Any?>? = null): HttpRequest {
+        val builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).timeout(Duration.ofSeconds(15))
+        token?.let { builder.header("Authorization", "Bearer $it") }
+        if (body != null) builder.header("Content-Type", "application/json")
+        val payload = if (body == null) HttpRequest.BodyPublishers.noBody() else HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))
+        return builder.method(method, payload).build()
+    }
+
+    private companion object {
+        const val missionsPath = "/api/rider/missions"
+        const val statusPath = "$missionsPath/availability"
+        const val operationsPath = "/api/delivery/missions"
+    }
+}

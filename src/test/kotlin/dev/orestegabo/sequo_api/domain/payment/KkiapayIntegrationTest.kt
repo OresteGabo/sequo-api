@@ -1,6 +1,9 @@
 package dev.orestegabo.sequo_api.domain.payment
 
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo.reference.HumanReference
+import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.catalog.*
 import dev.orestegabo.sequo_api.domain.commerce.*
@@ -15,7 +18,9 @@ import org.springframework.jdbc.core.JdbcTemplate
 import org.mockito.Mockito
 import java.net.URI
 import java.net.http.*
+import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CompletableFuture
 import java.util.UUID
 import kotlin.test.*
 
@@ -34,6 +39,9 @@ class KkiapayIntegrationTest @Autowired constructor(
     private val addresses: CustomerAddressRepository, private val orders: CustomerOrderRecordRepository,
     private val jdbc: JdbcTemplate, private val sessions: KkiapayCheckoutSessionRepository,
     private val providers: PaymentProviderConfigurationRepository,
+    private val memberships: MerchantMembershipRepository,
+    private val accountAuth: AuthService,
+    private val kkiapay: KkiapayConfiguration,
 ) {
     companion object {
         @JvmStatic @org.springframework.test.context.DynamicPropertySource
@@ -56,7 +64,7 @@ class KkiapayIntegrationTest @Autowired constructor(
     private val secret = "synthetic-webhook-secret-12345678901234567890"
 
     @Test fun sandboxPaymentsRequireOwnershipExactProviderEvidenceAndNeverAccrueRealFunds() {
-        providers.save(PaymentProviderConfigurationRecord("kkiapay", "KKiaPay", "TG", PaymentProviderReadiness.PLANNED))
+        prepareSandboxProvider()
         val user = users.save(User(email = "${UUID.randomUUID()}@fixture.invalid", provider = AuthProvider.EMAIL, status = UserStatus.ACTIVE))
         val userId = requireNotNull(user.id)
         val token = jwt.generateAccessToken(UserSession(userId, user.email, AuthProvider.EMAIL))
@@ -109,16 +117,29 @@ class KkiapayIntegrationTest @Autowired constructor(
         Mockito.`when`(gateway.verify("waiting")).thenReturn(proof("waiting", status = "PENDING"))
         assertEquals("PENDING", mapper.readTree(complete("waiting").body())["status"].asText())
         assertNull(orders.findByCheckoutId(id))
+        val merchantToken = jwt.generateAccessToken(UserSession("stock-checkout-fixture-vendor", null, AuthProvider.EMAIL,
+            setOf(RoleCode.MERCHANT_OWNER), setOf("demo-v1-shop-mode")))
+        val retired = call("PATCH", "/api/merchant/catalog/products/demo-v1-mode-98?merchantId=demo-v1-shop-mode", merchantToken,
+            """{"expectedRevision":0,"status":"INACTIVE","outOfStock":true}""")
+        assertEquals(200, retired.statusCode(), retired.body())
+        assertTrue(mapper.readTree(retired.body()).path("outOfStock").asBoolean())
+        assertEquals(404, call("GET", "/api/catalog/products/demo-v1-mode-98").statusCode())
         Mockito.`when`(gateway.verify("paid")).thenReturn(proof())
         // Webhook payload flags and amounts are ignored: only upstream evidence can settle the checkout.
         val webhook = call("POST", "/api/payments/kkiapay/webhook", body = """{"transactionId":"paid","amount":1,"isPaymentSucces":false,"partnerId":"forged"}""", webhookSecret = secret)
         assertEquals(200, webhook.statusCode(), webhook.body())
         val order = assertNotNull(orders.findByCheckoutId(id))
+        val orderResponse = call("GET", "/api/orders/${order.id}", token)
+        assertEquals(200, orderResponse.statusCode(), orderResponse.body())
+        val paidLine = mapper.readTree(orderResponse.body()).path("lines").single()
+        assertEquals(2, paidLine.path("quantity").asInt())
+        assertEquals(1000, paidLine.path("unitPriceCfa").asInt())
+        assertTrue(paidLine.path("outOfStock").isMissingNode)
         assertEquals(200, complete("paid").statusCode())
         assertEquals(1, orders.findByCustomerIdOrderByCreatedAtDesc(userId).size)
         assertEquals("sandbox:paid", sessions.findByCheckoutId(id)?.transactionId)
         assertEquals(0, jdbc.queryForObject("select count(*) from merchant_payout_accruals where order_id=?", Int::class.java, order.id))
-        assertEquals(1, jdbc.queryForObject("select count(*) from payment_transaction_claims where provider='kkiapay'", Int::class.java))
+        assertEquals(1, jdbc.queryForObject("select count(*) from payment_transaction_claims where provider='kkiapay' and checkout_id=?", Int::class.java, id))
         Mockito.`when`(gateway.verify("paid-twice")).thenReturn(proof("paid-twice"))
         assertEquals(409, complete("paid-twice").statusCode())
         assertTrue(call("GET", "/payments/kkiapay?token=$launchToken").body().contains("id=\"pay\" disabled"))
@@ -143,6 +164,161 @@ class KkiapayIntegrationTest @Autowired constructor(
         }
         assertEquals(1, mapper.readTree(call("GET", "/api/cart", token).body())["totalItems"].asInt())
     }
+    @Test
+    fun verifiedSandboxCallbackGivesEachShopExactlyItsPaidPart() {
+        prepareSandboxProvider()
+        val first = merchantBasketLine("tissus", "Synthetic fabric", 1200, 2, RoleCode.MERCHANT_OWNER)
+        val second = merchantBasketLine("tech", "Synthetic accessory", 1700, 3, RoleCode.MERCHANT_STAFF)
+        val lines = listOf(first, second)
+        val buyer = users.saveAndFlush(User(email = "mixed-${UUID.randomUUID()}@fixture.invalid"))
+        val buyerId = requireNotNull(buyer.id)
+        val buyerToken = jwt.generateAccessToken(accountAuth.accountSession(buyer))
+        val address = addresses.saveAndFlush(CustomerAddressRecord(
+            "address-${UUID.randomUUID()}", buyerId, CustomerAddressKind.HOME, "Fixture home", "Fixture recipient",
+            "+22890000000", "Lomé", latitude = 0.0, longitude = 0.01,
+        ))
+        lines.forEach { line ->
+            val result = call("PUT", "/api/cart/items", buyerToken,
+                """{"productId":"${line.productId}","quantity":${line.quantity}}""")
+            assertEquals(200, result.statusCode())
+        }
+        val quote = read("/api/cart/quote?addressId=${address.id}", buyerToken)
+        assertTrue(quote.path("testOrderAvailable").asBoolean())
+        assertEquals(7500, quote.path("productTotalCfa").asInt())
+        val checkedOut = call("POST", "/api/orders/checkouts", buyerToken,
+            """{"addressId":"${address.id}","quoteRevision":"${quote.path("revision").asText()}","paymentProvider":"kkiapay","testOrder":true}""")
+        assertEquals(202, checkedOut.statusCode())
+        val checkout = mapper.readTree(checkedOut.body())
+        val checkoutId = checkout.path("checkoutId").asText()
+        val amount = quote.path("totalCfa").asInt()
+        assertEquals(amount, checkout.path("totalCfa").asInt())
+        assertTrue(checkout.path("paymentSandbox").asBoolean())
+        val checkoutPath = "/api/orders/checkouts/$checkoutId"
+        assertEquals(200, call("POST", "$checkoutPath/kkiapay-session", buyerToken).statusCode())
+        val session = assertNotNull(sessions.findByCheckoutId(checkoutId))
+
+        fun queue(line: MerchantBasketLine) = read("/api/merchant/sub-orders?merchantId=${line.merchantId}", line.token)
+        fun noPaidOrder() {
+            assertNull(orders.findByCheckoutId(checkoutId))
+            assertEquals("AWAITING_WEBHOOK", read(checkoutPath, buyerToken).path("status").asText())
+            lines.forEach { assertTrue(queue(it).isEmpty) }
+        }
+        fun providerCallback(id: String) = call("POST", "/api/payments/kkiapay/webhook",
+            body = """{"transactionId":"$id","amount":1,"isPaymentSucces":false}""", webhookSecret = secret)
+        val observed = Instant.now()
+        fun stub(id: String, status: String, verifiedAmount: Int = amount) {
+            Mockito.`when`(gateway.verify(id)).thenReturn(KkiapayTransaction(id, status, verifiedAmount, session.id, observed, "mixx-tg"))
+        }
+        noPaidOrder()
+        for (status in listOf("PENDING", "FAILED", "EXPIRED")) {
+            val transactionId = "mixed-${status.lowercase()}"
+            stub(transactionId, status)
+            val callback = providerCallback(transactionId)
+            assertEquals(200, callback.statusCode())
+            assertEquals("PENDING", mapper.readTree(callback.body()).path("status").asText())
+            noPaidOrder()
+        }
+        stub("mixed-wrong-amount", "SUCCESS", amount + 1)
+        assertEquals(400, providerCallback("mixed-wrong-amount").statusCode())
+        noPaidOrder()
+
+        // The signed session is genuinely expired even though its signature is still valid.
+        session.expiresAt = observed.minusSeconds(1)
+        sessions.saveAndFlush(session)
+        val expiredToken = "${session.id}.${kkiapay.sign("kkiapay-launch:v1:${session.id}:${session.expiresAt.epochSecond}")}"
+        assertEquals(401, call("POST", "/api/payments/kkiapay/complete",
+            body = """{"token":"$expiredToken","transactionId":"mixed-expired-link"}""").statusCode())
+        Mockito.verify(gateway, Mockito.never()).verify("mixed-expired-link")
+        noPaidOrder()
+        assertEquals(200, call("POST", "$checkoutPath/kkiapay-session", buyerToken).statusCode())
+
+        stub("mixed-paid", "SUCCESS")
+        val attempts = (1..2).map { CompletableFuture.supplyAsync { providerCallback("mixed-paid") } }
+        attempts.map { it.join() }.forEach { assertEquals(200, it.statusCode()) }
+        assertEquals(200, providerCallback("mixed-paid").statusCode())
+        assertEquals("COMPLETED", read(checkoutPath, buyerToken).path("status").asText())
+        val paid = assertNotNull(orders.findByCheckoutId(checkoutId))
+        assertEquals(1, orders.findByCustomerIdOrderByCreatedAtDesc(buyerId).size)
+        val customerOrder = read("/api/orders/${paid.id}", buyerToken)
+        val order = customerOrder.path("order")
+        assertEquals(amount, order.path("totalCfa").asInt())
+        assertEquals(7500, order.path("itemSubtotalCfa").asInt())
+        assertEquals("Validated", order.path("paymentStatus").asText())
+        assertTrue(order.path("requiresConsolidation").asBoolean())
+        val parentReference = order.path("publicReference").asText()
+        assertTrue(HumanReference.isValid(parentReference, PublicReferenceKind.ORDER))
+        assertEquals(2, customerOrder.path("merchantSubOrders").size())
+        val paidParts = lines.associateWith { queue(it).single() }
+        assertEquals(2, paidParts.values.map { it.path("publicReference").asText() }.distinct().size)
+        for ((line, part) in paidParts) {
+            val partId = part.path("id").asText()
+            val paidLine = part.path("lines").single()
+            val subtotal = line.quantity * line.unitPriceCfa
+            assertEquals(paid.id, part.path("orderId").asText())
+            assertEquals(line.merchantId, part.path("merchantId").asText())
+            assertEquals(line.productId, paidLine.path("productId").asText())
+            assertEquals(line.name, paidLine.path("productName").asText())
+            assertEquals(line.quantity, paidLine.path("quantity").asInt())
+            assertEquals(line.unitPriceCfa, paidLine.path("unitPriceCfa").asInt())
+            assertEquals(subtotal, paidLine.path("lineTotalCfa").asInt())
+            assertEquals(subtotal, part.path("itemSubtotalCfa").asInt())
+            assertEquals(subtotal, part.path("commissionCfa").asInt() + part.path("merchantNetCfa").asInt())
+            assertEquals("Validated", part.path("orderPaymentStatus").asText())
+            assertEquals("MERCHANT_PENDING", part.path("status").asText())
+            assertTrue(HumanReference.isValid(part.path("publicReference").asText(), PublicReferenceKind.MERCHANT_ORDER))
+            assertEquals(parentReference, part.path("orderReference").asText())
+            assertTrue(HumanReference.isValid(part.path("merchantReference").asText(), PublicReferenceKind.MERCHANT))
+            val created = Instant.parse(part.path("createdAt").asText())
+            val alertUntil = Instant.parse(part.path("alertUntilAt").asText())
+            val deadline = Instant.parse(part.path("responseDeadlineAt").asText())
+            assertEquals(Duration.ofSeconds(60), Duration.between(created, alertUntil))
+            assertEquals(Duration.ofMinutes(15), Duration.between(created, deadline))
+            assertTrue(Instant.parse(part.path("serverNow").asText()) >= created)
+            val path = "/api/merchant/sub-orders/$partId"
+            assertEquals(part.path("publicReference"), read(path, line.token).path("publicReference"))
+            assertEquals(part.path("responseDeadlineAt"), read("$path/sla", line.token).path("sellerResponseDueAt"))
+            val other = lines.single { it != line }
+            assertEquals(403, call("GET", path, other.token).statusCode())
+            assertEquals(403, call("GET", "$path/sla", other.token).statusCode())
+            assertEquals(403, call("GET", "/api/merchant/sub-orders?merchantId=${line.merchantId}", other.token).statusCode())
+            assertEquals(part.path("id"), queue(line).single().path("id"))
+        }
+        assertEquals(2, jdbc.queryForObject("select count(*) from merchant_sub_orders where order_id=?", Int::class.java, paid.id))
+        assertEquals(1, jdbc.queryForObject("select count(*) from payment_transaction_claims where provider='kkiapay' and checkout_id=?", Int::class.java, checkoutId))
+        assertEquals(0, jdbc.queryForObject("select count(*) from merchant_payout_accruals where order_id=?", Int::class.java, paid.id))
+    }
+
+    private data class MerchantBasketLine(
+        val merchantId: String, val productId: String, val name: String,
+        val unitPriceCfa: Int, val quantity: Int, val token: String,
+    )
+
+    private fun merchantBasketLine(shop: String, title: String, priceCfa: Int, quantity: Int, role: RoleCode): MerchantBasketLine {
+        val merchantId = "demo-v1-shop-$shop"
+        val productId = "demo-v1-$shop-95"
+        merchants.saveAndFlush(MerchantRecord(merchantId, name = "Fixture $shop shop"))
+        products.saveAndFlush(ProductRecord(productId, merchantId, name = title, kind = CatalogProductKind.GenericSealedItem,
+            category = "fashion", basePriceCfa = priceCfa, imageUrl = "https://fixture.invalid/mixed.jpg"))
+        val merchant = users.saveAndFlush(User(email = "mixed-${UUID.randomUUID()}@fixture.invalid", roles = mutableSetOf(role)))
+        memberships.saveAndFlush(MerchantMembership(userId = requireNotNull(merchant.id), merchantId = merchantId, role = role))
+        return MerchantBasketLine(merchantId, productId, title, priceCfa, quantity,
+            jwt.generateAccessToken(accountAuth.accountSession(merchant)))
+    }
+
+    private fun prepareSandboxProvider() {
+        val provider = providers.findById("kkiapay").orElseGet {
+            PaymentProviderConfigurationRecord("kkiapay", "KKiaPay", "TG", PaymentProviderReadiness.PLANNED)
+        }
+        provider.readiness = PaymentProviderReadiness.PLANNED
+        providers.saveAndFlush(provider)
+    }
+
+    private fun read(path: String, token: String): JsonNode {
+        val response = call("GET", path, token)
+        assertEquals(200, response.statusCode())
+        return mapper.readTree(response.body())
+    }
+
     private fun call(method: String, path: String, token: String? = null, body: String? = null, webhookSecret: String? = null): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
         token?.let { request.header("Authorization", "Bearer $it") }

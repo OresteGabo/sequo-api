@@ -15,6 +15,16 @@ import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Instant
 
+enum class RiderUnavailableReason(internal val code: String, internal val message: String) {
+    ACCOUNT_UNAVAILABLE("courier_unavailable", "An active linked courier account is required for a new assignment."),
+    PAUSED("courier_paused", "Courier is paused and cannot receive delivery missions."),
+    WORKFORCE_UNSET("courier_workforce_unknown", "Review the courier workforce before assigning."),
+    VEHICLE_UNSUPPORTED("courier_vehicle_unknown", "A supported courier vehicle is required."),
+    AT_CAPACITY("courier_capacity_exhausted", "Courier already has an active mission."),
+}
+
+data class RiderWorkAvailability(val canTakeNewWork: Boolean, val reason: RiderUnavailableReason?)
+
 /** Shared by automated policy selection and explicit operator assignment. Capacity remains one. */
 @Service
 class CourierDispatchEligibility(
@@ -23,32 +33,43 @@ class CourierDispatchEligibility(
     private val missions: DeliveryMissionRepository,
     private val orders: CustomerOrderRecordRepository? = null,
 ) {
-    private val busy = setOf(DeliveryMissionRecordStatus.CREATED, DeliveryMissionRecordStatus.OFFERED_TO_COURIER,
+    internal val reservedStatuses = setOf(DeliveryMissionRecordStatus.CREATED, DeliveryMissionRecordStatus.OFFERED_TO_COURIER,
         DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER, DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER, DeliveryMissionRecordStatus.PROBLEM_REPORTED)
+
+    fun profileReason(courier: CourierRecord?, at: Instant = Instant.now()): RiderUnavailableReason? {
+        val user = courier?.userId?.let { users.findById(it).orElse(null) }
+        if (courier == null || courier.status != "ACTIVE" || user == null || !user.active || !user.status.canAuthenticate() || RoleCode.COURIER !in user.roles) {
+            return RiderUnavailableReason.ACCOUNT_UNAVAILABLE
+        }
+        if (availability.isPaused(courier.id, at)) return RiderUnavailableReason.PAUSED
+        if (courierWorkforce(courier.workforceType) == null) return RiderUnavailableReason.WORKFORCE_UNSET
+        if (DeliveryVehicleType.entries.none { it.name.equals(courier.vehicleType, true) }) return RiderUnavailableReason.VEHICLE_UNSUPPORTED
+        return null
+    }
 
     fun rejection(courier: CourierRecord?, missionId: String, at: Instant = Instant.now()): DeliveryMissionServiceResult.Rejected? {
         if (courier == null) return reject("courier_not_found", "Select an existing courier.")
-        val user = courier.userId?.let { users.findById(it).orElse(null) }
-        if (courier.status != "ACTIVE" || user == null || !user.active || !user.status.canAuthenticate() || RoleCode.COURIER !in user.roles) {
-            return reject("courier_unavailable", "An active linked courier account is required for a new assignment.")
-        }
+        profileReason(courier, at)?.let { return reject(it.code, it.message) }
         val order = missions.findById(missionId).orElse(null)?.let { orders?.findById(it.orderId)?.orElse(null) }
         if (order != null && dev.orestegabo.sequo_api.domain.testaccess.isNoFundsTestOrder(order.paymentReference) != dev.orestegabo.sequo_api.domain.testaccess.isSeededTestRider(courier.id))
             return reject("test_order_rider_boundary", "Test orders require seeded test riders; ordinary orders require ordinary riders.")
-        if (availability.isPaused(courier.id, at)) return reject("courier_paused", "Courier is paused and cannot receive delivery missions.")
-        if (courierWorkforce(courier.workforceType) == null) return reject("courier_workforce_unknown", "Review the courier workforce before assigning.")
-        if (DeliveryVehicleType.entries.none { it.name.equals(courier.vehicleType, true) }) return reject("courier_vehicle_unknown", "A supported courier vehicle is required.")
-        if (missions.countByCourierIdAndStatusInAndIdNot(courier.id, busy, missionId) != 0L) {
-            return reject("courier_capacity_exhausted", "Courier already has an active mission.")
+        if (missions.countByCourierIdAndStatusInAndIdNot(courier.id, reservedStatuses, missionId) != 0L) {
+            return RiderUnavailableReason.AT_CAPACITY.let { reject(it.code, it.message) }
         }
         return null
     }
 
+    fun matchesOpenOffer(courier: CourierRecord, mode: DeliveryMissionRecordMode, subscriberPriority: Boolean): Boolean =
+        DeliveryAssignmentPolicy().canAssign(mode.assignmentChannel(), subscriberPriority, configuredCourier(courier))
+
     fun candidate(courier: CourierRecord, missionId: String): AvailableCourier? {
         if (rejection(courier, missionId) != null) return null
-        return AvailableCourier(courier.id, requireNotNull(courierWorkforce(courier.workforceType)),
-            DeliveryVehicleType.entries.first { it.name.equals(courier.vehicleType, true) }, 1)
+        return configuredCourier(courier)
     }
+
+    private fun configuredCourier(courier: CourierRecord): AvailableCourier =
+        AvailableCourier(courier.id, requireNotNull(courierWorkforce(courier.workforceType)),
+            DeliveryVehicleType.entries.first { it.name.equals(courier.vehicleType, true) }, 1)
 
     private fun reject(code: String, message: String) = DeliveryMissionServiceResult.Rejected(code, message)
 }

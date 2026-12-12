@@ -7,6 +7,7 @@ import dev.orestegabo.sequo_api.domain.auth.hasRole
 import dev.orestegabo.sequo_api.domain.order.OrderDeliveryLifecycleService
 import java.time.Duration
 import java.time.Instant
+import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.security.core.Authentication
@@ -32,9 +33,17 @@ class DeliveryMissionController(
     private val relayParcels: dev.orestegabo.sequo_api.domain.relay.RelayParcelRecordRepository,
     private val assignments: GuardedDeliveryAssignmentService,
     private val administrativeAudit: DeliveryAdminAudit,
+    private val directProof: DirectDeliveryProofService,
 ) {
     data class AssignCourierRequest(val courierId: String, val reason: String? = null, val idempotencyKey: String? = null)
-    data class ProofRequest(val proofMetadata: String? = null, val deliveryPin: String? = null, val idempotencyKey: String? = null, val relayPointId: String? = null, val lockerCode: String? = null)
+    data class ProofRequest(
+        val proofMetadata: String? = null,
+        val deliveryPin: String? = null,
+        val idempotencyKey: String? = null,
+        val relayPointId: String? = null,
+        val lockerCode: String? = null,
+        val expectedAssignmentAt: Instant? = null,
+    )
     data class RelayReleaseRequest(val pickupCodeValidated: Boolean, val identityValidated: Boolean, val proofMetadata: String? = null, val idempotencyKey: String? = null)
     data class ProblemRequest(val reason: String, val idempotencyKey: String? = null)
     data class CreateDeliveryPinRequest(val rawPin: String, val expiresAt: Instant)
@@ -132,7 +141,11 @@ class DeliveryMissionController(
         } else {
             service.listForCourier(visibleCourierId, statuses)
         }
-        ResponseEntity.ok(missions)
+        val actor = requireNotNull(authentication)
+        val visible = if (actor.hasRole(RoleCode.COURIER) && !actor.hasAnyRole(RoleGroups.AdminOperations)) {
+            missions.filter { service.canReadAsRider(it, userId ?: actor.name) }
+        } else missions
+        ResponseEntity.ok(visible)
     }
 
     @GetMapping("/{missionId}")
@@ -140,9 +153,10 @@ class DeliveryMissionController(
         authentication: Authentication?,
         @AuthenticationPrincipal userId: String?,
         @PathVariable missionId: String,
-    ): ResponseEntity<Any> = missionReadRequired(authentication, userId) { actorId ->
+    ): ResponseEntity<Any> = missionReadRequired(authentication, userId) {
         val mission = service.get(missionId) ?: return@missionReadRequired ResponseEntity.notFound().build()
-        if (!canReadMission(requireNotNull(authentication), actorId, mission)) {
+        val actor = requireNotNull(authentication)
+        if (!canReadMission(actor, userId ?: actor.name, mission)) {
             return@missionReadRequired ResponseEntity.status(403).build()
         }
         ResponseEntity.ok(mission)
@@ -185,13 +199,14 @@ class DeliveryMissionController(
         ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(administrativeAudit.history("COURIER_AVAILABILITY", courierId))
     }
 
+    @Transactional
     @PostMapping("/{missionId}/delivery-pin")
     fun createDeliveryPin(
         authentication: Authentication?,
         @PathVariable missionId: String,
         @RequestBody request: CreateDeliveryPinRequest,
     ): ResponseEntity<Any> = adminOnly(authentication) {
-        val mission = service.get(missionId) ?: return@adminOnly ResponseEntity.notFound().build()
+        val mission = service.lockMissionForCustomerProof(missionId) ?: return@adminOnly ResponseEntity.notFound().build()
         if (mission.destinationType != DeliveryMissionRecordDestination.CUSTOMER_ADDRESS) {
             return@adminOnly ResponseEntity.badRequest().body(
                 ErrorResponse(
@@ -200,7 +215,12 @@ class DeliveryMissionController(
                 )
             )
         }
-        ResponseEntity.ok(
+        if (mission.deliveredAt != null || mission.status == DeliveryMissionRecordStatus.DELIVERED_TO_CUSTOMER ||
+            mission.status == DeliveryMissionRecordStatus.CANCELLED
+        ) return@adminOnly ResponseEntity.status(409).body(
+            ErrorResponse("delivery_pin_not_available", "This mission cannot receive a new delivery PIN.")
+        )
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
             pinService.create(
                 CreateDeliveryPinCommand(
                     deliveryMissionId = missionId,
@@ -258,7 +278,7 @@ class DeliveryMissionController(
         @AuthenticationPrincipal userId: String?,
         @PathVariable missionId: String,
     ): ResponseEntity<Any> = roleActorRequired(authentication, userId, setOf(RoleCode.COURIER)) {
-        service.transition(missionId, it, DeliveryMissionEvent.CourierAccepts).toResponse()
+        service.acceptForCourier(missionId, it, allowOpenOffer = false).toResponse()
     }
 
     @PostMapping("/{missionId}/pickup")
@@ -274,10 +294,10 @@ class DeliveryMissionController(
             event = DeliveryMissionEvent.CourierPicksUpFromSeller,
             idempotencyKey = request.idempotencyKey,
             proof = request.proofMetadata,
+            expectedAssignmentAt = request.expectedAssignmentAt,
         ).toResponse()
     }
 
-    @Transactional
     @PostMapping("/{missionId}/deliver")
     fun deliver(
         authentication: Authentication?,
@@ -285,37 +305,7 @@ class DeliveryMissionController(
         @PathVariable missionId: String,
         @RequestBody request: ProofRequest,
     ): ResponseEntity<Any> = roleActorRequired(authentication, userId, setOf(RoleCode.COURIER)) {
-        when (val locked = service.lockDelivery(missionId, it)) {
-            is DeliveryMissionServiceResult.Rejected -> return@roleActorRequired locked.toResponse()
-            is DeliveryMissionServiceResult.Success -> Unit
-        }
-        service.replayIdempotentOperation(
-            missionId = missionId,
-            actorId = it,
-            event = DeliveryMissionEvent.CourierDeliversToCustomer,
-            idempotencyKey = request.idempotencyKey,
-        )?.let { replayed -> return@roleActorRequired replayed.markOrderDelivered(actorUserId = it).toResponse() }
-        if (!request.deliveryPin.isNullOrBlank()) {
-            when (val validation = service.validateDirectDeliveryAttempt(missionId, it)) {
-                is DeliveryMissionServiceResult.Success -> Unit
-                is DeliveryMissionServiceResult.Rejected -> return@roleActorRequired validation.toResponse()
-            }
-        }
-        val pinValidated = request.deliveryPin?.takeIf(String::isNotBlank)?.let { rawPin ->
-            when (val result = pinService.verify(missionId, rawPin)) {
-                is DeliveryPinResult.Accepted -> true
-                is DeliveryPinResult.Rejected -> return@roleActorRequired result.toResponse()
-            }
-        } ?: false
-        val result = service.transitionIdempotent(
-            missionId = missionId,
-            actorId = it,
-            event = DeliveryMissionEvent.CourierDeliversToCustomer,
-            idempotencyKey = request.idempotencyKey,
-            proof = request.proofMetadata,
-            deliveryPinValidated = pinValidated,
-        )
-        result.markOrderDelivered(actorUserId = it).toResponse()
+        directProof.complete(missionId, it, request.deliveryPin, request.proofMetadata, request.idempotencyKey).toResponse()
     }
 
     @PostMapping("/{missionId}/relay-deposit")
@@ -358,6 +348,11 @@ class DeliveryMissionController(
     ): ResponseEntity<Any> = roleActorRequired(authentication, userId, RoleGroups.DeliveryProblemReporters) {
         if (requireNotNull(authentication).hasRole(RoleCode.RELAY_PARTNER) && !authentication.hasAnyRole(RoleGroups.AdminOperations) &&
             !relayMissionAllowed(authentication, missionId)) return@roleActorRequired ResponseEntity.status(403).build()
+        if (authentication.hasRole(RoleCode.COURIER) && !authentication.hasAnyRole(RoleGroups.AdminOperations)) {
+            return@roleActorRequired service.reportRiderProblem(
+                missionId, it, RiderDeliveryIncidentRequest(reason = request.reason, idempotencyKey = request.idempotencyKey),
+            ).toResponse()
+        }
         service.transitionIdempotent(
             missionId = missionId,
             actorId = it,
@@ -415,11 +410,11 @@ class DeliveryMissionController(
 
     private fun canReadMission(
         authentication: Authentication,
-        actorId: String?,
+        actorId: String,
         mission: DeliveryMissionSnapshot,
     ): Boolean =
         authentication.hasAnyRole(RoleGroups.AdminOperations) ||
-            (authentication.hasRole(RoleCode.COURIER) && actorId != null && mission.courierId != null && mission.courierId == service.courierIdForActor(actorId))
+            (authentication.hasRole(RoleCode.COURIER) && mission.courierId != null && service.canReadAsRider(mission, actorId))
 
     private fun DeliveryMissionServiceResult.markOrderDelivered(actorUserId: String): DeliveryMissionServiceResult {
         if (this is DeliveryMissionServiceResult.Success) {
@@ -434,9 +429,11 @@ class DeliveryMissionController(
 class RiderMissionController(
     private val service: DeliveryMissionService,
     private val relayFulfillment: dev.orestegabo.sequo_api.domain.relay.RelayFulfillmentService,
-    private val pinService: DeliveryPinService,
-    private val orderLifecycle: OrderDeliveryLifecycleService,
+    private val directProof: DirectDeliveryProofService,
 ) {
+    data class RiderDeclineRequest(val offerAttempt: Long)
+    data class RiderReleaseRequest(val reason: String? = null, val assignmentAttempt: Long? = null)
+
     data class RiderActionRequest(
         val proofMetadata: String? = null,
         val deliveryPin: String? = null,
@@ -444,14 +441,25 @@ class RiderMissionController(
         val idempotencyKey: String? = null,
         val relayPointId: String? = null,
         val lockerCode: String? = null,
+        val receivedPackageCount: Int? = null,
+        val expectedAssignmentAt: Instant? = null,
     )
 
     @GetMapping
     fun list(
         authentication: Authentication?,
         @AuthenticationPrincipal userId: String?,
+        @RequestParam(defaultValue = "false") summary: Boolean = false,
     ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
-        ResponseEntity.ok(service.listForRider(riderId))
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.listForRider(riderId, summary))
+    }
+
+    @GetMapping("/availability")
+    fun availability(
+        authentication: Authentication?,
+        @AuthenticationPrincipal userId: String?,
+    ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.riderWorkAvailability(riderId))
     }
 
     @GetMapping("/{missionId}")
@@ -461,11 +469,11 @@ class RiderMissionController(
         @PathVariable missionId: String,
     ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
         val mission = service.get(missionId) ?: return@riderOnly ResponseEntity.notFound().build()
-        val courierId = service.courierIdForActor(riderId) ?: return@riderOnly ResponseEntity.status(403).build()
-        if (!mission.visibleToRider(courierId)) {
+        if (!service.canReadAsRider(mission, riderId)) {
             return@riderOnly ResponseEntity.status(403).build()
         }
-        ResponseEntity.ok(service.riderRoute(mission, riderId))
+        ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(service.riderRoute(mission, riderId, includePickupContact = true))
     }
 
     @PostMapping("/{missionId}/accept")
@@ -475,6 +483,49 @@ class RiderMissionController(
         @PathVariable missionId: String,
     ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
         service.acceptForCourier(missionId, riderId).toResponse()
+    }
+
+    @PostMapping("/{missionId}/decline")
+    fun decline(
+        authentication: Authentication?,
+        @AuthenticationPrincipal userId: String?,
+        @PathVariable missionId: String,
+        @RequestBody request: RiderDeclineRequest,
+    ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
+        if (service.declineForCourier(missionId, riderId, request.offerAttempt)) {
+            ResponseEntity.noContent().build()
+        } else {
+            ResponseEntity.status(409).body(DeliveryMissionController.ErrorResponse("offer_unavailable", "This offer is no longer available."))
+        }
+    }
+
+    @PostMapping("/{missionId}/cancel")
+    fun cancel(
+        authentication: Authentication?,
+        @AuthenticationPrincipal userId: String?,
+        @PathVariable missionId: String,
+        @RequestBody request: RiderReleaseRequest,
+    ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
+        val reason = requireNotNull(request.reason) { "reason is required." }
+        val attempt = requireNotNull(request.assignmentAttempt) { "assignmentAttempt is required." }
+        if (service.releaseForRider(missionId, riderId, attempt, reason)) {
+            ResponseEntity.noContent().build()
+        } else {
+            ResponseEntity.status(409).body(
+                DeliveryMissionController.ErrorResponse("release_unavailable", "This assignment cannot be released.")
+            )
+        }
+    }
+
+    @GetMapping("/{missionId}/cancel")
+    fun cancellationReceipt(
+        authentication: Authentication?,
+        @AuthenticationPrincipal userId: String?,
+        @PathVariable missionId: String,
+        @RequestParam assignmentAttempt: Long,
+    ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
+        val status = if (service.hasRiderReleaseReceipt(missionId, riderId, assignmentAttempt)) 204 else 404
+        ResponseEntity.status(status).cacheControl(CacheControl.noStore()).build()
     }
 
     @PostMapping("/{missionId}/pickup/start")
@@ -499,6 +550,8 @@ class RiderMissionController(
             event = DeliveryMissionEvent.CourierPicksUpFromSeller,
             idempotencyKey = request.idempotencyKey,
             proof = request.proofMetadata,
+            receivedPackageCount = request.receivedPackageCount,
+            expectedAssignmentAt = request.expectedAssignmentAt,
         ).toResponse()
     }
 
@@ -511,7 +564,6 @@ class RiderMissionController(
         requireRiderMissionState(missionId, riderId, setOf(DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER))
     }
 
-    @Transactional
     @PostMapping("/{missionId}/delivery/complete")
     fun completeDelivery(
         authentication: Authentication?,
@@ -519,36 +571,7 @@ class RiderMissionController(
         @PathVariable missionId: String,
         @RequestBody request: RiderActionRequest,
     ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
-        when (val locked = service.lockDelivery(missionId, riderId)) {
-            is DeliveryMissionServiceResult.Rejected -> return@riderOnly locked.toResponse()
-            is DeliveryMissionServiceResult.Success -> Unit
-        }
-        service.replayIdempotentOperation(
-            missionId = missionId,
-            actorId = riderId,
-            event = DeliveryMissionEvent.CourierDeliversToCustomer,
-            idempotencyKey = request.idempotencyKey,
-        )?.let { replayed -> return@riderOnly replayed.markOrderDelivered(riderId).toResponse() }
-        if (!request.deliveryPin.isNullOrBlank()) {
-            when (val validation = service.validateDirectDeliveryAttempt(missionId, riderId)) {
-                is DeliveryMissionServiceResult.Success -> Unit
-                is DeliveryMissionServiceResult.Rejected -> return@riderOnly validation.toResponse()
-            }
-        }
-        val pinValidated = request.deliveryPin?.takeIf(String::isNotBlank)?.let { rawPin ->
-            when (val result = pinService.verify(missionId, rawPin)) {
-                is DeliveryPinResult.Accepted -> true
-                is DeliveryPinResult.Rejected -> return@riderOnly result.toResponse()
-            }
-        } ?: false
-        service.transitionIdempotent(
-            missionId = missionId,
-            actorId = riderId,
-            event = DeliveryMissionEvent.CourierDeliversToCustomer,
-            idempotencyKey = request.idempotencyKey,
-            proof = request.proofMetadata,
-            deliveryPinValidated = pinValidated,
-        ).markOrderDelivered(riderId).toResponse()
+        directProof.complete(missionId, riderId, request.deliveryPin, request.proofMetadata, request.idempotencyKey).toResponse()
     }
 
     @PostMapping("/{missionId}/relay-deposit")
@@ -566,15 +589,21 @@ class RiderMissionController(
         authentication: Authentication?,
         @AuthenticationPrincipal userId: String?,
         @PathVariable missionId: String,
-        @RequestBody request: RiderActionRequest,
+        @RequestBody request: RiderDeliveryIncidentRequest,
     ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
-        service.transitionIdempotent(
-            missionId = missionId,
-            actorId = riderId,
-            event = DeliveryMissionEvent.ReportProblem,
-            idempotencyKey = request.idempotencyKey,
-            problemReason = request.reason,
-        ).toResponse()
+        service.reportRiderProblem(missionId, riderId, request).toResponse()
+    }
+
+    @GetMapping("/{missionId}/problem")
+    fun problemReceipt(
+        authentication: Authentication?,
+        @AuthenticationPrincipal userId: String?,
+        @PathVariable missionId: String,
+        @RequestParam(required = false) idempotencyKey: String?,
+    ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
+        val receipt = service.riderIncidentReceipt(missionId, riderId, idempotencyKey)
+            ?: return@riderOnly ResponseEntity.notFound().build()
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(receipt)
     }
 
     private fun riderOnly(
@@ -601,16 +630,6 @@ class RiderMissionController(
         }
         return ResponseEntity.ok(mission)
     }
-
-    private fun DeliveryMissionSnapshot.visibleToRider(riderId: String): Boolean =
-        courierId == riderId || (courierId == null && status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER)
-
-    private fun DeliveryMissionServiceResult.markOrderDelivered(actorUserId: String): DeliveryMissionServiceResult {
-        if (this is DeliveryMissionServiceResult.Success) {
-            orderLifecycle.markDeliveredFromMission(mission, actorUserId)
-        }
-        return this
-    }
 }
 
 private fun DeliveryMissionServiceResult.toResponse(): ResponseEntity<Any> =
@@ -618,6 +637,3 @@ private fun DeliveryMissionServiceResult.toResponse(): ResponseEntity<Any> =
         is DeliveryMissionServiceResult.Success -> ResponseEntity.ok(mission)
         is DeliveryMissionServiceResult.Rejected -> ResponseEntity.badRequest().body(DeliveryMissionController.ErrorResponse(code, message))
     }
-
-private fun DeliveryPinResult.Rejected.toResponse(): ResponseEntity<Any> =
-    ResponseEntity.badRequest().body(DeliveryMissionController.ErrorResponse(code, message))

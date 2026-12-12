@@ -7,7 +7,10 @@ import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.bargaining.BargainingPolicy
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
+import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
+import dev.orestegabo.sequo_api.domain.catalog.CatalogUnavailabilityCode
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.notification.BargainingWorkflowNotifications
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -16,11 +19,30 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.HttpStatus
 import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.server.ResponseStatusException
 
 data class NegotiatedCartPrice(val unitPriceCfa: Int, val expiresAt: Instant)
 class BargainingRetryConflict : RuntimeException("Negotiation changed or the retry key was already used. Refresh before retrying.")
+internal class BargainingUnavailable : RuntimeException("This product does not accept bargaining.")
+internal class BargainingInvalidOffer : RuntimeException("This offer does not meet the current bargaining requirements.")
+internal class BargainingOfferStale : RuntimeException("The offer changed. Refresh before responding.")
+
+private fun ProductRecord.bargainingMinimumCfa(): Int = maxOf(1, bargainFloorCfa ?: 1)
+
+private fun ProductRecord.acceptsBargainAmount(amount: Int?): Boolean =
+    amount != null && amount >= bargainingMinimumCfa() && basePriceCfa?.let { amount < it } == true
+
+private fun ProductRecord.hasBargainingPriceRange(): Boolean =
+    acceptsBargainAmount(bargainingMinimumCfa())
+
+private fun ProductRecord.hasBargainingEnabled(): Boolean =
+    status == CatalogProductStatus.ACTIVE && bargainingEnabled && merchantId != null && basePriceCfa?.let { it > 0 } == true
+
+/** Public catalog callers have already selected published products and visible shops. */
+internal fun ProductRecord.acceptsNewBargaining(): Boolean =
+    hasBargainingEnabled() && !outOfStock && hasBargainingPriceRange()
 
 /** Persists the existing thread/offer model. All writers serialize on the customer account. */
 @Service
@@ -29,7 +51,8 @@ class PersistedBargainingService(
     private val offers: BargainingOfferRepository,
     private val products: CommerceProductRepository,
     private val users: UserRepository,
-    private val merchants: CommerceMerchantRepository,
+    private val publication: CatalogPublication,
+    private val bargainingNotifications: BargainingWorkflowNotifications,
     @Value("\${sequo.bargaining.max-customer-attempts:3}") maxCustomerAttempts: Int,
     @Value("\${sequo.bargaining.max-merchant-attempts:3}") maxMerchantAttempts: Int,
     @Value("\${sequo.bargaining.accepted-price-lock-hours:24}") acceptedPriceLockHours: Long,
@@ -41,9 +64,9 @@ class PersistedBargainingService(
     /** Explicit staff projection source; HTTP authorization and redaction live in the admin surface. */
     @Transactional(readOnly = true)
     internal fun administrativeSnapshot(threadId: String): BargainingThreadDto? =
-        threads.findById(threadId).orElse(null)?.let(::snapshot)
+        threads.findById(threadId).orElse(null)?.let { snapshot(it) }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun list(authentication: Authentication, merchantId: String?): List<BargainingThreadDto> {
         val records = if (merchantId != null) {
             val id = ApiInputPolicy.requiredIdentifier(merchantId, "merchantId")
@@ -53,14 +76,13 @@ class PersistedBargainingService(
             requireCustomer(authentication)
             threads.findByCustomerIdOrderByOpenedAtDesc(authentication.name)
         }
-        return records.map { snapshot(it) }
+        return records.map { snapshot(it, merchantView = merchantId != null) }
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun get(authentication: Authentication, threadId: String): BargainingThreadDto {
         val thread = requireNotNull(threads.findById(ApiInputPolicy.requiredIdentifier(threadId, "threadId")).orElse(null)) { "Thread is unavailable." }
-        actor(authentication, thread)
-        return snapshot(thread)
+        return snapshot(thread, merchantView = actor(authentication, thread) == BargainingActorType.MERCHANT)
     }
 
     @Transactional
@@ -72,6 +94,8 @@ class PersistedBargainingService(
         val fingerprint = fingerprint(listOf("create", productId, request.amountCfa, message))
         replay(customerId, key, fingerprint)?.let { return it }
         val product = requireProduct(productId)
+        if (product.outOfStock) throw CatalogPurchaseUnavailable(CatalogUnavailabilityCode.OUT_OF_STOCK, product.id)
+        if (!product.hasBargainingPriceRange()) throw BargainingUnavailable()
         val merchantId = requireNotNull(product.merchantId)
         val existing = scopeThreads(customerId, merchantId, productId).firstOrNull()
         val thread = existing ?: threads.save(BargainingThreadRecord(UUID.randomUUID().toString(), customerId, merchantId, productId = productId))
@@ -96,10 +120,10 @@ class PersistedBargainingService(
             message = ApiInputPolicy.optionalLongText(request.message, "message", 500), idempotencyKey = key,
         )
         val fingerprint = fingerprint(listOf(id, normalized.offerType, normalized.amountCfa, normalized.message, normalized.expectedOfferId))
-        replay(authentication.name, key, fingerprint)?.let { return it }
+        replay(authentication.name, key, fingerprint, merchantView = side == BargainingActorType.MERCHANT)?.let { return it }
         val product = requireProduct(preview.productId)
         val thread = requireNotNull(threads.lockForAction(id))
-        require(thread.merchantId == product.merchantId) { "The product merchant changed; this negotiation is unavailable." }
+        if (thread.merchantId != product.merchantId) throw BargainingUnavailable()
         return apply(thread, authentication.name, side, normalized, fingerprint, product)
     }
 
@@ -136,11 +160,17 @@ class PersistedBargainingService(
         request: CreateBargainingOfferRequest, fingerprint: String, product: ProductRecord): BargainingThreadDto {
         val state = snapshot(thread)
         val type = requireNotNull(request.offerType)
+        val pending = when (type) {
+            BargainingOfferType.COUNTER_OFFER -> {
+                require(side == BargainingActorType.MERCHANT) { "Only the merchant can submit a counteroffer." }
+                requireExpected(request, state.pendingReply(side))
+            }
+            BargainingOfferType.ACCEPT, BargainingOfferType.REJECT -> requireExpected(request, state.pendingReply(side))
+            else -> null
+        }
         require(state.status !in setOf(BargainingThreadStatus.ACCEPTED, BargainingThreadStatus.CANCELLED, BargainingThreadStatus.LOCKED_ATTEMPTS_EXHAUSTED)) {
             "Negotiation is accepted, cancelled or attempts are exhausted."
         }
-        val history = offers.findByThreadIdOrderByCreatedAtAsc(thread.id)
-        val pending = history.lastOrNull { it.offerType != BargainingOfferType.MESSAGE }
         val now = Instant.now()
         when (type) {
             BargainingOfferType.OFFER -> {
@@ -153,21 +183,17 @@ class PersistedBargainingService(
                 thread.lastOfferCfa = request.amountCfa
             }
             BargainingOfferType.COUNTER_OFFER -> {
-                require(side == BargainingActorType.MERCHANT && state.nextActor == BargainingActorType.MERCHANT && pending?.actorType == BargainingActorType.CUSTOMER) { "A customer offer must be pending before a merchant counteroffer." }
                 require(state.merchantAttemptsUsed < policy.maxMerchantCounters) { "Merchant counteroffer attempts are exhausted." }
-                requireExpected(request, pending)
                 validateAmount(request.amountCfa, product)
                 thread.status = BargainingThreadStatus.OPEN; thread.lastOfferCfa = request.amountCfa
             }
             BargainingOfferType.ACCEPT, BargainingOfferType.REJECT -> {
-                require(state.nextActor == side && pending != null && pending.actorType != side &&
-                    pending.offerType in setOf(BargainingOfferType.OFFER, BargainingOfferType.COUNTER_OFFER)) { "An offer from the other party must be pending." }
-                requireExpected(request, pending)
                 require(request.amountCfa == null) { "A decision uses the pending server amount." }
                 if (type == BargainingOfferType.ACCEPT) {
-                    validateAmount(pending.amountCfa, product)
+                    val amount = requireNotNull(pending).amountCfa
+                    validateAmount(amount, product)
                     thread.status = BargainingThreadStatus.ACCEPTED
-                    thread.acceptedPriceCfa = pending.amountCfa; thread.closedAt = now
+                    thread.acceptedPriceCfa = amount; thread.closedAt = now
                     thread.expiresAt = now.plus(policy.acceptedPriceLockTtl)
                 } else {
                     thread.status = if (state.customerAttemptsUsed >= policy.maxCustomerAttempts || state.merchantAttemptsUsed >= policy.maxMerchantCounters)
@@ -179,7 +205,7 @@ class PersistedBargainingService(
                 require(request.amountCfa == null && !request.message.isNullOrBlank()) { "A message requires text and cannot set a price." }
             }
         }
-        try {
+        val savedOffer = try {
             offers.saveAndFlush(BargainingOfferRecord(UUID.randomUUID().toString(), thread.id, actorUserId = actorId, actorType = side,
                 offerType = type, amountCfa = request.amountCfa, message = request.message, createdAt = now,
                 idempotencyKey = request.idempotencyKey, requestFingerprint = fingerprint))
@@ -188,12 +214,13 @@ class PersistedBargainingService(
             throw error
         }
         threads.save(thread)
-        return snapshot(thread)
+        bargainingNotifications.enqueue(savedOffer)
+        return snapshot(thread, merchantView = side == BargainingActorType.MERCHANT)
     }
 
-    private fun snapshot(thread: BargainingThreadRecord): BargainingThreadDto {
+    private fun snapshot(thread: BargainingThreadRecord, merchantView: Boolean = false): BargainingThreadDto {
         val product = products.findById(thread.productId).orElse(null)
-        val history = offers.findByThreadIdOrderByCreatedAtAsc(thread.id)
+        val history = offers.findByThreadIdOrderByCreatedAtAscIdAsc(thread.id)
         // Count supported legacy threads too; creating another ID never resets the same-party budget.
         val all = offers.findByThreadIdInOrderByCreatedAtAsc(scopeThreads(thread.customerId, thread.merchantId, thread.productId).map { it.id })
         val customerUsed = all.count { it.actorType == BargainingActorType.CUSTOMER && it.offerType == BargainingOfferType.OFFER }
@@ -205,39 +232,70 @@ class PersistedBargainingService(
         }
         val pending = history.lastOrNull { it.offerType != BargainingOfferType.MESSAGE }
         val next = when {
-            status !in setOf(BargainingThreadStatus.OPEN, BargainingThreadStatus.REJECTED) -> null
+            status == BargainingThreadStatus.REJECTED -> BargainingActorType.CUSTOMER
+            status != BargainingThreadStatus.OPEN -> null
             pending?.offerType == BargainingOfferType.OFFER && pending.actorType == BargainingActorType.CUSTOMER -> BargainingActorType.MERCHANT
             pending?.offerType == BargainingOfferType.COUNTER_OFFER && pending.actorType == BargainingActorType.MERCHANT -> BargainingActorType.CUSTOMER
             else -> BargainingActorType.CUSTOMER
         }
-        return BargainingThreadDto(thread.id, thread.customerId, thread.merchantId, thread.productId, status,
+        val state = BargainingThreadDto(thread.id, thread.customerId, thread.merchantId, thread.productId, status,
             thread.lastOfferCfa, thread.acceptedPriceCfa, thread.openedAt,
             history.map { BargainingOfferDto(it.id, it.actorUserId, it.actorType, it.offerType, it.amountCfa, it.message, it.createdAt) },
-            product?.name, product?.basePriceCfa, product?.let { it.status == CatalogProductStatus.ACTIVE && it.bargainingEnabled && it.merchantId == thread.merchantId } == true,
+            product?.name, product?.basePriceCfa, product?.let { it.merchantId == thread.merchantId && allowsExistingActions(it) } == true,
             customerUsed, merchantUsed, policy.maxCustomerAttempts, policy.maxMerchantCounters, thread.closedAt.takeIf { thread.acceptedPriceCfa != null }, thread.expiresAt, next,
             publicReference = publicReferences?.reference(PublicReferenceKind.BARGAINING, thread.id),
             customerReference = publicReferences?.reference(PublicReferenceKind.USER, thread.customerId),
             merchantReference = publicReferences?.reference(PublicReferenceKind.MERCHANT, thread.merchantId),
             productReference = publicReferences?.reference(PublicReferenceKind.PRODUCT, thread.productId))
+        return if (merchantView) state.copy(merchantActions = state.merchantActions(product)) else state
     }
+
+    private fun BargainingThreadDto.merchantActions(product: ProductRecord?): MerchantBargainingActionsDto {
+        val pending = pendingOffer()
+        val allowed = buildList {
+            if (product != null && bargainingEnabled) {
+                val reply = pendingReply(BargainingActorType.MERCHANT)
+                if (reply != null) {
+                    if (product.acceptsBargainAmount(reply.amountCfa)) add(BargainingOfferType.ACCEPT)
+                    add(BargainingOfferType.REJECT)
+                    if (merchantAttemptsUsed < maxMerchantAttempts && product.hasBargainingPriceRange()) {
+                        add(BargainingOfferType.COUNTER_OFFER)
+                    }
+                }
+                if (status == BargainingThreadStatus.OPEN || status == BargainingThreadStatus.REJECTED) {
+                    add(BargainingOfferType.MESSAGE)
+                }
+            }
+        }
+        return MerchantBargainingActionsDto(pending?.id, allowed)
+    }
+
+    private fun BargainingThreadDto.pendingOffer(): BargainingOfferDto? =
+        offers.lastOrNull { it.offerType != BargainingOfferType.MESSAGE }?.takeIf {
+            status == BargainingThreadStatus.OPEN &&
+                (it.offerType == BargainingOfferType.OFFER || it.offerType == BargainingOfferType.COUNTER_OFFER)
+        }
+
+    private fun BargainingThreadDto.pendingReply(side: BargainingActorType): BargainingOfferDto? =
+        pendingOffer()?.takeIf { nextActor == side && it.actorType != side }
 
     private fun scopeThreads(customerId: String, merchantId: String, productId: String) =
         threads.findByCustomerIdAndMerchantIdAndProductIdOrderByOpenedAtDesc(customerId, merchantId, productId)
 
-    private fun requireProduct(id: String): ProductRecord {
-        val product = requireNotNull(products.findActiveForBargaining(id)) { "This product does not accept bargaining." }
-        require(product.bargainingEnabled && product.merchantId != null && merchants.findById(product.merchantId!!).orElse(null)?.status == "ACTIVE") { "This product does not accept bargaining." }
-        require(product.basePriceCfa?.let { it > 0 } == true) { "Product price is unavailable." }
-        return product
-    }
+    private fun requireProduct(id: String): ProductRecord =
+        products.findActiveForBargaining(id)?.takeIf(::allowsExistingActions) ?: throw BargainingUnavailable()
+
+    private fun allowsExistingActions(product: ProductRecord): Boolean =
+        product.hasBargainingEnabled() && publication.visible(product)
 
     private fun validateAmount(amount: Int?, product: ProductRecord) {
-        require(amount != null && amount > 0 && amount < requireNotNull(product.basePriceCfa)) { "Offer must be positive and lower than the catalog price." }
-        require(product.bargainFloorCfa?.let { amount >= it } != false) { "Offer is below the merchant's configured bargaining floor." }
+        if (!product.acceptsBargainAmount(amount)) throw BargainingInvalidOffer()
     }
 
-    private fun requireExpected(request: CreateBargainingOfferRequest, pending: BargainingOfferRecord?) {
-        require(request.expectedOfferId != null && request.expectedOfferId == pending?.id) { "The offer changed. Refresh before responding." }
+    private fun requireExpected(request: CreateBargainingOfferRequest, pending: BargainingOfferDto?): BargainingOfferDto {
+        val expected = requireNotNull(request.expectedOfferId) { "expectedOfferId is required to respond to an offer." }
+        if (pending == null || expected != pending.id) throw BargainingOfferStale()
+        return pending
     }
 
     private fun requireCustomer(auth: Authentication) {
@@ -254,10 +312,10 @@ class PersistedBargainingService(
     }
     private fun retryKey(value: String?) = value?.let { ApiInputPolicy.requiredShortText(it, "idempotencyKey", 128) }
     private fun fingerprint(values: List<Any?>) = MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(values)).toHexString()
-    private fun replay(actorId: String, key: String?, fingerprint: String): BargainingThreadDto? {
+    private fun replay(actorId: String, key: String?, fingerprint: String, merchantView: Boolean = false): BargainingThreadDto? {
         if (key == null) return null
         val previous = offers.findByActorUserIdAndIdempotencyKey(actorId, key) ?: return null
-        require(previous.requestFingerprint == fingerprint) { "Idempotency key was already used for a different bargaining action." }
-        return snapshot(threads.findById(previous.threadId).orElseThrow())
+        if (previous.requestFingerprint != fingerprint) throw BargainingRetryConflict()
+        return snapshot(threads.findById(previous.threadId).orElseThrow(), merchantView)
     }
 }

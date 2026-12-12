@@ -1,0 +1,17 @@
+{
+  "destinations": {
+    "demo-v1-pas-01": "Quotidien",
+    "demo-v1-pas-02": "Quotidien",
+    "demo-v1-pas-03": "Quotidien",
+    "demo-v1-pas-04": "Sport",
+    "demo-v1-pas-05": "Quotidien",
+    "demo-v1-pas-06": "Quotidien",
+    "demo-v1-pas-07": "Quotidien",
+    "demo-v1-pas-08": "Quotidien",
+    "demo-v1-pas-09": "Quotidien",
+    "demo-v1-pas-10": "Quotidien",
+    "demo-v1-pas-11": "Quotidien",
+    "demo-v1-pas-12": "Quotidien"
+  },
+  "moveUnusedSandalsReference": true
+}
