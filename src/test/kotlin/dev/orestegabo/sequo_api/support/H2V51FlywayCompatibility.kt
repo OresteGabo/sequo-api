@@ -21,9 +21,11 @@ private const val V70 = "V70__shared_product_references.sql"
 private const val V71 = "V71__essential_product_catalog.sql"
 private const val V72 = "V72__link_existing_offers_to_shared_essentials.sql"
 private const val V73 = "V73__kkiapay_checkout_sessions.sql"
+private const val V74 = "V74__catalog_delivery_profiles.sql"
+private const val V76 = "V76__customer_loyalty_points.sql"
 private val h2CompatibilityScripts = setOf(
     V51, "V64__persistent_activity_journal.sql", "V65__owner_directory_operations.sql",
-    "V66__partner_applications_and_onboarding.sql", V70, V71, V72, V73,
+    "V66__partner_applications_and_onboarding.sql", V70, V71, V72, V73, V74, V76,
 )
 
 /** Test classpath only: adapt PostgreSQL syntax while retaining original migration checksums.
@@ -56,7 +58,9 @@ class H2V51FlywayCompatibility {
                     V71 -> adaptH2V71(sql)
                     V72 -> adaptH2V72(sql)
                     V73 -> adaptH2V73(sql)
-                    V51 -> adaptH2V51(sql)
+                    V51 -> adaptH2AddColumns(sql, "payment_webhook_events", expectedSeparators = 2)
+                    V74 -> adaptH2AddColumns(sql, "products", expectedSeparators = 1)
+                    V76 -> adaptH2AddColumns(sql, "delivery_benefit_applications", expectedSeparators = 1)
                     else -> adaptH2AppendOnlyJournal(filename, sql)
                 }
                 val executable = object : LoadableResource() {
@@ -76,10 +80,12 @@ class H2V51FlywayCompatibility {
     }
 }
 
-private fun adaptH2V51(sql: String): String {
+private fun adaptH2AddColumns(sql: String, table: String, expectedSeparators: Int): String {
     val additions = Regex(",\\s*add column\\s+", RegexOption.IGNORE_CASE)
-    check(additions.findAll(sql).count() == 2) { "V51 H2 compatibility expects the original three-column ALTER." }
-    return sql.replace(additions, ";\nalter table payment_webhook_events add column ")
+    check(additions.findAll(sql).count() == expectedSeparators) {
+        "Expected the original multi-column ALTER for $table."
+    }
+    return sql.replace(additions, ";\nalter table $table add column ")
 }
 
 private fun adaptH2AppendOnlyJournal(filename: String, sql: String): String {
