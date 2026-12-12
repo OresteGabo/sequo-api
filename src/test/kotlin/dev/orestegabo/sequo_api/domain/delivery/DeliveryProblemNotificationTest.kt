@@ -30,8 +30,9 @@ class DeliveryProblemNotificationTest @Autowired constructor(
     private val outbox: NotificationOutboxRepository,
     private val users: UserRepository,
     private val couriers: SettlementCourierRecordRepository,
-    private val objectMapper: ObjectMapper,
 ) {
+    private val objectMapper = ObjectMapper()
+
     @Test
     fun courierProblemReportPublishesOutboxEventAfterCommit() {
         val riderId = linkRiderUser("courier-problem-notif-1")
