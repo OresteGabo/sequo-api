@@ -7,7 +7,7 @@ ARG SEQUO_SOURCE_REVISION=unidentified
 
 WORKDIR /workspace
 
-COPY gradlew settings.gradle.kts build.gradle.kts ./
+COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle ./gradle
 RUN --mount=type=cache,target=/root/.gradle \
     chmod +x ./gradlew && ./gradlew --no-daemon dependencies
