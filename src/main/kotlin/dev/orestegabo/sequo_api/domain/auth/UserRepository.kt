@@ -72,10 +72,21 @@ interface AuthChallengeRepository : JpaRepository<AuthChallenge, String> {
     fun findByIdAndPurpose(id: String, purpose: AuthChallengePurpose): AuthChallenge?
 }
 
+internal fun AuthChallengeRepository.lockCurrentAppleChallenge(id: String, device: DeviceBinding): AuthChallenge? =
+    lockForAuthentication(id, AuthChallengePurpose.APPLE_SIGN_IN)?.takeIf {
+        it.consumedAt == null && it.expiresAt.isAfter(Instant.now()) &&
+            it.requestingDeviceId == device.deviceId && it.requestingAppSource == device.appSource
+    }
+
 
 interface AdminLoginRequestRepository : JpaRepository<AdminLoginRequest, String> {
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from AdminLoginRequest r where r.id = :id")
+    fun lockLoginRequest(id: String): AdminLoginRequest?
+
     fun findByIdAndStatus(id: String, status: AdminLoginRequestStatus): AdminLoginRequest?
-    fun findAllByEmailNormalizedAndStatusAndExpiresAtAfterOrderByRequestedAtDesc(
+    fun findAllByTargetUserIdAndEmailNormalizedAndStatusAndExpiresAtAfterOrderByRequestedAtDesc(
+        targetUserId: String,
         emailNormalized: String,
         status: AdminLoginRequestStatus,
         expiresAt: java.time.Instant,

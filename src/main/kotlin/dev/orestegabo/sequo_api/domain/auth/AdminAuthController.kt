@@ -1,6 +1,8 @@
 package dev.orestegabo.sequo_api.domain.auth
 
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import org.springframework.http.CacheControl
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.web.bind.annotation.GetMapping
@@ -39,12 +41,13 @@ class AdminAuthController(
 
     data class MobileLoginRequestSummaryResponse(
         val requestId: String,
-        val code: String,
         val deviceLabel: String?,
         val browserInfo: String?,
         val requestedAt: Instant,
         val expiresAt: Instant,
     )
+
+    data class ApproveLoginRequest(val code: String? = null)
 
     data class RejectLoginRequest(
         val reason: String? = null,
@@ -184,18 +187,19 @@ class AdminAuthController(
     fun approveMobileLoginRequest(
         @AuthenticationPrincipal userId: String?,
         @PathVariable requestId: String,
+        @RequestBody(required = false) request: ApproveLoginRequest?,
     ): ResponseEntity<Any> {
         userId ?: return ResponseEntity.status(401).build()
         return try {
             val safeRequestId = ApiInputPolicy.requiredIdentifier(requestId, "requestId")
-            val result = adminAuthService.approveLoginRequest(safeRequestId, userId)
-                ?: return ResponseEntity.status(403).body(
-                    AdminAuthErrorResponse(
-                        code = "admin_login_approval_denied",
-                        message = "This login request could not be approved.",
-                    )
-                )
-            ResponseEntity.ok(MobileLoginApprovalResponse(result.status, result.approvedAt, result.rejectedAt))
+            authRateLimiter.checkAdminLoginApproval(userId, safeRequestId)
+            when (val result = adminAuthService.approveLoginRequest(safeRequestId, userId, request?.code)) {
+                is AdminLoginApprovalStatus -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .body(MobileLoginApprovalResponse(result.status, result.approvedAt, result.rejectedAt))
+                is AdminLoginApprovalFailure -> approvalFailure(result)
+            }
+        } catch (e: RateLimitExceededException) {
+            rateLimitedResponse(e)
         } catch (e: IllegalArgumentException) {
             invalidRequest()
         }
@@ -233,11 +237,10 @@ class AdminAuthController(
                     message = "This account cannot approve admin login requests.",
                 )
             )
-        return ResponseEntity.ok(
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
             summaries.map {
                 MobileLoginRequestSummaryResponse(
                     requestId = it.requestId,
-                    code = it.code,
                     deviceLabel = it.deviceLabel,
                     browserInfo = it.browserInfo,
                     requestedAt = it.requestedAt,
@@ -245,6 +248,20 @@ class AdminAuthController(
                 )
             }
         )
+    }
+
+    private fun approvalFailure(failure: AdminLoginApprovalFailure): ResponseEntity<Any> {
+        val (status, error) = when (failure) {
+            AdminLoginApprovalFailure.DENIED -> HttpStatus.FORBIDDEN to
+                AdminAuthErrorResponse("admin_login_approval_denied", "This login request could not be approved.")
+            AdminLoginApprovalFailure.INCORRECT_CODE -> HttpStatus.BAD_REQUEST to
+                AdminAuthErrorResponse("admin_login_code_incorrect", "Enter the code shown in your admin browser.")
+            AdminLoginApprovalFailure.EXPIRED -> HttpStatus.GONE to
+                AdminAuthErrorResponse("admin_login_request_expired", "This login request has expired.")
+            AdminLoginApprovalFailure.RESOLVED -> HttpStatus.CONFLICT to
+                AdminAuthErrorResponse("admin_login_request_resolved", "This login request has already been resolved.")
+        }
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(error)
     }
 
     @GetMapping("/login-requests/{requestId}")
@@ -329,5 +346,7 @@ class AdminAuthController(
             status = status,
             active = active,
             roles = roles,
+            displayEmail = profileDisplayEmail,
+            canEditDisplayEmail = canEditDisplayEmail,
         )
 }

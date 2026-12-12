@@ -13,6 +13,7 @@ data class JwtAuthenticationDetails(
     val webAuthenticationDetails: Any?,
     val sessionId: String?,
     val merchantScopeIds: Set<String> = emptySet(),
+    val authorizationVersion: String? = null,
 )
 
 @Component
@@ -39,6 +40,7 @@ class JwtAuthenticationFilter(
                     webAuthenticationDetails = WebAuthenticationDetailsSource().buildDetails(request),
                     sessionId = session.sessionId,
                     merchantScopeIds = session.merchantScopeIds,
+                    authorizationVersion = session.authorizationVersion,
                 )
                 SecurityContextHolder.getContext().authentication = authToken
             }

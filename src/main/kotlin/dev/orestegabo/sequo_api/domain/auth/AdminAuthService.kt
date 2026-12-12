@@ -22,18 +22,26 @@ data class AdminLoginRequestStatusSnapshot(
 
 data class MobileAdminLoginRequestSummary(
     val requestId: String,
-    val code: String,
     val deviceLabel: String?,
     val browserInfo: String?,
     val requestedAt: Instant,
     val expiresAt: Instant,
 )
 
+sealed interface AdminLoginApprovalResult
+
 data class AdminLoginApprovalStatus(
     val status: AdminLoginRequestStatus,
     val approvedAt: Instant?,
     val rejectedAt: Instant?,
-)
+) : AdminLoginApprovalResult
+
+enum class AdminLoginApprovalFailure : AdminLoginApprovalResult {
+    DENIED,
+    EXPIRED,
+    RESOLVED,
+    INCORRECT_CODE,
+}
 
 data class AdminLoginExchangeResult(
     val tokens: AuthTokens,
@@ -50,7 +58,6 @@ class AdminAuthService(
     private val adminLoginRequestRepository: AdminLoginRequestRepository,
     private val adminEmailCodeRepository: AdminEmailCodeRepository,
     private val codeService: AdminLoginCodeService,
-    private val codeProtector: AdminLoginCodeProtector,
     private val emailCodeSender: AdminEmailCodeSender,
     private val userRepository: UserRepository,
     private val authService: AuthService,
@@ -115,7 +122,7 @@ class AdminAuthService(
             ?: return null
         val safeDeviceId = deviceId?.let { ApiInputPolicy.requiredIdentifier(it, "deviceId") }
             ?: "sequo-admin-email-${requireNotNull(emailCode.id)}"
-        val tokens = authService.issueTokensForExistingUser(
+        val tokens = authService.issueAdminWebTokensForExistingUser(
             userId = requireNotNull(user.id),
             provider = user.provider,
             device = DeviceBinding(
@@ -147,16 +154,17 @@ class AdminAuthService(
         deviceId: String?,
         deviceLabel: String? = null,
         browserInfo: String? = null,
-        now: Instant = Instant.now(),
     ): AdminLoginExchangeResult? {
-        val request = adminLoginRequestRepository.findByIdAndStatus(requestId, AdminLoginRequestStatus.APPROVED) ?: return null
-        if (codeService.expired(request.expiresAt, now)) return null
+        val request = adminLoginRequestRepository.lockLoginRequest(requestId) ?: return null
+        if (request.status != AdminLoginRequestStatus.APPROVED) return null
         if (request.consumedAt != null) return null
         if (!codeService.verify(code, request.codeHash)) return null
         val approvedUserId = request.approvedByUserId ?: return null
-        val user = eligibleApprover(approvedUserId) ?: return null
+        val user = lockMatchingApprover(request, approvedUserId) ?: return null
+        val now = Instant.now()
+        if (codeService.expired(request.expiresAt, now)) return null
         val safeDeviceId = deviceId?.let { ApiInputPolicy.requiredIdentifier(it, "deviceId") } ?: "sequo-admin-web-$requestId"
-        val tokens = authService.issueTokensForExistingUser(
+        val tokens = authService.issueAdminWebTokensForExistingUser(
             userId = requireNotNull(user.id),
             provider = user.provider,
             device = DeviceBinding(
@@ -182,9 +190,22 @@ class AdminAuthService(
     }
 
     @Transactional
-    fun approveLoginRequest(requestId: String, userId: String, now: Instant = Instant.now()): AdminLoginApprovalStatus? {
-        val user = eligibleApprover(userId) ?: return null
-        val request = approvableRequestForUser(requestId, user, now) ?: return null
+    fun approveLoginRequest(requestId: String, userId: String, code: String?): AdminLoginApprovalResult {
+        val request = adminLoginRequestRepository.lockLoginRequest(requestId) ?: return AdminLoginApprovalFailure.DENIED
+        val user = lockMatchingApprover(request, userId) ?: return AdminLoginApprovalFailure.DENIED
+        val now = Instant.now()
+        pendingRequestFailure(request, now)?.let { return it }
+        if (code == null || code.length > 16 || !codeService.verify(code, request.codeHash)) {
+            auditService.record(
+                AdminAuthAuditEvent(
+                    type = AdminAuthAuditEventType.LOGIN_REQUEST_APPROVAL_CODE_REJECTED,
+                    occurredAt = now,
+                    userId = user.id,
+                    requestId = requestId,
+                )
+            )
+            return AdminLoginApprovalFailure.INCORRECT_CODE
+        }
         request.status = AdminLoginRequestStatus.APPROVED
         request.approvedAt = now
         request.approvedByUserId = requireNotNull(user.id)
@@ -205,9 +226,11 @@ class AdminAuthService(
     }
 
     @Transactional
-    fun rejectLoginRequest(requestId: String, userId: String, reason: String?, now: Instant = Instant.now()): AdminLoginApprovalStatus? {
-        val user = eligibleApprover(userId) ?: return null
-        val request = approvableRequestForUser(requestId, user, now) ?: return null
+    fun rejectLoginRequest(requestId: String, userId: String, reason: String?): AdminLoginApprovalStatus? {
+        val request = adminLoginRequestRepository.lockLoginRequest(requestId) ?: return null
+        val user = lockMatchingApprover(request, userId) ?: return null
+        val now = Instant.now()
+        if (pendingRequestFailure(request, now) != null) return null
         request.status = AdminLoginRequestStatus.REJECTED
         request.rejectedAt = now
         request.rejectionReason = ApiInputPolicy.optionalShortText(reason, "reason", 100)
@@ -235,7 +258,8 @@ class AdminAuthService(
         val email = user.email ?: return emptyList()
         val normalizedEmail = ApiInputPolicy.normalizedIdentityEmail(email)
         return adminLoginRequestRepository
-            .findAllByEmailNormalizedAndStatusAndExpiresAtAfterOrderByRequestedAtDesc(
+            .findAllByTargetUserIdAndEmailNormalizedAndStatusAndExpiresAtAfterOrderByRequestedAtDesc(
+                userId,
                 normalizedEmail,
                 AdminLoginRequestStatus.PENDING,
                 now,
@@ -243,7 +267,6 @@ class AdminAuthService(
             .map {
                 MobileAdminLoginRequestSummary(
                     requestId = requireNotNull(it.id),
-                    code = it.codeCiphertext?.let(codeProtector::reveal) ?: codeService.formatPlaceholder(),
                     deviceLabel = it.deviceLabel,
                     browserInfo = it.browserInfo,
                     requestedAt = it.requestedAt,
@@ -285,12 +308,13 @@ class AdminAuthService(
         now: Instant = Instant.now(),
     ): CreatedAdminLoginRequest {
         val normalizedEmail = ApiInputPolicy.normalizedIdentityEmail(email)
+        val targetUserId = eligibleAdminByEmail(normalizedEmail)?.id
         val generatedCode = codeService.generate(now = now)
         val request = adminLoginRequestRepository.save(
             AdminLoginRequest(
                 emailNormalized = normalizedEmail,
+                targetUserId = targetUserId,
                 codeHash = generatedCode.codeHash,
-                codeCiphertext = codeProtector.protect(generatedCode.code),
                 deviceLabel = ApiInputPolicy.optionalShortText(deviceLabel, "deviceLabel"),
                 browserInfo = ApiInputPolicy.optionalShortText(browserInfo, "browserInfo"),
                 requestedAt = now,
@@ -312,28 +336,29 @@ class AdminAuthService(
         )
     }
 
-    private fun approvableRequestForUser(requestId: String, user: User, now: Instant): AdminLoginRequest? {
-        val request = adminLoginRequestRepository.findByIdAndStatus(requestId, AdminLoginRequestStatus.PENDING) ?: return null
-        if (codeService.expired(request.expiresAt, now)) return null
+    private fun pendingRequestFailure(request: AdminLoginRequest, now: Instant): AdminLoginApprovalFailure? = when {
+        request.status == AdminLoginRequestStatus.EXPIRED -> AdminLoginApprovalFailure.EXPIRED
+        request.status != AdminLoginRequestStatus.PENDING -> AdminLoginApprovalFailure.RESOLVED
+        codeService.expired(request.expiresAt, now) -> AdminLoginApprovalFailure.EXPIRED
+        else -> null
+    }
+
+    private fun lockMatchingApprover(request: AdminLoginRequest, userId: String): User? {
+        if (request.targetUserId != userId) return null
+        val user = userRepository.lockCheckoutOwner(userId) ?: return null
+        if (!isEligibleApprover(user)) return null
         val email = user.email ?: return null
-        val normalizedEmail = ApiInputPolicy.normalizedIdentityEmail(email)
-        if (request.emailNormalized != normalizedEmail && RoleCode.SUPER_ADMIN !in user.roles) return null
-        return request
+        return user.takeIf { request.emailNormalized == ApiInputPolicy.normalizedIdentityEmail(email) }
     }
 
-    private fun eligibleApprover(userId: String): User? {
-        val user = userRepository.findById(userId).orElse(null) ?: return null
-        if (!accountAccess.canAuthenticate(user)) return null
-        if (user.roles.none { it in AdminApproverRoles }) return null
-        return user
-    }
+    private fun eligibleApprover(userId: String): User? =
+        userRepository.findById(userId).orElse(null)?.takeIf(::isEligibleApprover)
 
-    private fun eligibleAdminByEmail(email: String): User? {
-        val user = userRepository.findByEmail(email) ?: return null
-        if (!accountAccess.canAuthenticate(user)) return null
-        if (user.roles.none { it in AdminApproverRoles }) return null
-        return user
-    }
+    private fun eligibleAdminByEmail(email: String): User? =
+        userRepository.findByEmail(email)?.takeIf(::isEligibleApprover)
+
+    private fun isEligibleApprover(user: User): Boolean =
+        accountAccess.canAuthenticate(user) && user.roles.any { it in AdminApproverRoles }
 
     private companion object {
         private const val PollingIntervalSeconds = 2

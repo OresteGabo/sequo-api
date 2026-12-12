@@ -62,6 +62,9 @@ class UserDevice(
 
     @Column(name = "revoked_at")
     var revokedAt: Instant? = null,
+
+    @Column(name = "admin_web_authenticated", nullable = false)
+    val adminWebAuthenticated: Boolean = false,
 ) {
     init {
         require(userId.isNotBlank()) { "userId is required." }

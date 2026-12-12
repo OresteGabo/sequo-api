@@ -75,8 +75,8 @@ class AccountDataExportHttpTest @Autowired constructor(private val jdbc: JdbcTem
     @LocalServerPort private var port = 0
     private val json = ObjectMapper()
     private val http = HttpClient.newHttpClient()
-    private fun account(name: String = "Export customer"): Pair<String, String> {
-        val user = users.saveAndFlush(User(email = "${UUID.randomUUID()}@fixture.invalid", name = name))
+    private fun account(name: String = "Export customer", email: String = "${UUID.randomUUID()}@fixture.invalid", displayEmail: String? = null): Pair<String, String> {
+        val user = users.saveAndFlush(User(email = email, name = name, displayEmail = displayEmail))
         val id = requireNotNull(user.id)
         return id to jwt.generateAccessToken(UserSession(id, user.email, AuthProvider.EMAIL))
     }
@@ -99,8 +99,8 @@ class AccountDataExportHttpTest @Autowired constructor(private val jdbc: JdbcTem
         }
     }
     @Test fun authenticatedArchiveIsCompleteScopedEscapedAndExcludesSecrets() {
-        val own = account("<script>alert('unsafe')</script>")
-        val other = account("OTHER_CUSTOMER_PRIVATE")
+        val own = account("<script>alert('unsafe')</script>", "myarchiveprofile@gmail.com", "my.archive.profile@gmail.com")
+        val other = account("OTHER_CUSTOMER_PRIVATE", "otherarchiveprofile@gmail.com", "other.archive.profile@gmail.com")
         for ((id, label) in listOf(own.first to "MY_PRIVATE_ADDRESS", other.first to "OTHER_ADDRESS_SECRET")) {
             addresses.saveAndFlush(CustomerAddressRecord("address-$id", id, CustomerAddressKind.HOME, label, "Recipient", "+22800000000", "Lome"))
         }
@@ -113,10 +113,12 @@ class AccountDataExportHttpTest @Autowired constructor(private val jdbc: JdbcTem
         assertTrue(files.keys.containsAll(listOf("START_HERE.html", "data.json", "data.txt", "README.txt")))
         val data = files.getValue("data.json").toString(Charsets.UTF_8)
         assertTrue(data.contains("MY_PRIVATE_ADDRESS")); assertTrue(data.contains("French"))
-        for (secret in listOf("OTHER_CUSTOMER_PRIVATE", "OTHER_ADDRESS_SECRET", "NEVER_EXPORT_REFRESH_SECRET", "NEVER_EXPORT_CLIENT_SECRET")) assertFalse(data.contains(secret), secret)
+        for (secret in listOf("OTHER_CUSTOMER_PRIVATE", "OTHER_ADDRESS_SECRET", "NEVER_EXPORT_REFRESH_SECRET", "NEVER_EXPORT_CLIENT_SECRET", "other.archive.profile@gmail.com")) assertFalse(data.contains(secret), secret)
         assertFalse(files.getValue("START_HERE.html").toString(Charsets.UTF_8).contains("<script>"))
         assertTrue(files.getValue("START_HERE.html").toString(Charsets.UTF_8).contains("&lt;script&gt;"))
         val tree = json.readTree(data)
+        assertEquals("myarchiveprofile@gmail.com", tree["sections"]["Account"].single()["email"].asText())
+        assertEquals("my.archive.profile@gmail.com", tree["sections"]["Account"].single()["display_email"].asText())
         assertEquals(1, tree["sections"]["Saved addresses"].size())
         assertEquals(0, tree["sections"]["Orders"].size())
     }

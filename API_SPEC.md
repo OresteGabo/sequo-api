@@ -105,6 +105,21 @@ Rate-limited responses must use HTTP `429` and include a `Retry-After` header wh
 | `POST` | `/auth/logout` | Yes | Revoke current session |
 | `POST` | `/auth/logout-all` | Yes | Revoke all sessions for actor |
 | `GET` | `/auth/me` | Yes | Current user profile and roles |
+| `PUT` | `/api/auth/me/display-email` | Yes | Update the signed-in account's profile email spelling |
+
+`GET /api/auth/me` and the display-email update return the account's canonical `email`, nullable `displayEmail`, and `canEditDisplayEmail`. The update accepts JSON `{"displayEmail":"first.last@gmail.com"}`. It changes only the profile spelling for the same mailbox. Invalid or non-equivalent spelling returns HTTP 400 with `display_email_invalid` or `display_email_not_equivalent`. A missing or invalid session returns HTTP 401.
+
+### Owner Apple Linking
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/admin-auth/apple-link` | Active Owner Admin web session | Start a one-time Owner account link with no request body |
+| `POST` | `/api/auth/apple/challenge` | No | Issue the native Apple sign-in challenge |
+| `POST` | `/api/auth/apple/link` | One-time link token and verified Apple credential | Link Apple to the existing Owner and return Customer app session tokens |
+
+Starting a link returns `linkToken` and `expiresAt`. The token lasts five minutes and supersedes the Owner's previous pending token. The initiating Admin session must come from an Admin email-code sign-in or phone approval exchange and stay active through completion. Existing Admin sessions can acquire this proof by signing in again.
+
+Completion accepts `linkToken`, the native Apple identity `token`, `challengeId`, and the usual Customer `device` object. The Owner selects **Share My Email** with the same verified email used by the Sequo account. An already claimed Apple identity, a private relay email, or a different mailbox returns HTTP 409. Successful completion consumes both proofs, keeps the existing Owner account and roles, and enables ordinary Apple sign-in in Customer.
 
 ### Admin Phone-Approved Login
 
@@ -116,8 +131,8 @@ Implemented current routes use `/api/admin-auth/...`; see `MOBILE_API_GUIDE.md` 
 | `POST` | `/api/admin-auth/login-requests` | No | Start admin web login request and receive a short code. |
 | `GET` | `/api/admin-auth/login-requests/{requestId}` | No | Poll safe request status. |
 | `POST` | `/api/admin-auth/login-requests/{requestId}/exchange` | No | Exchange approved request and code for auth tokens. |
-| `GET` | `/api/admin-auth/mobile/login-requests` | Mobile user | List pending admin web login approvals for eligible mobile user. |
-| `POST` | `/api/admin-auth/mobile/login-requests/{requestId}/approve` | Mobile user | Approve matching pending request. |
+| `GET` | `/api/admin-auth/mobile/login-requests` | Mobile user | List pending request metadata for the bound administrator account. |
+| `POST` | `/api/admin-auth/mobile/login-requests/{requestId}/approve` | Mobile user | Approve a pending request bound to this account using the browser code supplied in JSON. |
 | `POST` | `/api/admin-auth/mobile/login-requests/{requestId}/reject` | Mobile user | Reject matching pending request. |
 
 ### Users And Addresses

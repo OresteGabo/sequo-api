@@ -195,6 +195,28 @@ class AuthRateLimiter(
         )
     }
 
+    fun checkAdminLoginApproval(userId: String, requestId: String) {
+        enforce(
+            rateLimiter.consume("auth.admin-login.approval.ip", clientSubject(), ADMIN_LOGIN_EXCHANGE_BY_IP),
+            rateLimiter.consume("auth.admin-login.approval.user", normalizedSubject(userId), ADMIN_LOGIN_APPROVAL_BY_USER),
+            rateLimiter.consume("auth.admin-login.approval.request", normalizedSubject("$userId:$requestId"), ADMIN_LOGIN_EXCHANGE_BY_REQUEST),
+        )
+    }
+
+    fun checkAppleOwnerLinkStart(userId: String) {
+        enforce(
+            rateLimiter.consume("auth.apple-owner-link.start.ip", clientSubject(), ADMIN_LOGIN_REQUEST_BY_IP),
+            rateLimiter.consume("auth.apple-owner-link.start.owner", normalizedSubject(userId), ADMIN_LOGIN_REQUEST_BY_EMAIL),
+        )
+    }
+
+    fun checkAppleOwnerLinkComplete(linkToken: String) {
+        enforce(
+            rateLimiter.consume("auth.apple-owner-link.complete.ip", clientSubject(), ADMIN_LOGIN_EXCHANGE_BY_IP),
+            rateLimiter.consume("auth.apple-owner-link.complete.token", stableHash(linkToken), ADMIN_LOGIN_EXCHANGE_BY_REQUEST),
+        )
+    }
+
     fun checkAdminEmailCodeRequest(email: String) {
         enforce(
             rateLimiter.consume("auth.admin-email-code.request.ip", clientSubject(), ADMIN_EMAIL_CODE_REQUEST_BY_IP),
@@ -287,6 +309,7 @@ class AuthRateLimiter(
         private val ADMIN_LOGIN_REQUEST_BY_EMAIL = RateLimitRule(maxAttempts = 5, window = Duration.ofMinutes(15))
         private val ADMIN_LOGIN_EXCHANGE_BY_IP = RateLimitRule(maxAttempts = 30, window = Duration.ofMinutes(15))
         private val ADMIN_LOGIN_EXCHANGE_BY_REQUEST = RateLimitRule(maxAttempts = 8, window = Duration.ofMinutes(15))
+        private val ADMIN_LOGIN_APPROVAL_BY_USER = RateLimitRule(maxAttempts = 15, window = Duration.ofMinutes(15))
         private val ADMIN_EMAIL_CODE_REQUEST_BY_IP = RateLimitRule(maxAttempts = 20, window = Duration.ofMinutes(15))
         private val ADMIN_EMAIL_CODE_REQUEST_BY_EMAIL = RateLimitRule(maxAttempts = 5, window = Duration.ofMinutes(15))
         private val ADMIN_EMAIL_CODE_VERIFY_BY_IP = RateLimitRule(maxAttempts = 30, window = Duration.ofMinutes(15))

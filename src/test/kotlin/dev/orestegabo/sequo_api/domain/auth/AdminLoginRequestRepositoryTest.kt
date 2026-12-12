@@ -22,11 +22,12 @@ class AdminLoginRequestRepositoryTest @Autowired constructor(
     }
 
     @Test
-    fun storesAndFindsPendingRequestsByEmailAndStatus() {
+    fun storesAndFindsPendingRequestsByAccountEmailAndStatus() {
         val now = Instant.parse("2026-10-12T08:00:00Z")
         val saved = repository.save(
             AdminLoginRequest(
                 emailNormalized = "admin@sequo.test",
+                targetUserId = "admin-user-1",
                 codeHash = "h".repeat(64),
                 deviceLabel = "Chrome on MacBook Pro",
                 browserInfo = "Chrome 141",
@@ -36,7 +37,8 @@ class AdminLoginRequestRepositoryTest @Autowired constructor(
         )
 
         val found = repository.findByIdAndStatus(requireNotNull(saved.id), AdminLoginRequestStatus.PENDING)
-        val pending = repository.findAllByEmailNormalizedAndStatusAndExpiresAtAfterOrderByRequestedAtDesc(
+        val pending = repository.findAllByTargetUserIdAndEmailNormalizedAndStatusAndExpiresAtAfterOrderByRequestedAtDesc(
+            "admin-user-1",
             "admin@sequo.test",
             AdminLoginRequestStatus.PENDING,
             now.plusSeconds(30),

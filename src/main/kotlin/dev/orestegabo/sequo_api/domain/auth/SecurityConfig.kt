@@ -37,6 +37,10 @@ class SecurityConfig(
         val renewableSessionPaths = OrRequestMatcher(
             paths.matcher("/api/auth/me"),
             paths.matcher("/api/v1/auth/me"),
+            paths.matcher("/api/auth/me/display-email"),
+            paths.matcher("/api/v1/auth/me/display-email"),
+            paths.matcher("/api/admin-auth/mobile/**"),
+            paths.matcher(HttpMethod.POST, "/api/admin-auth/apple-link"),
             paths.matcher("/api/partner-applications/vendor/me"),
             paths.matcher("/api/merchant/storefront/profile/**"),
             paths.matcher(HttpMethod.GET, "/api/merchant/catalog/products"),
@@ -68,13 +72,14 @@ class SecurityConfig(
                 auth
                     .requestMatchers(HttpMethod.GET, "/relay-operator.html", "/relay-operator.js", "/api/demo/images/*").permitAll()
                     .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/admin-auth/apple-link").authenticated()
                     .requestMatchers("/api/v1/auth/logout-all").authenticated()
-                    .requestMatchers("/api/v1/auth/me", "/api/v1/auth/sessions/**").authenticated()
+                    .requestMatchers("/api/v1/auth/me", "/api/v1/auth/me/display-email", "/api/v1/auth/sessions/**").authenticated()
                     .requestMatchers("/api/v1/auth/passkey/register/**").authenticated()
                     .requestMatchers("/api/v1/auth/cross-device/resolve").authenticated()
                     .requestMatchers("/api/v1/auth/**").permitAll()
                     .requestMatchers("/api/auth/logout-all").authenticated()
-                    .requestMatchers("/api/auth/me", "/api/auth/sessions/**").authenticated()
+                    .requestMatchers("/api/auth/me", "/api/auth/me/display-email", "/api/auth/sessions/**").authenticated()
                     .requestMatchers("/api/auth/passkey/register/**").authenticated()
                     .requestMatchers("/api/auth/cross-device/resolve").authenticated()
                     .requestMatchers("/api/auth/**").permitAll()

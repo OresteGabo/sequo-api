@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @SpringBootTest
@@ -15,6 +16,7 @@ import kotlin.test.assertTrue
 class AdminAuthControllerStartRequestTest @Autowired constructor(
     private val controller: AdminAuthController,
     private val repository: AdminLoginRequestRepository,
+    private val users: UserRepository,
     private val authRateLimiter: AuthRateLimiter,
     private val codeService: AdminLoginCodeService,
 ) {
@@ -42,10 +44,20 @@ class AdminAuthControllerStartRequestTest @Autowired constructor(
         assertEquals(2, body.pollingIntervalSeconds)
         assertEquals(AdminLoginRequestStatus.PENDING, saved.status)
         assertEquals("adminuser@gmail.com", saved.emailNormalized)
+        assertNull(saved.targetUserId)
         assertNotEquals(codeService.normalize(body.code), saved.codeHash)
-        assertNotNull(saved.codeCiphertext)
+        assertNull(saved.codeCiphertext)
         assertTrue(codeService.verify(body.code, saved.codeHash))
         assertEquals("Chrome on MacBook Pro", saved.deviceLabel)
+    }
+
+    @Test
+    fun normalizesTheEmailBeforeBindingTheEligibleAccount() {
+        val owner = users.save(User(email = "normalizedowner@gmail.com", roles = mutableSetOf(RoleCode.SUPER_ADMIN)))
+        val response = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("Normalized.Owner+Admin@gmail.com"))
+        assertEquals(200, response.statusCode.value())
+        val request = repository.findById((response.body as AdminAuthController.LoginRequestStartResponse).requestId).orElseThrow()
+        assertEquals(owner.id, request.targetUserId)
     }
 
     @Test

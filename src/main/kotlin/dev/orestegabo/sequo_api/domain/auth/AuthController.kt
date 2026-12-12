@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
@@ -105,7 +106,11 @@ class AuthController(
         val merchantScopeIds: Set<String> = emptySet(),
         val publicReference: String? = null,
         val merchantMemberships: List<MerchantWorkspace> = emptyList(),
+        val displayEmail: String? = null,
+        val canEditDisplayEmail: Boolean = false,
     )
+
+    data class DisplayEmailRequest(val displayEmail: String? = null)
 
     data class RateLimitErrorResponse(
         val code: String,
@@ -386,6 +391,25 @@ class AuthController(
     fun currentUser(@AuthenticationPrincipal userId: String?): ResponseEntity<Any> {
         userId ?: return ResponseEntity.status(401).build()
         val user = authService.currentUser(userId) ?: return ResponseEntity.notFound().build()
+        return profileResponse(user)
+    }
+
+    @PutMapping("/me/display-email")
+    fun updateDisplayEmail(
+        @AuthenticationPrincipal userId: String?,
+        @RequestBody(required = false) request: DisplayEmailRequest?,
+    ): ResponseEntity<Any> {
+        userId ?: return ResponseEntity.status(401).build()
+        return try {
+            val user = authService.updateDisplayEmail(userId, request?.displayEmail) ?: return ResponseEntity.status(401).build()
+            profileResponse(user)
+        } catch (error: DisplayEmailException) {
+            ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+                .body(AuthErrorResponse(error.code, requireNotNull(error.message)))
+        }
+    }
+
+    private fun profileResponse(user: User): ResponseEntity<Any> {
         val access = authService.workspaceAccess(user)
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
             CurrentUserResponse(
@@ -401,19 +425,11 @@ class AuthController(
                 merchantScopeIds = access.memberships.map { it.merchantId }.toSet(),
                 publicReference = publicReferences?.reference(PublicReferenceKind.USER, requireNotNull(user.id)),
                 merchantMemberships = access.memberships,
+                displayEmail = user.profileDisplayEmail,
+                canEditDisplayEmail = user.canEditDisplayEmail,
             )
         )
     }
-
-    private fun DeviceRequest.toBinding(): DeviceBinding =
-        DeviceBinding(
-            deviceId = ApiInputPolicy.requiredIdentifier(deviceId, "deviceId"),
-            appSource = appSource,
-            fcmToken = fcmToken?.let { ApiInputPolicy.requiredToken(it, "fcmToken") },
-            deviceLabel = ApiInputPolicy.optionalShortText(deviceLabel, "deviceLabel", 255),
-            browserInfo = ApiInputPolicy.optionalShortText(browserInfo, "browserInfo", 255),
-            previousRefreshToken = previousRefreshToken,
-        )
 
     private fun rateLimitedResponse(e: RateLimitExceededException): ResponseEntity<Any> =
         ResponseEntity.status(429)
@@ -443,3 +459,13 @@ class AuthController(
             AuthProvider.PASSKEY -> "Passkey"
         }
 }
+
+internal fun AuthController.DeviceRequest.toBinding(): DeviceBinding =
+    DeviceBinding(
+        deviceId = ApiInputPolicy.requiredIdentifier(deviceId, "deviceId"),
+        appSource = appSource,
+        fcmToken = fcmToken?.let { ApiInputPolicy.requiredToken(it, "fcmToken") },
+        deviceLabel = ApiInputPolicy.optionalShortText(deviceLabel, "deviceLabel", 255),
+        browserInfo = ApiInputPolicy.optionalShortText(browserInfo, "browserInfo", 255),
+        previousRefreshToken = previousRefreshToken,
+    )

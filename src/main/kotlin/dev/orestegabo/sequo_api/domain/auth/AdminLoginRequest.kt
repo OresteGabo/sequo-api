@@ -20,6 +20,9 @@ class AdminLoginRequest(
     @Column(name = "email_normalized", nullable = false, length = 320)
     val emailNormalized: String,
 
+    @Column(name = "target_user_id")
+    val targetUserId: String? = null,
+
     @Column(name = "code_hash", nullable = false, length = 96)
     var codeHash: String,
 

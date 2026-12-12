@@ -8,6 +8,7 @@ import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 @SpringBootTest
 @Transactional
@@ -16,6 +17,7 @@ class AdminAuthControllerMobileApprovalTest @Autowired constructor(
     private val requestRepository: AdminLoginRequestRepository,
     private val userRepository: UserRepository,
     private val authRateLimiter: AuthRateLimiter,
+    private val tokenService: PasswordResetTokenService,
 ) {
     @BeforeEach
     fun cleanDatabase() {
@@ -27,9 +29,9 @@ class AdminAuthControllerMobileApprovalTest @Autowired constructor(
     @Test
     fun adminCanApproveMatchingPendingRequest() {
         val admin = admin("approve@sequo.test")
-        val request = pendingRequest("approve@sequo.test")
+        val request = pendingRequest(admin)
 
-        val response = controller.approveMobileLoginRequest(requireNotNull(admin.id), requireNotNull(request.id))
+        val response = approve(admin, request, "abc-def")
         val body = response.body as AdminAuthController.MobileLoginApprovalResponse
         val saved = requestRepository.findById(requireNotNull(request.id)).orElseThrow()
 
@@ -42,7 +44,7 @@ class AdminAuthControllerMobileApprovalTest @Autowired constructor(
     @Test
     fun adminCanRejectMatchingPendingRequestWithSanitizedReason() {
         val admin = admin("reject@sequo.test")
-        val request = pendingRequest("reject@sequo.test")
+        val request = pendingRequest(admin)
 
         val response = controller.rejectMobileLoginRequest(
             requireNotNull(admin.id),
@@ -67,9 +69,9 @@ class AdminAuthControllerMobileApprovalTest @Autowired constructor(
                 roles = mutableSetOf(RoleCode.CUSTOMER),
             )
         )
-        val request = pendingRequest("approve-customer@sequo.test")
+        val request = pendingRequest(customer)
 
-        val response = controller.approveMobileLoginRequest(requireNotNull(customer.id), requireNotNull(request.id))
+        val response = approve(customer, request)
         val body = response.body as AdminAuthController.AdminAuthErrorResponse
 
         assertEquals(403, response.statusCode.value())
@@ -78,18 +80,18 @@ class AdminAuthControllerMobileApprovalTest @Autowired constructor(
     }
 
     @Test
-    fun adminCannotApproveDifferentEmailRequestUnlessSuperAdmin() {
+    fun adminCannotApproveDifferentEmailRequest() {
         val admin = admin("admin-one@sequo.test")
-        val request = pendingRequest("admin-two@sequo.test")
+        val request = pendingRequest(admin("admin-two@sequo.test"))
 
-        val denied = controller.approveMobileLoginRequest(requireNotNull(admin.id), requireNotNull(request.id))
+        val denied = approve(admin, request)
 
         assertEquals(403, denied.statusCode.value())
         assertEquals(AdminLoginRequestStatus.PENDING, requestRepository.findById(requireNotNull(request.id)).orElseThrow().status)
     }
 
     @Test
-    fun superAdminCanApproveDifferentEmailRequest() {
+    fun ownerCannotApproveOrRejectDifferentEmailRequest() {
         val superAdmin = userRepository.save(
             User(
                 email = "super-approver@sequo.test",
@@ -97,12 +99,33 @@ class AdminAuthControllerMobileApprovalTest @Autowired constructor(
                 roles = mutableSetOf(RoleCode.SUPER_ADMIN),
             )
         )
-        val request = pendingRequest("target-admin@sequo.test")
+        val request = pendingRequest(admin("target-admin@sequo.test"))
 
-        val response = controller.approveMobileLoginRequest(requireNotNull(superAdmin.id), requireNotNull(request.id))
+        val response = approve(superAdmin, request)
 
-        assertEquals(200, response.statusCode.value())
-        assertEquals(AdminLoginRequestStatus.APPROVED, requestRepository.findById(requireNotNull(request.id)).orElseThrow().status)
+        assertEquals(403, response.statusCode.value())
+        assertEquals("admin_login_approval_denied", (response.body as AdminAuthController.AdminAuthErrorResponse).code)
+        assertEquals(403, controller.rejectMobileLoginRequest(requireNotNull(superAdmin.id), requireNotNull(request.id)).statusCode.value())
+        assertEquals(AdminLoginRequestStatus.PENDING, requestRepository.findById(requireNotNull(request.id)).orElseThrow().status)
+    }
+
+    @Test
+    fun wrongAndMissingCodesRemainPendingAndAreRateLimited() {
+        val admin = admin("approval-limit@sequo.test")
+        val request = pendingRequest(admin)
+        listOf(null, "", "AAA-AAA").forEach { invalidCode ->
+            val response = approve(admin, request, invalidCode)
+            assertEquals(400, response.statusCode.value())
+            assertEquals("admin_login_code_incorrect", (response.body as AdminAuthController.AdminAuthErrorResponse).code)
+        }
+        repeat(5) { assertEquals(400, approve(admin, request, "AAA-AAA").statusCode.value()) }
+        val limited = approve(admin, request)
+        assertEquals(429, limited.statusCode.value())
+        assertEquals("rate_limited", (limited.body as AuthController.RateLimitErrorResponse).code)
+        assertNotNull(limited.headers["Retry-After"])
+        val saved = requestRepository.findById(requireNotNull(request.id)).orElseThrow()
+        assertEquals(AdminLoginRequestStatus.PENDING, saved.status)
+        assertNull(saved.approvedByUserId)
     }
 
     @Test
@@ -112,21 +135,23 @@ class AdminAuthControllerMobileApprovalTest @Autowired constructor(
         val request = requestRepository.save(
             AdminLoginRequest(
                 emailNormalized = "expired-approval@sequo.test",
+                targetUserId = admin.id,
                 codeHash = "e".repeat(64),
                 requestedAt = now,
                 expiresAt = now.plusSeconds(1),
             )
         )
 
-        val response = controller.approveMobileLoginRequest(requireNotNull(admin.id), requireNotNull(request.id))
+        val response = approve(admin, request)
 
-        assertEquals(403, response.statusCode.value())
+        assertEquals(410, response.statusCode.value())
+        assertEquals("admin_login_request_expired", (response.body as AdminAuthController.AdminAuthErrorResponse).code)
     }
 
     @Test
     fun approvedRequestCannotBeRejectedAgain() {
         val admin = admin("already@sequo.test")
-        val request = pendingRequest("already@sequo.test").apply {
+        val request = pendingRequest(admin).apply {
             status = AdminLoginRequestStatus.APPROVED
         }
         requestRepository.saveAndFlush(request)
@@ -140,6 +165,19 @@ class AdminAuthControllerMobileApprovalTest @Autowired constructor(
         assertEquals(403, response.statusCode.value())
     }
 
+    @Test
+    fun legacyPendingRequestRequiresTheBrowserToStartAgain() {
+        val admin = admin("legacy-approval@sequo.test")
+        val request = pendingRequest(admin, targetUserId = null)
+        val response = approve(admin, request)
+        assertEquals(403, response.statusCode.value())
+        assertEquals("admin_login_approval_denied", (response.body as AdminAuthController.AdminAuthErrorResponse).code)
+        assertEquals(AdminLoginRequestStatus.PENDING, requestRepository.findById(requireNotNull(request.id)).orElseThrow().status)
+    }
+
+    private fun approve(user: User, request: AdminLoginRequest, code: String? = "ABC-DEF") =
+        controller.approveMobileLoginRequest(requireNotNull(user.id), requireNotNull(request.id), AdminAuthController.ApproveLoginRequest(code))
+
     private fun admin(email: String): User = userRepository.save(
         User(
             email = email,
@@ -148,12 +186,13 @@ class AdminAuthControllerMobileApprovalTest @Autowired constructor(
         )
     )
 
-    private fun pendingRequest(email: String): AdminLoginRequest {
+    private fun pendingRequest(user: User, targetUserId: String? = user.id): AdminLoginRequest {
         val now = Instant.now()
         return requestRepository.save(
             AdminLoginRequest(
-                emailNormalized = email,
-                codeHash = "h".repeat(64),
+                emailNormalized = requireNotNull(user.email),
+                targetUserId = targetUserId,
+                codeHash = tokenService.hash("ABCDEF"),
                 requestedAt = now,
                 expiresAt = now.plusSeconds(180),
             )

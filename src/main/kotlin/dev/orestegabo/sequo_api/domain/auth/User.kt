@@ -61,6 +61,9 @@ class User(
 
     @Transient
     var resetTokenExpiry: Instant? = null,
+
+    @Column(name = "display_email", length = 254)
+    var displayEmail: String? = null,
 ) {
     @get:Transient
     var displayName: String?
@@ -68,6 +71,12 @@ class User(
         set(value) {
             name = value
         }
+
+    @get:Transient
+    val profileDisplayEmail: String? get() = DisplayEmailPolicy.retainedSpelling(email, displayEmail)
+
+    @get:Transient
+    val canEditDisplayEmail: Boolean get() = DisplayEmailPolicy.canEdit(email)
 
     @PrePersist
     fun beforePersist() {

@@ -35,9 +35,10 @@ class AdminAuthControllerMobileRequestsTest @Autowired constructor(
             )
         )
         val now = Instant.now()
-        requestRepository.save(
+        val matchingRequest = requestRepository.save(
             AdminLoginRequest(
                 emailNormalized = "admin@sequo.test",
+                targetUserId = admin.id,
                 codeHash = "a".repeat(64),
                 codeCiphertext = codeProtector.protect("ABC-DEF"),
                 requestedAt = now,
@@ -49,6 +50,7 @@ class AdminAuthControllerMobileRequestsTest @Autowired constructor(
         requestRepository.save(
             AdminLoginRequest(
                 emailNormalized = "other@sequo.test",
+                targetUserId = admin.id,
                 codeHash = "b".repeat(64),
                 requestedAt = now,
                 expiresAt = now.plusSeconds(180),
@@ -57,6 +59,7 @@ class AdminAuthControllerMobileRequestsTest @Autowired constructor(
         requestRepository.save(
             AdminLoginRequest(
                 emailNormalized = "admin@sequo.test",
+                targetUserId = admin.id,
                 codeHash = "c".repeat(64),
                 requestedAt = now.minusSeconds(300),
                 expiresAt = now.minusSeconds(1),
@@ -68,7 +71,7 @@ class AdminAuthControllerMobileRequestsTest @Autowired constructor(
         val item = body.single() as AdminAuthController.MobileLoginRequestSummaryResponse
 
         assertEquals(200, response.statusCode.value())
-        assertTrue(item.code.matches(Regex("^[A-Z2-9]{3}-[A-Z2-9]{3}$")))
+        assertEquals(matchingRequest.id, item.requestId)
         assertEquals("Chrome on Mac", item.deviceLabel)
         assertEquals("Chrome 141", item.browserInfo)
     }
@@ -86,6 +89,7 @@ class AdminAuthControllerMobileRequestsTest @Autowired constructor(
         requestRepository.save(
             AdminLoginRequest(
                 emailNormalized = "super@sequo.test",
+                targetUserId = superAdmin.id,
                 codeHash = "d".repeat(64),
                 requestedAt = now,
                 expiresAt = now.plusSeconds(180),

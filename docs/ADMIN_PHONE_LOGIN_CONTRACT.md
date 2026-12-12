@@ -130,7 +130,6 @@ Success response:
 [
   {
     "requestId": "018f4b2a-6c55-7e2d-9f40-7a9f82c17411",
-    "code": "ZXH-NVB",
     "deviceLabel": "Chrome on MacBook Pro",
     "browserInfo": "Chrome 141, macOS",
     "requestedAt": "2026-10-12T09:12:00Z",
@@ -141,10 +140,10 @@ Success response:
 
 Rules:
 
-- Only return requests for the authenticated user's normalized email/account.
+- Only return requests bound to the authenticated account ID whose current normalized email still matches.
 - Only return requests if the user is eligible to approve admin web login.
 - Expired requests should not appear as actionable.
-- Do not return token material, code hashes, IP addresses, or internal metadata.
+- Return request metadata only. The approval code appears in the browser.
 
 ## Endpoint: Approve Request From Mobile
 
@@ -157,14 +156,8 @@ Authentication: `Authorization: Bearer <accessToken>`.
 Request body:
 
 ```json
-{}
-```
-
-Optional future body:
-
-```json
 {
-  "localBiometricVerified": true
+  "code": "ZXH-NVB"
 }
 ```
 
@@ -181,9 +174,20 @@ Rules:
 
 - Request must be `PENDING` and not expired.
 - Approving user must be active and have an allowed admin role.
-- Approving user's email/identity must match the requested email unless `SUPER_ADMIN` override is explicitly implemented and audited.
-- No token is returned by this endpoint.
-- Approval must be audited without tokens or raw code hashes.
+- The signed-in account must have the account ID bound at creation and the same current normalized email. This rule applies to Owners.
+- The browser creates the same visible response for every valid email. Only an eligible account present at creation can receive an actionable request. Requests created before account binding require a new browser request.
+- Enter the browser code on the phone. The server verifies it against the request hash before approving the request.
+- The approval response contains status and timestamps. The browser uses its existing exchange endpoint to obtain a session.
+- The audit records approval and rejected code checks. It omits the submitted code and credential material.
+
+| HTTP status | Error code | Meaning |
+|---|---|---|
+| 400 | `admin_login_code_incorrect` | Enter the code shown in the browser. |
+| 401 | | Refresh mobile authentication. |
+| 403 | `admin_login_approval_denied` | The request is unavailable to this account. |
+| 409 | `admin_login_request_resolved` | Someone has already acted on the request. |
+| 410 | `admin_login_request_expired` | Start a new browser request. |
+| 429 | `rate_limited` | Retry after the interval in `Retry-After`. |
 
 ## Endpoint: Reject Request From Mobile
 
@@ -215,6 +219,7 @@ Success response:
 Rules:
 
 - Request must be `PENDING` and not expired.
+- The signed-in account must have the account ID bound at creation and the same current normalized email.
 - Rejection prevents exchange.
 - No token is returned.
 - Do not expose internal details.
@@ -260,8 +265,9 @@ Rules:
 - Request must not be expired.
 - Request must not be consumed.
 - Code must match the stored verifier/hash.
-- The display code is stored encrypted for mobile display and verified through the server-side hash; plaintext code is not logged.
+- New requests store the display code's verifier. The mobile app receives request metadata and the browser exchange verifies the code against the same hash.
 - The approved user must still be active and eligible for admin web access at exchange time.
+- The approved user must still match the bound account ID and current normalized email.
 - On success, mark request `CONSUMED`.
 - The exchange is one-time only.
 - Tokens use the existing backend token/session infrastructure.
@@ -326,10 +332,10 @@ The UI must not show endpoint names, API base URLs, token wording, debug errors,
 Eligible mobile apps should show:
 
 - pending admin login requests
-- code to compare with the admin website
+- a field for entering the code shown in the admin website
 - device/browser label if provided
 - expiry time
 - approve/reject actions
-- warning: approve only if the code matches the admin website
+- a reminder to enter the browser code only for a login the person started
 
 Normal users should not be distracted by this flow.

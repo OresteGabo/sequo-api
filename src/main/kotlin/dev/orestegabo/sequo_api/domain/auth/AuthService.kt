@@ -168,10 +168,7 @@ class AuthService(
         }
         val appleChallenge = if (provider == AuthProvider.APPLE) {
             val id = challengeId?.takeIf { it.length in 1..255 } ?: return null
-            val challenge = authChallengeRepository.lockForAuthentication(id, AuthChallengePurpose.APPLE_SIGN_IN) ?: return null
-            if (challenge.consumedAt != null || !challenge.expiresAt.isAfter(Instant.now()) ||
-                challenge.requestingDeviceId != device.deviceId || challenge.requestingAppSource != device.appSource) return null
-            challenge
+            authChallengeRepository.lockCurrentAppleChallenge(id, device) ?: return null
         } else null
         val socialUser = if (appleChallenge != null) {
             appleVerifier.verify(token, appleChallenge.challengeHash)
@@ -215,7 +212,12 @@ class AuthService(
         }
 
         if (!user.canAuthenticate()) return null
-        return issueTokensForUser(user, provider, device)
+        val tokens = issueTokensForUser(user, provider, device) ?: return null
+        // Token issuance refreshes and locks this account before accepting the device sign-in.
+        if (provider == AuthProvider.GOOGLE && socialUser.emailVerified && user.displayEmail == null) {
+            user.displayEmail = DisplayEmailPolicy.fromVerifiedGoogleClaim(user.email, socialUser.email)
+        }
+        return tokens
     }
 
     @Transactional
@@ -431,13 +433,29 @@ class AuthService(
         }
 
     @Transactional
-    fun issueTokensForExistingUser(userId: String, provider: AuthProvider, device: DeviceBinding): AuthTokens? {
+    fun issueTokensForExistingUser(userId: String, provider: AuthProvider, device: DeviceBinding): AuthTokens? =
+        issueExistingUserSession(userId, provider, device, adminWebAuthenticated = false)
+
+    @Transactional
+    internal fun issueAdminWebTokensForExistingUser(userId: String, provider: AuthProvider, device: DeviceBinding): AuthTokens? {
+        require(device.appSource == AppSource.SEQUO_ADMIN)
+        return issueExistingUserSession(userId, provider, device, adminWebAuthenticated = true)
+    }
+
+    private fun issueExistingUserSession(userId: String, provider: AuthProvider, device: DeviceBinding, adminWebAuthenticated: Boolean): AuthTokens? {
         val user = userRepository.findById(userId).orElse(null) ?: return null
         if (!user.canAuthenticate()) return null
-        return issueTokensForUser(user, provider, device)
+        return issueTokensForUser(user, provider, device, adminWebAuthenticated)
     }
 
     fun currentUser(userId: String): User? = userRepository.findById(userId).orElse(null)
+
+    @Transactional
+    fun updateDisplayEmail(userId: String, candidate: String?): User? {
+        val user = lockAuthenticationUser(userId)?.takeIf { it.canAuthenticate() } ?: return null
+        user.displayEmail = DisplayEmailPolicy.requireEquivalentSpelling(user.email, candidate)
+        return user
+    }
 
     @Transactional
     fun revokeSession(sessionId: String, userId: String): Boolean {
@@ -454,7 +472,9 @@ class AuthService(
         pushDevices.revokeDevice(device.userId, device.deviceId, NotificationAppFamily.SEQUO_MERCHANT, at)
     }
 
-    private fun issueTokensForUser(user: User, provider: AuthProvider, device: DeviceBinding): AuthTokens? {
+    private fun issueTokensForUser(
+        user: User, provider: AuthProvider, device: DeviceBinding, adminWebAuthenticated: Boolean = false,
+    ): AuthTokens? {
         val userId = requireNotNull(user.id)
         val currentUser = lockAuthenticationUser(userId) ?: return null
         if (!currentUser.canAuthenticate()) return null
@@ -471,7 +491,8 @@ class AuthService(
         if (active != null && active.userId != userId && proof == null) rejectDeviceSwitch("previous_session_required")
 
         val refresh = tokenService.generate()
-        val persistedDevice = if (active != null && active.userId == userId) {
+        // A bearer issued before Admin web authentication must never inherit the new proof.
+        val persistedDevice = if (active != null && active.userId == userId && active.adminWebAuthenticated == adminWebAuthenticated) {
             active.rotate(refresh.tokenHash, now)
             active.fcmToken = device.fcmToken ?: active.fcmToken
             active.deviceLabel = device.deviceLabel ?: active.deviceLabel
@@ -484,12 +505,14 @@ class AuthService(
                 userDeviceRepository.delete(existing)
                 userDeviceRepository.flush()
             }
-            createDeviceSession(userId, device, refresh.tokenHash, now)
+            createDeviceSession(userId, device, refresh.tokenHash, now, adminWebAuthenticated)
         }
         return tokensForSession(currentUser, provider, persistedDevice, refresh.rawToken)
     }
 
-    private fun createDeviceSession(userId: String, device: DeviceBinding, hash: String, now: Instant): UserDevice = try {
+    private fun createDeviceSession(
+        userId: String, device: DeviceBinding, hash: String, now: Instant, adminWebAuthenticated: Boolean,
+    ): UserDevice = try {
         userDeviceRepository.saveAndFlush(UserDevice(
             userId = userId,
             deviceId = device.deviceId,
@@ -500,6 +523,7 @@ class AuthService(
             refreshTokenHash = hash,
             expiresAt = now.plus(DeviceRefreshLifetime),
             lastActiveAt = now,
+            adminWebAuthenticated = adminWebAuthenticated,
         ))
     } catch (error: DataIntegrityViolationException) {
         val constraint = generateSequence(error.cause) { it.cause }

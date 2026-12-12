@@ -36,9 +36,9 @@ class AdminAuthControllerExchangeTest @Autowired constructor(
 
     @Test
     fun approvedRequestExchangesOnceForAdminWebTokens() {
-        val start = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("exchange@sequo.test")).body as AdminAuthController.LoginRequestStartResponse
         val admin = userRepository.save(User(email = "exchange@sequo.test", provider = AuthProvider.GOOGLE, roles = mutableSetOf(RoleCode.ADMIN)))
-        assertEquals(200, controller.approveMobileLoginRequest(requireNotNull(admin.id), start.requestId).statusCode.value())
+        val start = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("exchange@sequo.test")).body as AdminAuthController.LoginRequestStartResponse
+        assertEquals(200, approve(admin, start).statusCode.value())
 
         val response = controller.exchangeLoginRequest(start.requestId, AdminAuthController.ExchangeLoginRequest(start.code, "admin-browser-1"))
         val body = response.body as AdminAuthController.ExchangeLoginResponse
@@ -70,11 +70,11 @@ class AdminAuthControllerExchangeTest @Autowired constructor(
 
     @Test
     fun wrongCodeCannotExchange() {
-        val start = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("wrong-code@sequo.test")).body as AdminAuthController.LoginRequestStartResponse
         val admin = userRepository.save(User(email = "wrong-code@sequo.test", provider = AuthProvider.GOOGLE, roles = mutableSetOf(RoleCode.ADMIN)))
-        controller.approveMobileLoginRequest(requireNotNull(admin.id), start.requestId)
+        val start = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("wrong-code@sequo.test")).body as AdminAuthController.LoginRequestStartResponse
+        assertEquals(200, approve(admin, start).statusCode.value())
 
-        val response = controller.exchangeLoginRequest(start.requestId, AdminAuthController.ExchangeLoginRequest("ABC-DEF", "admin-browser-wrong"))
+        val response = controller.exchangeLoginRequest(start.requestId, AdminAuthController.ExchangeLoginRequest(wrongCode(start.code), "admin-browser-wrong"))
 
         assertEquals(401, response.statusCode.value())
         assertNull(userDeviceRepository.findByDeviceId("admin-browser-wrong"))
@@ -82,22 +82,22 @@ class AdminAuthControllerExchangeTest @Autowired constructor(
 
     @Test
     fun repeatedWrongExchangeAttemptsAreRateLimited() {
-        val start = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("exchange-limit@sequo.test")).body as AdminAuthController.LoginRequestStartResponse
         val admin = userRepository.save(User(email = "exchange-limit@sequo.test", provider = AuthProvider.GOOGLE, roles = mutableSetOf(RoleCode.ADMIN)))
-        controller.approveMobileLoginRequest(requireNotNull(admin.id), start.requestId)
+        val start = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("exchange-limit@sequo.test")).body as AdminAuthController.LoginRequestStartResponse
+        assertEquals(200, approve(admin, start).statusCode.value())
 
         repeat(8) {
             assertEquals(
                 401,
                 controller.exchangeLoginRequest(
                     start.requestId,
-                    AdminAuthController.ExchangeLoginRequest("ABC-DEF", "wrong-exchange-$it"),
+                    AdminAuthController.ExchangeLoginRequest(wrongCode(start.code), "wrong-exchange-$it"),
                 ).statusCode.value(),
             )
         }
         val blocked = controller.exchangeLoginRequest(
             start.requestId,
-            AdminAuthController.ExchangeLoginRequest("ABC-DEF", "wrong-exchange-blocked"),
+            AdminAuthController.ExchangeLoginRequest(wrongCode(start.code), "wrong-exchange-blocked"),
         )
 
         assertEquals(429, blocked.statusCode.value())
@@ -108,13 +108,31 @@ class AdminAuthControllerExchangeTest @Autowired constructor(
     @Test
     fun pendingAndRejectedRequestsCannotExchange() {
         val pending = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("pending-exchange@sequo.test")).body as AdminAuthController.LoginRequestStartResponse
-        val rejected = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("rejected-exchange@sequo.test")).body as AdminAuthController.LoginRequestStartResponse
         val admin = userRepository.save(User(email = "rejected-exchange@sequo.test", provider = AuthProvider.GOOGLE, roles = mutableSetOf(RoleCode.ADMIN)))
-        controller.rejectMobileLoginRequest(requireNotNull(admin.id), rejected.requestId, AdminAuthController.RejectLoginRequest("not_me"))
+        val rejected = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest("rejected-exchange@sequo.test")).body as AdminAuthController.LoginRequestStartResponse
+        assertEquals(200, controller.rejectMobileLoginRequest(requireNotNull(admin.id), rejected.requestId, AdminAuthController.RejectLoginRequest("not_me")).statusCode.value())
 
         assertEquals(401, controller.exchangeLoginRequest(pending.requestId, AdminAuthController.ExchangeLoginRequest(pending.code)).statusCode.value())
         assertEquals(401, controller.exchangeLoginRequest(rejected.requestId, AdminAuthController.ExchangeLoginRequest(rejected.code)).statusCode.value())
     }
+
+    @Test
+    fun browserCannotExchangeAfterTheApproverEmailChanges() {
+        val email = "exchange-email-change@sequo.test"
+        val admin = userRepository.save(User(email = email, roles = mutableSetOf(RoleCode.ADMIN)))
+        val start = controller.startLoginRequest(AdminAuthController.LoginRequestStartRequest(email)).body as AdminAuthController.LoginRequestStartResponse
+        assertEquals(200, approve(admin, start).statusCode.value())
+        admin.email = "changed-exchange-email@sequo.test"
+        userRepository.saveAndFlush(admin)
+
+        assertEquals(401, controller.exchangeLoginRequest(start.requestId, AdminAuthController.ExchangeLoginRequest(start.code)).statusCode.value())
+        assertEquals(AdminLoginRequestStatus.APPROVED, requestRepository.findById(start.requestId).orElseThrow().status)
+    }
+
+    private fun approve(user: User, start: AdminAuthController.LoginRequestStartResponse) =
+        controller.approveMobileLoginRequest(requireNotNull(user.id), start.requestId, AdminAuthController.ApproveLoginRequest(start.code))
+
+    private fun wrongCode(code: String): String = (if (code.first() == 'A') 'B' else 'A') + code.drop(1)
 
     private fun capturedAuditEvents(): List<AdminAuthAuditEvent> {
         val captor = ArgumentCaptor.forClass(AdminAuthAuditEvent::class.java)

@@ -64,7 +64,7 @@ class AccountDataExportService(private val jdbc: JdbcTemplate, private val users
         fun add(name: String, table: String, fields: String, ownership: String = "user_id=?") {
             sections[name] = rows(table, fields, ownership, userId)
         }
-        add("Account", "users", "id,email,phone_number,display_name,avatar_url,provider,status,created_at,updated_at", "id=?")
+        add("Account", "users", "id,email,display_email,phone_number,display_name,avatar_url,provider,status,created_at,updated_at", "id=?")
         add("Roles", "user_roles", "role_code")
         add("Profile", "customer_profiles", "display_name,phone_number,receipt_email,default_address_id,marketing_opt_in,created_at,updated_at")
         add("Saved addresses", "customer_addresses", "id,kind,label,recipient_name,phone_number,city,area,street_hint,latitude,longitude,active,created_at,updated_at")
