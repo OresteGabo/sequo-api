@@ -76,11 +76,13 @@ private val adminReferenceFields: Map<Class<*>, List<AdminReferenceField>> = map
     AdminNegotiationThreadDto::class.java to listOf(primary("id", BARGAINING), relation("customerId", "customerReference", USER), relation("merchantId", "merchantReference", MERCHANT), relation("productId", "productReference", PRODUCT)),
     AdminNegotiationOfferDto::class.java to listOf(relation("actorUserId", "actorReference", USER)),
     AdminDeletionRequestDto::class.java to listOf(relation("userId", "userReference", USER)),
+    AdminDeletionReviewDto::class.java to listOf(relation("actorUserId", "actorReference", USER)),
     PausedCourierAlert::class.java to listOf(relation("courierId", "courierReference", COURIER)),
     DeliveryMissionAlert::class.java to listOf(primary("missionId", DELIVERY), relation("orderId", "orderReference", ORDER), relation("courierId", "courierReference", COURIER)),
     MerchantSubOrderAlert::class.java to listOf(primary("subOrderId", MERCHANT_ORDER), relation("orderId", "orderReference", ORDER), relation("merchantId", "merchantReference", MERCHANT)),
     RelayParcelAlert::class.java to listOf(primary("parcelId", PARCEL), relation("relayPointId", "relayReference", RELAY), relation("orderId", "orderReference", ORDER), relation("returnId", "returnReference", RETURN)),
     // Only these wrappers may be traversed. No object-wide *Id/string heuristics.
+    AdminDirectoryPage::class.java to emptyList(),
     AdminDeliveryDto::class.java to emptyList(), AdminPaymentsDto::class.java to emptyList(),
     AdminPaymentCheckoutDetailDto::class.java to emptyList(), AdminCommissionsDto::class.java to emptyList(),
     AdminRelayDto::class.java to emptyList(), AdminOrderDetailDto::class.java to emptyList(),

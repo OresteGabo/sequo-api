@@ -26,6 +26,7 @@ import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Duration
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 
 data class CreateMerchantSubOrderCommand(
     val subOrderCode: String,
@@ -167,11 +168,12 @@ class MerchantFulfillmentService(
         createdAt: Instant = Instant.now(),
         responseDeadlineEligible: Boolean = false,
     ): MerchantSubOrderSnapshot {
-        val now = createdAt
+        val now = createdAt.truncatedTo(ChronoUnit.MICROS)
         val parent = orders.lockForCompletion(command.orderId)
         require(parent?.orderStatus != CustomerOrderStatus.CANCELLED) { "A cancelled order cannot receive a new merchant part." }
         val timed = responseDeadlineEligible && responsePolicy?.enabled == true && parent?.paymentStatus == PaymentValidationStatus.Validated &&
             parent.orderStatus == CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT
+        val responseDeadline = if (timed) now.plus(requireNotNull(responsePolicy).responseWindow).truncatedTo(ChronoUnit.MICROS) else null
         val subOrder = MerchantSubOrder(
             subOrderCode = command.subOrderCode,
             orderId = command.orderId,
@@ -180,10 +182,10 @@ class MerchantFulfillmentService(
             commissionRateBps = command.commissionRateBps,
             commissionCfa = command.commissionCfa,
             merchantNetCfa = command.merchantNetCfa,
-            sellerResponseDueAt = now.plus(if (timed) requireNotNull(responsePolicy).responseWindow else sellerResponseSla),
-            alertUntilAt = if (timed) now.plus(requireNotNull(responsePolicy).alertWindow) else null,
-            responseDeadlineAt = if (timed) now.plus(requireNotNull(responsePolicy).responseWindow) else null,
-            packingDueAt = now.plus(packingSla),
+            sellerResponseDueAt = responseDeadline ?: now.plus(sellerResponseSla).truncatedTo(ChronoUnit.MICROS),
+            alertUntilAt = if (timed) now.plus(requireNotNull(responsePolicy).alertWindow).truncatedTo(ChronoUnit.MICROS) else null,
+            responseDeadlineAt = responseDeadline,
+            packingDueAt = now.plus(packingSla).truncatedTo(ChronoUnit.MICROS),
             createdAt = now,
             updatedAt = now,
         )
@@ -414,7 +416,7 @@ class MerchantFulfillmentService(
             )
         }
 
-        val effectiveAt = occurredAt ?: Instant.now()
+        val effectiveAt = (occurredAt ?: Instant.now()).truncatedTo(ChronoUnit.MICROS)
         if (subOrder.responseExpiredAt != null) return MerchantFulfillmentServiceResult.Rejected(
             "merchant_response_deadline_expired", "Merchant confirmation expired. Refresh the order and contact SEQUO if review is required.")
         val alreadyApplied = when (event) {

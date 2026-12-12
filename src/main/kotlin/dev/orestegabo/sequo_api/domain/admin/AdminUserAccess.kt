@@ -84,7 +84,7 @@ class AdminUserAccessService(
     private val changes: AdminAccessChangeRepository,
     private val accessRevocation: AccountAccessRevocation,
     private val deletionRequests: AccountDeletionRequestRepository,
-    private val relayPoints: dev.orestegabo.sequo_api.domain.relay.RelayPointRepository,
+    private val continuity: AccountAccessContinuity,
     private val entityManager: EntityManager,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -111,7 +111,7 @@ class AdminUserAccessService(
         if (active && status.canAuthenticate() && deletionRequests.blocksAccountAccess(id)) {
             conflict("account_deletion_access_blocked", "A deletion request blocks this account's access.")
         }
-        if (!active || !status.canAuthenticate()) { protectLastSuper(target); protectOwners(target); protectRelayOperator(target) }
+        if (!active || !status.canAuthenticate()) continuity.blockingAccessRemoval(target)?.let { throw it }
         val before = accessValue(target)
         target.active = active; target.status = status
         accessRevocation.invalidate(target)
@@ -127,11 +127,12 @@ class AdminUserAccessService(
         val target = target(id, actor)
         authorizePersonnelTarget(actor, target, role = role)
         replay(command)?.let { return AdminPartyMutationDto(userDto(target), changeDto(it)) }
+        require(!grant || role != RoleCode.SUPPORT_AGENT) { "Legacy support access can only be revoked. Assign Operations for new staff." }
         fresh(target.updatedAt, command.expected)
         require(target.active && target.status.canAuthenticate()) { "Role changes require an active established account." }
         if (!grant) {
-            if (role == RoleCode.SUPER_ADMIN) protectLastSuper(target)
-            if (role == RoleCode.RELAY_PARTNER) protectRelayOperator(target)
+            if (role == RoleCode.SUPER_ADMIN) continuity.lastOwnerBlocker(target)?.let { throw it }
+            if (role == RoleCode.RELAY_PARTNER) continuity.relayOperatorBlocker(target)?.let { throw it }
             if (memberships.findByUserIdOrderByCreatedAtAsc(id).any { it.active && it.role == role })
                 conflict("active_membership_role_required", "Deactivate the matching merchant memberships before revoking this role; membership-derived access cannot silently restore it.")
             require(target.roles.size > 1 || role !in target.roles) { "An account must retain at least one explicit role." }
@@ -160,7 +161,8 @@ class AdminUserAccessService(
         val scope = scopes.findById(scopeId).orElse(null)
         fresh(scope?.updatedAt ?: merchant.updatedAt, command.expected)
         val existing = memberships.findByUserIdAndMerchantIdAndRole(userId, merchantId, role)
-        if (!active && existing?.active == true && role == RoleCode.MERCHANT_OWNER) protectOwner(merchantId, userId)
+        if (!active && existing?.active == true && role == RoleCode.MERCHANT_OWNER)
+            continuity.merchantOwnerBlocker(merchantId, userId)?.let { throw it }
         val before = "merchant=$merchantId;role=$role;active=${existing?.active?.toString() ?: "ABSENT"}"
         val at = tick(global, maxOf(target.updatedAt, scope?.updatedAt ?: merchant.updatedAt))
         val record = existing ?: MerchantMembership(userId = userId, merchantId = merchantId, role = role, createdAt = at)
@@ -195,27 +197,6 @@ class AdminUserAccessService(
         entityManager.refresh(user)
         require(user.status in managedStatuses) { "This account is pending verification or deleted; its identity cannot be promoted or recreated here." }
         return user
-    }
-    private fun protectRelayOperator(user: User) {
-        if (relayPoints.findByOperatorUserId(requireNotNull(user.id)).any { it.status == "ACTIVE" })
-            conflict("relay_operator_unbind_required", "Remove or reassign the operator through the audited relay-site controls before disabling this account or revoking RELAY_PARTNER. No site assignment was changed.")
-    }
-    private fun protectLastSuper(user: User) {
-        if (user.active && user.status.canAuthenticate() && RoleCode.SUPER_ADMIN in user.roles &&
-            users.findAll().count { it.active && it.status.canAuthenticate() && RoleCode.SUPER_ADMIN in it.roles } <= 1)
-            conflict("last_super_admin_required", "Keep another active SUPER_ADMIN before removing this account's access.")
-    }
-    private fun protectOwners(user: User) {
-        if (user.active && user.status.canAuthenticate()) memberships.findByUserIdOrderByCreatedAtAsc(requireNotNull(user.id))
-            .filter { it.active && it.role == RoleCode.MERCHANT_OWNER }.forEach { protectOwner(it.merchantId, requireNotNull(user.id)) }
-    }
-    private fun protectOwner(merchantId: String, removedUser: String) {
-        if (merchants.findById(merchantId).orElse(null)?.status?.equals("ACTIVE", true) != true) return
-        val another = memberships.findByMerchantIdOrderByCreatedAtAsc(merchantId).any { membership ->
-            membership.active && membership.role == RoleCode.MERCHANT_OWNER && membership.userId != removedUser &&
-                users.findById(membership.userId).orElse(null)?.let { it.active && it.status.canAuthenticate() && RoleCode.MERCHANT_OWNER in it.roles } == true
-        }
-        if (!another) conflict("sole_owner_review_required", "Add another active, authorized merchant owner before removing this owner's access. The merchant ownership identity is not changed here.")
     }
     private data class Command(val domain: String, val user: String, val merchant: String?, val action: String, val actor: String, val reason: String, val expected: Instant, val key: String, val hash: String)
     private fun command(domain: String, user: String, merchant: String?, action: String, actor: String, value: String, reason: String?, expected: Instant?, key: String?): Command {

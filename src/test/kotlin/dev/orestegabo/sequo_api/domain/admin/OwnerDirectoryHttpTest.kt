@@ -32,8 +32,10 @@ class OwnerDirectoryHttpTest @Autowired constructor(
     private val json = ObjectMapper()
     private fun user(vararg roles: RoleCode) = users.saveAndFlush(User(email = "${UUID.randomUUID()}@fixture.invalid", name = "Fixture person", roles = roles.toMutableSet()))
     private fun token(user: User) = jwt.generateAccessToken(auth.accountSession(user))
-    private fun call(path: String, user: User, method: String = "GET", body: Any? = null, override: String? = null): HttpResponse<String> {
-        val builder = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/admin/web/directory/$path")).header("Authorization", "Bearer ${override ?: token(user)}")
+    private fun call(path: String, user: User, method: String = "GET", body: Any? = null, override: String? = null): HttpResponse<String> =
+        adminCall("directory/$path", user, method, body, override)
+    private fun adminCall(path: String, user: User, method: String = "GET", body: Any? = null, override: String? = null): HttpResponse<String> {
+        val builder = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/admin/web/$path")).header("Authorization", "Bearer ${override ?: token(user)}")
         if (body != null) builder.header("Content-Type", "application/json")
         return client.send(builder.method(method, body?.let { HttpRequest.BodyPublishers.ofString(json.writeValueAsString(it)) } ?: HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString())
     }
@@ -167,5 +169,31 @@ class OwnerDirectoryHttpTest @Autowired constructor(
         assertEquals(409, call(path, owner, "PATCH", guarded(path, owner) + ("status" to "ACTIVE")).statusCode())
         users.findById(operator.id!!).orElseThrow().let { it.active = true; users.saveAndFlush(it) }
         assertEquals(200, call(path, owner, "PATCH", guarded(path, owner) + ("status" to "ACTIVE")).statusCode())
+    }
+
+    @Test fun archivedHubAcceptsAReplacementAndCannotRestoreAnOperatorAlreadyOnAnActiveSite() {
+        val owner = user(RoleCode.SUPER_ADMIN)
+        val former = user(RoleCode.RELAY_PARTNER)
+        val assigned = user(RoleCode.RELAY_PARTNER)
+        val available = user(RoleCode.RELAY_PARTNER)
+        val point = points.saveAndFlush(RelayPointRecord(UUID.randomUUID().toString(), name = "Archived hub", operatorUserId = former.id))
+        points.saveAndFlush(RelayPointRecord(UUID.randomUUID().toString(), name = "Active hub", operatorUserId = assigned.id))
+        val path = "hubs/${point.id}"
+        assertEquals(200, call(path, owner, "DELETE", guarded(path, owner)).statusCode())
+        val revision = { tree(call(path, owner))["record"]["updatedAt"].asText() }
+        fun assign(operator: User) = adminCall("relay-sites/${point.id}/operator", owner, "PUT", mapOf(
+            "operatorUserId" to operator.id, "expectedUpdatedAt" to revision(),
+            "reason" to "Reviewed replacement hub operator", "idempotencyKey" to UUID.randomUUID().toString(),
+        ))
+
+        assertEquals(200, assign(assigned).statusCode())
+        val blocked = call(path, owner, "PATCH", guarded(path, owner) + ("status" to "ACTIVE"))
+        assertEquals(409, blocked.statusCode(), blocked.body())
+        assertTrue(blocked.body().contains("relay_operator_already_assigned"))
+        assertEquals("INACTIVE", points.findById(point.id).orElseThrow().status)
+        assertEquals(200, assign(available).statusCode())
+        val restored = call(path, owner, "PATCH", guarded(path, owner) + ("status" to "ACTIVE"))
+        assertEquals(200, restored.statusCode(), restored.body())
+        assertEquals(available.id, points.findById(point.id).orElseThrow().operatorUserId)
     }
 }

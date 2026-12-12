@@ -620,7 +620,7 @@ class AdminWebController(
         }
 }
 
-private fun User.toAdminDto(): AdminUserDto =
+internal fun User.toAdminDto(): AdminUserDto =
     AdminUserDto(
         id = requireNotNull(id),
         email = email,
@@ -634,7 +634,7 @@ private fun User.toAdminDto(): AdminUserDto =
         updatedAt = updatedAt,
     )
 
-private fun MerchantRecord.toAdminDto(): AdminMerchantDto =
+internal fun MerchantRecord.toAdminDto(): AdminMerchantDto =
     AdminMerchantDto(
         id = id,
         ownerUserId = ownerUserId,

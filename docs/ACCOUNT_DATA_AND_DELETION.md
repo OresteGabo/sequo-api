@@ -24,9 +24,9 @@ Interactive archives are capped at 10,000 records per section and 48 MiB of expa
 
 Sequo and Sequo Hub ask for one explicit confirmation. Customers can download a copy of their data first. The authenticated request is `POST /api/account/deletion-requests` with confirmation `DELETE_MY_ACCOUNT`. The user ID comes from the authenticated session.
 
-The API records or reuses the active request and disables access in the same transaction. It revokes Sequo sessions and notification-device tokens. Requests made with previously issued credentials, token refresh, and sign-in for the affected account are blocked. Existing requests in `REQUESTED`, `UNDER_REVIEW`, `APPROVED` or `COMPLETED` also block access without a batch update of user records. The submitting app clears its session and shows a receipt. Before confirming, people can cancel and continue using their account.
+The API records or reuses the active request. When access removal can proceed immediately, it disables the account and revokes Sequo sessions and notification-device tokens in the same transaction. Existing blocking requests in `REQUESTED`, `UNDER_REVIEW`, `APPROVED` or `COMPLETED` also block access without a batch update of user records. The API accepts a request from the last active Owner, a sole merchant owner, an assigned hub operator, or a rider with a current mission, and defers revocation while the required handover is pending. The receipt exposes this as `accessRevocationDeferred`. The submitting app clears its local session and shows a receipt. Before confirming, people can cancel and continue using their account.
 
-The request remains in the admin queue. A receipt confirms submission and access removal. Permanent erasure requires separate processing, including review of open orders, disputes and any records that must be kept.
+The receipt confirms submission. Permanent erasure requires separate processing, including review of open orders, disputes and any records that must be kept.
 
 ## Processing after sign-out
 
@@ -36,7 +36,7 @@ The request remains in the admin queue. A receipt confirms submission and access
 4. Track the applicable response deadline, verify erasure and send completion confirmation through the verified contact channel. Publish the approved processing time before production rollout. Apple permits manual processing and asks for an estimated time and a confirmation on completion. Togo’s Law 2019-014 sets out the rights and timing obligations in Articles 46–49. [Apple account deletion guidance](https://developer.apple.com/support/offering-account-deletion-in-your-app/) · [Togo’s official text](https://numerique.gouv.tg/wp-content/uploads/2020/01/Loi-n-2019-014-du-29-octobre-2019-relative-a-la-protection-des-donnees-a-caractere-personnel-in-JO29102019.pdf#page=11)
 5. Publish the SEQUO website's `/confidentialite#account-deletion` and `/en/privacy#account-deletion` sections and use the public URL in Play Console. Verify that the monitored contact accepts requests without requiring the app or a signed-in session. [Google Play account deletion requirements](https://support.google.com/googleplay/android-developer/answer/13327111)
 
-The backend currently records the request and disables access. The admin queue is read-only and there is no automated erasure executor. A completed case requires evidence of the actual processing above.
+All Admin tiers can view queue metadata. The queue API supports filtering by status and paging through older requests. An Owner can open a review, approve or decline a submitted request, cancel a request, or record completion after actual processing. Each decision records the reviewer, previous and new statuses, reason and timestamp. A different Owner reviews requests submitted by an Owner. Approval applies any deferred access revocation once the relevant handover has been completed. After rejection or cancellation, an Owner can separately restore an account that was already locked. Recording completion requires a reference to the verified processing. The review action does not erase account data or contact the requester.
 
 ## Verification
 

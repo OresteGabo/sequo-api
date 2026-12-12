@@ -53,6 +53,7 @@ class OwnerDirectoryService(private val users: UserRepository, private val auth:
     private val subOrders: MerchantSubOrderRepository, private val parcels: RelayParcelRecordRepository,
     private val pending: PendingPaymentCheckoutRepository, private val operations: OwnerDirectoryRepository,
     private val accessChanges: AdminAccessChangeRepository, private val em: EntityManager, private val references: PublicReferenceRegistry,
+    private val access: AccountAccessPolicy,
 ) {
     private val json = ObjectMapper()
     private val activeMissions = DeliveryMissionRecordStatus.entries.toSet() - setOf(DeliveryMissionRecordStatus.CANCELLED,
@@ -63,7 +64,7 @@ class OwnerDirectoryService(private val users: UserRepository, private val auth:
         scopes.lockScope("GLOBAL") ?: conflict("directory_guard_unavailable", "Access guard is unavailable.")
         val user = users.lockCheckoutOwner(actor) ?: throw ResponseStatusException(HttpStatus.FORBIDDEN)
         em.refresh(user)
-        if (!user.active || !user.status.canAuthenticate() || RoleCode.SUPER_ADMIN !in user.roles) throw ResponseStatusException(HttpStatus.FORBIDDEN)
+        if (!access.canAuthenticate(user) || RoleCode.SUPER_ADMIN !in user.roles) throw ResponseStatusException(HttpStatus.FORBIDDEN)
     }
     private fun intent(actor: String, kind: String, action: String, request: Any, reason: String?, key: String?): Intent {
         require(kind in setOf("accounts", "merchants", "couriers", "hubs")) { "Unknown directory." }
@@ -127,8 +128,10 @@ class OwnerDirectoryService(private val users: UserRepository, private val auth:
                 else -> null to RoleCode.CUSTOMER
             }
             val person = userId?.let { users.findById(it).orElse(null) }
-            if (person == null || !person.active || !person.status.canAuthenticate() || role !in person.roles)
+            if (person == null || !access.canAuthenticate(person) || role !in person.roles)
                 conflict("directory_personnel_unavailable", "Assign an active authorized account before restoring this profile.")
+            if (kind == "hubs" && sites.existsByOperatorUserIdAndStatusAndIdNot(requireNotNull(userId), "ACTIVE", id))
+                conflict("relay_operator_already_assigned", "Assign an operator who is available for this hub before restoring it.")
         }
         val previous = Instant.parse(before.getValue("updatedAt").toString())
         val at = maxOf(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS), previous.plusNanos(1000))

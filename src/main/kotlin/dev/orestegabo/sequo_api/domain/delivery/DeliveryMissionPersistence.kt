@@ -55,6 +55,7 @@ import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Duration
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 
 enum class DeliveryMissionRecordMode { STANDARD, EXPRESS, PROGRAMMED, CLICK_COLLECT, RELAY }
 enum class DeliveryMissionRecordDestination { CUSTOMER_ADDRESS, RELAY_POINT, SEQUO_CONSOLIDATION }
@@ -811,11 +812,13 @@ class DeliveryMissionService(
         if (!result.accepted) return rejected("invalid_mission_transition", result.reason)
 
         if (mission.courierId == null) refreshWorkforce(mission, resolvedCourierId, "Rider accepted an open offer.")
+        // Timestamp columns retain microseconds. The acknowledgement and a retry must return the same instant.
+        val acceptedAt = at.truncatedTo(ChronoUnit.MICROS)
         mission.courierId = resolvedCourierId
-        mission.assignedAt = mission.assignedAt ?: at
+        mission.assignedAt = mission.assignedAt ?: acceptedAt
         mission.status = result.nextStatus.toRecordStatus()
-        mission.acceptedAt = at
-        mission.updatedAt = at
+        mission.acceptedAt = acceptedAt
+        mission.updatedAt = acceptedAt
         return success(repository.save(mission), result.reason)
     }
 
@@ -1154,7 +1157,7 @@ class DeliveryMissionService(
                     missionId = missionId,
                     actorUserId = actorId,
                     eventType = event,
-                    createdAt = at,
+                    createdAt = at.truncatedTo(ChronoUnit.MICROS),
                 )
             )
         }
@@ -1284,17 +1287,18 @@ class DeliveryMissionService(
             )
         )
         if (!result.accepted) return rejected("invalid_mission_transition", result.reason)
+        val recordedAt = at.truncatedTo(ChronoUnit.MICROS)
         if (riderPickup) {
-            recordMerchantPickup(mission, receivedPackageCount, at)?.let { return it }
+            recordMerchantPickup(mission, receivedPackageCount, recordedAt)?.let { return it }
         }
         mission.status = result.nextStatus.toRecordStatus()
-        mission.updatedAt = at
+        mission.updatedAt = recordedAt
         when (event) {
-            DeliveryMissionEvent.CourierAccepts -> mission.acceptedAt = at
-            DeliveryMissionEvent.CourierPicksUpFromSeller -> { mission.pickupAt = at; mission.pickupProofMetadata = proof; mission.pickupProofActorId = actorId }
+            DeliveryMissionEvent.CourierAccepts -> mission.acceptedAt = recordedAt
+            DeliveryMissionEvent.CourierPicksUpFromSeller -> { mission.pickupAt = recordedAt; mission.pickupProofMetadata = proof; mission.pickupProofActorId = actorId }
             DeliveryMissionEvent.CourierDeliversToCustomer,
-            DeliveryMissionEvent.RelayReleasesToCustomer -> { mission.deliveredAt = at; mission.dropoffProofMetadata = proof; mission.dropoffProofActorId = actorId }
-            DeliveryMissionEvent.CourierDepositsAtRelay -> { mission.relayDepositedAt = at; mission.relayDepositProofMetadata = proof; mission.relayDepositProofActorId = actorId }
+            DeliveryMissionEvent.RelayReleasesToCustomer -> { mission.deliveredAt = recordedAt; mission.dropoffProofMetadata = proof; mission.dropoffProofActorId = actorId }
+            DeliveryMissionEvent.CourierDepositsAtRelay -> { mission.relayDepositedAt = recordedAt; mission.relayDepositProofMetadata = proof; mission.relayDepositProofActorId = actorId }
             DeliveryMissionEvent.ReportProblem -> mission.problemMetadata = problemReason
             DeliveryMissionEvent.OfferToCourier -> mission.offerAttempt++
             DeliveryMissionEvent.Cancel -> Unit
@@ -1309,7 +1313,7 @@ class DeliveryMissionService(
                 ConsolidationPackageCollectedEvent(
                     orderId = saved.orderId,
                     subOrderId = collectedSubOrderId,
-                    collectedAt = at,
+                    collectedAt = recordedAt,
                     actorUserId = actorId,
                 )
             )

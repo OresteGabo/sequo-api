@@ -166,21 +166,19 @@ class MerchantFulfillmentControllerTest @Autowired constructor(
         val merchant = auth("merchant-controller-1", RoleCode.MERCHANT_OWNER)
         val subOrder = controller.create(admin, command("CTRL-ESCALATION")).bodyAs<MerchantSubOrderSnapshot>()
 
-        val escalation = controller.escalate(
-            support,
-            subOrder.id,
-            MerchantFulfillmentController.EscalateRequest(
-                reason = MerchantFulfillmentEscalationReason.MANUAL_SUPPORT_REVIEW,
-                note = "Seller called support and needs manual follow-up.",
-            ),
+        val request = MerchantFulfillmentController.EscalateRequest(
+            reason = MerchantFulfillmentEscalationReason.MANUAL_SUPPORT_REVIEW,
+            note = "Seller called support and needs manual follow-up.",
         )
+        assertEquals(HttpStatus.FORBIDDEN, controller.escalate(support, subOrder.id, request).statusCode)
+        val escalation = controller.escalate(admin, subOrder.id, request)
         val merchantRead = controller.escalations(merchant, subOrder.id)
         val supportRead = controller.escalations(support, subOrder.id)
 
         assertEquals(HttpStatus.OK, escalation.statusCode)
         escalation.bodyAs<MerchantFulfillmentEscalationSnapshot>().also {
             assertEquals(subOrder.id, it.subOrderId)
-            assertEquals("support-escalation-admin", it.actorUserId)
+            assertEquals("admin-escalation", it.actorUserId)
             assertEquals(MerchantFulfillmentEscalationReason.MANUAL_SUPPORT_REVIEW, it.reason)
         }
         assertEquals(HttpStatus.FORBIDDEN, merchantRead.statusCode)

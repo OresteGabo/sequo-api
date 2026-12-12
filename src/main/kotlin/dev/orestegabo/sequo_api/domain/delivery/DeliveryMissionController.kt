@@ -142,7 +142,7 @@ class DeliveryMissionController(
             service.listForCourier(visibleCourierId, statuses)
         }
         val actor = requireNotNull(authentication)
-        val visible = if (actor.hasRole(RoleCode.COURIER) && !actor.hasAnyRole(RoleGroups.AdminOperations)) {
+        val visible = if (actor.hasRole(RoleCode.COURIER) && !actor.hasAnyRole(RoleGroups.AdminReaders)) {
             missions.filter { service.canReadAsRider(it, userId ?: actor.name) }
         } else missions
         ResponseEntity.ok(visible)
@@ -346,9 +346,9 @@ class DeliveryMissionController(
         @PathVariable missionId: String,
         @RequestBody request: ProblemRequest,
     ): ResponseEntity<Any> = roleActorRequired(authentication, userId, RoleGroups.DeliveryProblemReporters) {
-        if (requireNotNull(authentication).hasRole(RoleCode.RELAY_PARTNER) && !authentication.hasAnyRole(RoleGroups.AdminOperations) &&
+        if (requireNotNull(authentication).hasRole(RoleCode.RELAY_PARTNER) && !authentication.hasAnyRole(RoleGroups.AdminOnly) &&
             !relayMissionAllowed(authentication, missionId)) return@roleActorRequired ResponseEntity.status(403).build()
-        if (authentication.hasRole(RoleCode.COURIER) && !authentication.hasAnyRole(RoleGroups.AdminOperations)) {
+        if (authentication.hasRole(RoleCode.COURIER) && !authentication.hasAnyRole(RoleGroups.AdminOnly)) {
             return@roleActorRequired service.reportRiderProblem(
                 missionId, it, RiderDeliveryIncidentRequest(reason = request.reason, idempotencyKey = request.idempotencyKey),
             ).toResponse()
@@ -395,7 +395,7 @@ class DeliveryMissionController(
         if (authentication == null) return ResponseEntity.status(401).build()
         if (!authentication.hasAnyRole(RoleGroups.DeliveryMissionReaders)) return ResponseEntity.status(403).build()
         val actorId = userId ?: authentication.name
-        return if (authentication.hasRole(RoleCode.COURIER) && !authentication.hasAnyRole(RoleGroups.AdminOperations)) {
+        return if (authentication.hasRole(RoleCode.COURIER) && !authentication.hasAnyRole(RoleGroups.AdminReaders)) {
             val courierId = service.courierIdForActor(actorId) ?: return ResponseEntity.status(403).build()
             val visibleCourierId = requestedCourierId ?: courierId
             if (visibleCourierId != courierId && visibleCourierId != actorId) {
@@ -413,7 +413,7 @@ class DeliveryMissionController(
         actorId: String,
         mission: DeliveryMissionSnapshot,
     ): Boolean =
-        authentication.hasAnyRole(RoleGroups.AdminOperations) ||
+        authentication.hasAnyRole(RoleGroups.AdminReaders) ||
             (authentication.hasRole(RoleCode.COURIER) && mission.courierId != null && service.canReadAsRider(mission, actorId))
 
     private fun DeliveryMissionServiceResult.markOrderDelivered(actorUserId: String): DeliveryMissionServiceResult {

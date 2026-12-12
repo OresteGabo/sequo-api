@@ -205,6 +205,6 @@ class RelayRerouteController(private val relay: RelayFulfillmentService) {
     @PostMapping("/api/delivery/missions/{missionId}/relay-reroute")
     fun reroute(authentication: Authentication?, @PathVariable missionId: String, @RequestBody request: RelayRerouteRequest): ResponseEntity<Any> =
         if (authentication == null) ResponseEntity.status(401).build()
-        else if (!authentication.hasAnyRole(RoleGroups.AdminOperations)) ResponseEntity.status(403).build()
+        else if (!authentication.hasAnyRole(RoleGroups.AdminOnly)) ResponseEntity.status(403).build()
         else ResponseEntity.ok(relay.reroute(missionId, authentication.name, request))
 }

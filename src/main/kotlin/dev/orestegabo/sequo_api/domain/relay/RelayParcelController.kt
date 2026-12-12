@@ -129,7 +129,7 @@ class RelayParcelController(
         authentication: Authentication?,
         @PathVariable parcelId: String,
         @RequestBody request: ReserveRiderPickupRequest,
-    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOperations) { actor ->
+    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOnly) { actor ->
         riderPickupResponse {
             riderPickup.reserve(
                 ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"),
@@ -223,7 +223,7 @@ class RelayParcelController(
         authentication: Authentication?,
         @PathVariable parcelId: String,
         @RequestBody request: ReturnToSellerRequest,
-    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOperations) { authenticated ->
+    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOnly) { authenticated ->
         val returnedAt = request.returnedAt ?: Instant.now()
         require(!returnedAt.isAfter(Instant.now())) { "returnedAt cannot be in the future." }
         operations.returnToSeller(
@@ -240,7 +240,7 @@ class RelayParcelController(
     fun assessStorageFees(
         authentication: Authentication?,
         @RequestBody request: StorageFeeAssessmentRequest,
-    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOperations) {
+    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOnly) {
         require(!request.evaluatedAt.isAfter(Instant.now())) { "evaluatedAt cannot be in the future." }
         require(request.dailyFeeCfa in 0..100_000) { "dailyFeeCfa must be between 0 and 100000." }
         ResponseEntity.ok(service.assessStorageFees(ApiInputPolicy.requiredIdentifier(request.relayPointId, "relayPointId"), request.dailyFeeCfa, request.evaluatedAt))
@@ -250,7 +250,7 @@ class RelayParcelController(
     fun listStorageFees(
         authentication: Authentication?,
         @RequestParam relayPointId: String,
-    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOperations) {
+    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminReaders) {
         ResponseEntity.ok(service.listStorageFeeAssessments(ApiInputPolicy.requiredIdentifier(relayPointId, "relayPointId")))
     }
 
@@ -259,7 +259,7 @@ class RelayParcelController(
     @GetMapping("/sites")
     fun sites(authentication: Authentication?): ResponseEntity<Any> =
         roleRequired(authentication, RoleGroups.RelayOperators) { actor ->
-            ResponseEntity.ok(access.assignedPoints(actor).map { AssignedRelay(it.id, it.name, actor.hasAnyRole(RoleGroups.AdminOperations)) })
+            ResponseEntity.ok(access.assignedPoints(actor).map { AssignedRelay(it.id, it.name, actor.hasAnyRole(RoleGroups.AdminOnly)) })
         }
 
     @GetMapping("/overdue")

@@ -103,6 +103,10 @@ class HubMobileControllerTest @Autowired constructor(
             auth("hub-control-controller", RoleCode.RELAY_PARTNER),
             request,
         )
+        val supportWrite = hubController.applyControlState(
+            auth("support-control-controller", RoleCode.SUPPORT_AGENT),
+            request,
+        )
         val adminWrite = hubController.applyControlState(
             auth("admin-control-controller", RoleCode.ADMIN),
             request,
@@ -117,6 +121,7 @@ class HubMobileControllerTest @Autowired constructor(
         assertEquals(HttpStatus.OK, readOwn.statusCode)
         assertEquals(HttpStatus.OK, supportRead.statusCode)
         assertEquals(HttpStatus.FORBIDDEN, relayWrite.statusCode)
+        assertEquals(HttpStatus.FORBIDDEN, supportWrite.statusCode)
         assertEquals(HttpStatus.OK, adminWrite.statusCode)
         val decision = adminWrite.body as HubControlDecisionSnapshot
         assertEquals("admin-control-controller", decision.actorId)

@@ -47,6 +47,9 @@ Restoration requires an active linked account with the appropriate personnel rol
 - Hub removal waits for unresolved parcels, incoming/active relay missions and
   pending customer checkouts. Checkout, deposit and reroute writers take the
   same hub-row lock so removal cannot race a newly selected destination.
+  Staff managers and Owners can stage a replacement operator on an inactive hub.
+  Restoring the hub requires a currently eligible operator who has no other
+  active hub assignment.
 - Vendor checkout and rider assignment use their existing shared profile-row locks.
 
 Suspending a person's account is a separate action that blocks authentication

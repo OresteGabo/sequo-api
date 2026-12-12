@@ -310,6 +310,9 @@ class AccountDeletionRequestRecord(
     @Column(name = "reviewed_at")
     var reviewedAt: Instant? = null,
 
+    @Column(name = "access_revocation_deferred", nullable = false)
+    var accessRevocationDeferred: Boolean = false,
+
     @Version
     @Column(name = "version", nullable = false)
     var version: Long = 0,

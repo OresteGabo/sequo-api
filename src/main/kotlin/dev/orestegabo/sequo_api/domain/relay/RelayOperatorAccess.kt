@@ -15,6 +15,7 @@ interface RelayPointRepository : JpaRepository<RelayPointRecord, String> {
     fun lockForAdministration(id: String): RelayPointRecord?
 
     fun findByOperatorUserId(operatorUserId: String): List<RelayPointRecord>
+    fun existsByOperatorUserIdAndStatusAndIdNot(operatorUserId: String, status: String, id: String): Boolean
 }
 
 @Service

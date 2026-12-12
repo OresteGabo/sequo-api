@@ -42,7 +42,7 @@ class DeliveryTrackingController(
     }
 
     private fun requiresCustomerOwnership(authentication: Authentication): Boolean =
-        authentication.hasRole(RoleCode.CUSTOMER) && !authentication.hasAnyRole(RoleGroups.AdminOperations)
+        authentication.hasRole(RoleCode.CUSTOMER) && !authentication.hasAnyRole(RoleGroups.AdminReaders)
 
     private fun roleRequired(
         authentication: Authentication?,

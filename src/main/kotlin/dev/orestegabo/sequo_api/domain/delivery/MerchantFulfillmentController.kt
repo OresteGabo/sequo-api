@@ -61,7 +61,7 @@ class MerchantFulfillmentController(
     fun publishOverdueSlaWarnings(
         authentication: Authentication?,
         @RequestBody request: PublishSlaWarningsRequest,
-    ): ResponseEntity<Any> = operationsOnly(authentication) {
+    ): ResponseEntity<Any> = adminOnly(authentication) {
         require(request.limit in 1..500) { "limit must be between 1 and 500." }
         ResponseEntity.ok(service.publishOverdueSlaWarnings(request.evaluatedAt, request.limit))
     }
@@ -77,6 +77,27 @@ class MerchantFulfillmentController(
         ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(cancellations.recentOperations(page, limit))
     }
 
+    @GetMapping("/cancellation-operations/{operationId}")
+    fun cancellationOperation(
+        authentication: Authentication?,
+        @PathVariable operationId: String,
+    ): ResponseEntity<Any> = operationsOnly(authentication) {
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+            cancellations.operation(ApiInputPolicy.requiredIdentifier(operationId, "operationId")),
+        )
+    }
+
+    @PostMapping("/cancellation-operations/{operationId}/resolution")
+    fun resolveCancellation(
+        authentication: Authentication?,
+        @PathVariable operationId: String,
+        @RequestBody request: MerchantCancellationReviewRequest,
+    ): ResponseEntity<Any> = adminOnly(authentication) { actor ->
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+            cancellations.resolve(ApiInputPolicy.requiredIdentifier(operationId, "operationId"), actor.name, request),
+        )
+    }
+
     @GetMapping("/{subOrderId}/escalations")
     fun escalations(
         authentication: Authentication?,
@@ -90,7 +111,7 @@ class MerchantFulfillmentController(
         authentication: Authentication?,
         @PathVariable subOrderId: String,
         @RequestBody request: EscalateRequest,
-    ): ResponseEntity<Any> = operationsOnly(authentication) { authenticated ->
+    ): ResponseEntity<Any> = adminOnly(authentication) { authenticated ->
         require(request.reason != MerchantFulfillmentEscalationReason.MERCHANT_CANCELLATION_REVIEW) {
             "Cancellation review is recorded by the merchant cancellation operation."
         }
@@ -253,7 +274,7 @@ class MerchantFulfillmentController(
         authentication: Authentication?,
         operation: (Authentication) -> ResponseEntity<Any>,
     ): ResponseEntity<Any> =
-        authenticated(authentication, RoleGroups.AdminOperations, operation)
+        authenticated(authentication, RoleGroups.AdminReaders, operation)
 
     private fun merchantRequired(
         authentication: Authentication?,

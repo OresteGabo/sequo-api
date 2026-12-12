@@ -183,7 +183,7 @@ class MerchantResponseDeadlineController(private val deadlines: MerchantResponse
     @PostMapping("/enforce")
     fun enforce(authentication: Authentication?, @RequestBody(required = false) request: EnforceRequest?): ResponseEntity<Any> = when {
         authentication == null || !authentication.isAuthenticated -> ResponseEntity.status(401).cacheControl(CacheControl.noStore()).build()
-        !authentication.hasAnyRole(RoleGroups.AdminOperations) -> ResponseEntity.status(403).cacheControl(CacheControl.noStore()).build()
+        !authentication.hasAnyRole(RoleGroups.AdminOnly) -> ResponseEntity.status(403).cacheControl(CacheControl.noStore()).build()
         else -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(deadlines.enforce(request?.limit ?: 100, authentication.name))
     }
 }

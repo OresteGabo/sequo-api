@@ -194,8 +194,13 @@ class MerchantAcceptedCancellationHttpTest @Autowired constructor(
         val operationsPath = "/api/merchant/sub-orders/cancellation-operations?page=0&limit=50"
         assertEquals(403, request("GET", operationsPath, first.shop.owner).statusCode())
         val summary = read(operationsPath, actor(RoleCode.SUPPORT_AGENT)).single { it.path("id") == review.path("id") }
-        assertEquals(setOf("id", "orderId", "subOrderId", "merchantId", "outcome", "createdAt"), summary.fieldNames().asSequence().toSet())
-        for (field in summary.fieldNames()) assertEquals(review.path(field), summary.path(field))
+        for (field in listOf("id", "orderId", "subOrderId", "merchantId", "outcome", "createdAt")) {
+            assertEquals(review.path(field), summary.path(field))
+        }
+        assertEquals("OPEN", summary.path("reviewStatus").asText())
+        assertEquals(listOf("CONTINUE_FULFILLMENT"), summary.path("availableReviewDecisions").map { it.asText() })
+        assertEquals(legacyDetail(first).path("publicReference"), summary.path("merchantOrderReference"))
+        assertEquals("Fixture order cannot be prepared.", summary.path("requestedReason").asText())
         assertTrue(history(second).isEmpty)
         val firstVendor = legacyDetail(first)
         val secondVendor = legacyDetail(second)
@@ -218,6 +223,63 @@ class MerchantAcceptedCancellationHttpTest @Autowired constructor(
         assertEquals("merchant_cancellation_review_required", dispatchResult.skippedSubOrders.single { it.subOrderId == second.id }.reason)
         assertPaidOrder(order, "ACCEPTED_FOR_FULFILLMENT", "MERCHANT_CANCELLATION_REVIEW_REQUESTED")
         assertBuyerNotice(order, "MERCHANT_CANCELLATION_REVIEW_REQUESTED")
+    }
+
+    @Test
+    fun ownerReleasesHoldWithAuditedReadbackWithoutClearingAnotherMerchantReview() {
+        val order = verifiedOrder(shopCount = 2)
+        order.parts.forEach(::accept)
+        val firstCase = cancellationCase(order.parts.first())
+        val secondCase = cancellationCase(order.parts.last())
+        val owner = actor(RoleCode.SUPER_ADMIN)
+        val legacySupport = actor(RoleCode.SUPPORT_AGENT)
+        assertEquals(403, request("GET", firstCase, order.buyer).statusCode())
+        assertEquals(403, resolveReview(firstCase, legacySupport, "CONTINUE_FULFILLMENT").statusCode())
+        assertEquals(409, resolveReview(firstCase, owner, "CANCEL_ORDER").statusCode())
+        assertEquals("OPEN", read(firstCase, owner).path("reviewStatus").asText())
+
+        val key = "review-${UUID.randomUUID()}"
+        val replies = List(2) {
+            CompletableFuture.supplyAsync { resolveReview(firstCase, owner, "CONTINUE_FULFILLMENT", key) }
+        }.map { operation(it.join()) }
+        assertEquals(replies.first(), replies.last())
+        val confirmed = read(firstCase, owner)
+        assertEquals(replies.first(), confirmed)
+        assertEquals("CONTINUE_FULFILLMENT", confirmed.path("reviewStatus").asText())
+        assertEquals("REVIEW_REQUESTED", confirmed.path("outcome").asText())
+        assertEquals(key, confirmed.path("reviewResolution").path("idempotencyKey").asText())
+        assertEquals(owner.id, confirmed.path("reviewResolution").path("actorUserId").asText())
+        assertTrue(confirmed.path("reviewResolution").hasNonNull("actorReference"))
+        assertEquals(409, resolveReview(firstCase, actor(RoleCode.ADMIN), "CONTINUE_FULFILLMENT", key).statusCode())
+        assertEquals("CANCELLATION_REVIEW_RESOLVED", eligibility(order.parts.first()).path("reasonCode").asText())
+        assertTrue(read("/api/orders/${order.orderId}", order.buyer).path("orderUnderReview").asBoolean())
+
+        operation(resolveReview(secondCase, actor(RoleCode.STAFF_MANAGER), "CONTINUE_FULFILLMENT"))
+        assertEquals("CONTINUE_FULFILLMENT", read(secondCase, owner).path("reviewStatus").asText())
+        val released = read("/api/orders/${order.orderId}", order.buyer)
+        assertFalse(released.path("orderUnderReview").asBoolean())
+        assertTrue(released.path("merchantSubOrders").none { it.path("cancellationReviewPending").asBoolean() })
+        assertFalse(released.toString().contains("Fixture operational decision"))
+        pack(order.parts.first())
+        assertPaidOrder(order, "ACCEPTED_FOR_FULFILLMENT")
+    }
+
+    @Test
+    fun ownerCanCancelPreparedSoloOrderWithoutRecordingARefundOrPayable() {
+        val order = verifiedOrder(withCredit = true)
+        val part = order.parts.single()
+        accept(part)
+        pack(part)
+        val case = cancellationCase(part)
+        val owner = actor(RoleCode.SUPER_ADMIN)
+        assertTrue(read(case, owner).path("availableReviewDecisions").any { it.asText() == "CANCEL_ORDER" })
+        assertEquals("CANCEL_ORDER", operation(resolveReview(case, owner, "CANCEL_ORDER")).path("reviewStatus").asText())
+        assertEquals("CANCELLED", legacyDetail(part).path("status").asText())
+        assertEquals("CANCELLATION_ALREADY_RECORDED", eligibility(part).path("reasonCode").asText())
+        assertTrue(read(case, owner).path("availableReviewDecisions").isEmpty)
+        assertEquals(200, credits.findById(requireNotNull(order.creditId)).orElseThrow().remainingCfa)
+        assertPaidOrder(order, "CANCELLED", "MERCHANT_CANCELLED_ORDER")
+        assertBuyerNotice(order, "MERCHANT_CANCELLED_ORDER")
     }
 
     @Test
@@ -284,6 +346,16 @@ class MerchantAcceptedCancellationHttpTest @Autowired constructor(
         assertEquals(null, unchanged.pickupAt)
         assertEquals("PACKED_READY", legacyDetail(part).path("status").asText())
         assertPaidOrder(order, "ACCEPTED_FOR_FULFILLMENT", "MERCHANT_CANCELLATION_REVIEW_REQUESTED")
+        val case = "/api/merchant/sub-orders/cancellation-operations/${review.path("id").asText()}"
+        val owner = actor(RoleCode.SUPER_ADMIN)
+        assertEquals(409, resolveReview(case, owner, "CANCEL_ORDER").statusCode())
+        operation(resolveReview(case, owner, "CONTINUE_FULFILLMENT"))
+        val pickup = request("POST", pickupPaths.first(), courierAccount, mapOf(
+            "expectedAssignmentAt" to requireNotNull(assigned.acceptedAt).toString(),
+            "proofMetadata" to "Fixture physical pickup after SEQUO review",
+            "idempotencyKey" to "fixture-pickup-${UUID.randomUUID()}",
+        ))
+        assertEquals(200, pickup.statusCode(), pickup.body())
     }
 
     @Test
@@ -458,6 +530,13 @@ class MerchantAcceptedCancellationHttpTest @Autowired constructor(
     private fun eligibility(part: Part) = read("${part.path}/cancellation?merchantId=${part.shop.id}", part.shop.owner)
     private fun history(part: Part) = read("${part.path}/cancellation/history?merchantId=${part.shop.id}", part.shop.owner)
     private fun legacyDetail(part: Part) = read(part.path, part.shop.owner)
+    private fun cancellationCase(part: Part): String {
+        val review = operation(change(part, "REQUEST_REVIEW"))
+        return "/api/merchant/sub-orders/cancellation-operations/${review.path("id").asText()}"
+    }
+    private fun resolveReview(path: String, actor: Actor, decision: String, key: String = "review-${UUID.randomUUID()}") =
+        request("POST", "$path/resolution", actor, mapOf("decision" to decision,
+            "reason" to "Fixture operational decision", "idempotencyKey" to key))
     private fun accept(part: Part) {
         assertEquals(200, request("POST", "${part.path}/accept", part.shop.owner, mapOf("merchantId" to part.shop.id)).statusCode())
     }

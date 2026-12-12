@@ -198,7 +198,7 @@ class HubMobileController(
         authentication: Authentication?,
         @RequestBody request: ApplyControlStateRequest,
     ): ResponseEntity<Any> =
-        controlMutationRequired(authentication, request.actorType) { authenticated ->
+        controlMutationRequired(authentication) { authenticated ->
             ResponseEntity.ok(
                 service.applyControlDecision(
                     HubControlDecisionCommand(
@@ -244,9 +244,9 @@ class HubMobileController(
     ): ResponseEntity<Any> =
         if (authentication == null) {
             ResponseEntity.status(401).build()
-        } else if (!authentication.hasAnyRole(RoleGroups.RelayOperators) && !authentication.hasAnyRole(RoleGroups.AdminOperations)) {
+        } else if (!authentication.hasAnyRole(RoleGroups.RelayOperators) && !authentication.hasAnyRole(RoleGroups.AdminReaders)) {
             ResponseEntity.status(403).build()
-        } else if (!authentication.hasAnyRole(RoleGroups.AdminOperations) && !relayAccess.permits(authentication, hubId)) {
+        } else if (!authentication.hasAnyRole(RoleGroups.AdminReaders) && !relayAccess.permits(authentication, hubId)) {
             ResponseEntity.status(403).build()
         } else operation(authentication)
 
@@ -259,20 +259,17 @@ class HubMobileController(
             ResponseEntity.status(401).build()
         } else if (!authentication.hasAnyRole(RoleGroups.RelayOperators)) {
             ResponseEntity.status(403).build()
-        } else if (!authentication.hasAnyRole(RoleGroups.AdminOperations) && !relayAccess.permits(authentication, hubId)) {
+        } else if (!authentication.hasAnyRole(RoleGroups.AdminOnly) && !relayAccess.permits(authentication, hubId)) {
             ResponseEntity.status(403).build()
         } else operation(authentication)
 
     private fun controlMutationRequired(
         authentication: Authentication?,
-        actorType: HubControlActorType,
         operation: (Authentication) -> ResponseEntity<Any>,
     ): ResponseEntity<Any> =
         if (authentication == null) {
             ResponseEntity.status(401).build()
-        } else if (!authentication.hasAnyRole(RoleGroups.AdminOperations)) {
-            ResponseEntity.status(403).build()
-        } else if (actorType != HubControlActorType.SEQUO_OPERATOR && !authentication.hasAnyRole(RoleGroups.AdminOnly)) {
+        } else if (!authentication.hasAnyRole(RoleGroups.AdminOnly)) {
             ResponseEntity.status(403).build()
         } else {
             operation(authentication)

@@ -2,11 +2,12 @@ package dev.orestegabo.sequo_api.domain.auth
 
 import jakarta.persistence.LockModeType
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor
 import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Query
 import java.util.*
 
-interface UserRepository : JpaRepository<User, String> {
+interface UserRepository : JpaRepository<User, String>, JpaSpecificationExecutor<User> {
     @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true)
     @Query("update User u set u.authorizationVersion = :version, u.recordVersion = u.recordVersion + 1 where u.id = :id")
     fun rotateAuthorizationVersion(id: String, version: String): Int

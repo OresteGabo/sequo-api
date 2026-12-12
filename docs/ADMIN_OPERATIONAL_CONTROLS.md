@@ -29,17 +29,17 @@ Keys are bound to actor, target, action, value, reason and original expected tim
 
 Workforce writes lock the same courier record used by dispatch policy. They affect future assignments only; existing mission workforce/fee snapshots and ledger entries are not rewritten. A genuine workforce change is blocked when unresolved legacy mission/ledger workforce snapshots could otherwise be reinterpreted. An operator must review that history; this API does not invent a backfill. Existing authoritative policy assignment retains its active linked courier, capacity, vehicle and paid-order requirements.
 
-Relay assignment requires an existing active `RELAY_PARTNER` user and an existing active site. It does not grant roles. Site locking, explicit READ_COMMITTED isolation and locking the target user serialize concurrent assignments; an operator cannot be bound to two active sites through these routes. Explicit removal preserves history and leaves existing custody records intact; admins retain their existing site access. Physical handoff, pickup credentials and parcel release still use their existing scoped routes and proof requirements.
+Relay assignment requires an existing active `RELAY_PARTNER` account. Staff can stage an operator for an inactive site ahead of restoration. The assignment and restoration routes share the access-administration lock and enforce one active site per operator. Explicit removal preserves history and custody records. Physical handoff, pickup credentials and parcel release still use their existing scoped routes and proof requirements.
 
 Normal `GET /api/catalog/products/{id}/customizations` remains public and filters unpublished data. The explicit includeInactive flag requires admin authorization even for guessed IDs; it must be used by an admin replacement editor to avoid silently dropping hidden groups/options. Existing nested PUT validation remains authoritative; no atomic menu revision protocol is claimed by this additive read.
 
 ## Redacted diagnostic queues
 
-`GET /api/admin/web/notification-outbox` and `GET /api/admin/web/account-deletion-requests` return recent administrative metadata, default50 rows, bounded to1..200 by `limit`. Each also supports `/{id}` with the same redaction and admin/no-store guard. Missing IDs return404.
+`GET /api/admin/web/notification-outbox` and `GET /api/admin/web/account-deletion-requests` return recent administrative metadata. Each supports `/{id}` with the admin/no-store guard. Owners can see the review history and submit audited decisions in the deletion queue. Review completion records external processing evidence. See [account data and deletion](ACCOUNT_DATA_AND_DELETION.md).
 
 Outbox rows expose event/aggregate IDs, event type, recorded processing status, attempt count and timestamps. They omit message payload, worker lease identity, provider bodies, tokens and recipients. Outbox PROCESSED means recorded event processing, not proven external delivery. No retry, resend or provider execution action is introduced.
 
-Deletion-request rows expose ID, user ID, recorded status and requested/reviewed timestamps. They omit private reason/confirmation text. No approval, legal erasure or deletion is performed by these reads. Retention and fulfilment policy still needs its own authorized workflow.
+Deletion-request rows expose ID, user ID, status, requested/reviewed timestamps and whether revocation is deferred. They omit the applicant's reason and confirmation text.
 
 ## Dispatch assignment and audit
 

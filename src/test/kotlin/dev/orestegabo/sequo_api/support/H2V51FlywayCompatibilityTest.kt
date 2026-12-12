@@ -23,7 +23,7 @@ class H2V51FlywayCompatibilityTest @Autowired constructor(private val flyway: Fl
     @Test
     fun h2MigrationPreservesOriginalPostgresMetadataAndChecksum() {
         val versions = listOf("51", "64", "65", "66", "67", "70", "71", "72", "73", "74", "75", "76", "77", "78") +
-            (79..94).map(Int::toString)
+            (79..96).map(Int::toString)
         for (version in versions) {
             val applied = flyway.info().all().single { it.version?.version == version }
             val filename = applied.script.substringAfterLast('/')
@@ -75,7 +75,14 @@ class H2V51FlywayCompatibilityTest @Autowired constructor(private val flyway: Fl
 
     @Test
     fun h2AppendOnlyTablesRejectUpdatesAndDeletes() {
-        for ((table, column) in listOf("activity_journal" to "action", "owner_directory_operations" to "action", "partner_onboarding_operations" to "action")) {
+        val auditedTables = mapOf(
+            "activity_journal" to "action",
+            "owner_directory_operations" to "action",
+            "partner_onboarding_operations" to "action",
+            "account_deletion_reviews" to "reason",
+            "merchant_cancellation_review_resolutions" to "decision",
+        )
+        for ((table, column) in auditedTables) {
             assertFailsWith<DataAccessException> { jdbc.execute("update $table set $column = $column") }
             assertFailsWith<DataAccessException> { jdbc.execute("delete from $table") }
         }

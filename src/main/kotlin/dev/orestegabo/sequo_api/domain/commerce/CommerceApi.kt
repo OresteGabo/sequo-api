@@ -267,7 +267,8 @@ interface CommerceProductRepository : JpaRepository<ProductRecord, String> {
     fun findRelatedActiveProductsByCategory(targetId: String, pageable: Pageable): List<ProductRecord>
 }
 
-interface CommerceMerchantRepository : JpaRepository<MerchantRecord, String> {
+interface CommerceMerchantRepository : JpaRepository<MerchantRecord, String>,
+    org.springframework.data.jpa.repository.JpaSpecificationExecutor<MerchantRecord> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from MerchantRecord m where m.id = :merchantId")
     fun lockForCatalogCreate(merchantId: String): MerchantRecord?

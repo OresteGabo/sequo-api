@@ -26,16 +26,15 @@ object RoleGroups {
     val StaffManagers = setOf(RoleCode.STAFF_MANAGER, RoleCode.SUPER_ADMIN)
     val PersonnelRoles = setOf(RoleCode.COURIER, RoleCode.RELAY_PARTNER, RoleCode.MERCHANT_OWNER, RoleCode.MERCHANT_STAFF)
     val ProtectedAdministrators = AdminOnly + RoleCode.SUPPORT_AGENT
-    val AdminOperations = AdminOnly + RoleCode.SUPPORT_AGENT
+    val AdminReaders = AdminOnly + RoleCode.SUPPORT_AGENT
     val MerchantOperators = AdminOnly + setOf(RoleCode.MERCHANT_OWNER, RoleCode.MERCHANT_STAFF)
-    val DeliveryMissionReaders = AdminOperations + RoleCode.COURIER
-    val CustomerDeliveryTrackingReaders = AdminOperations + RoleCode.CUSTOMER
+    val DeliveryMissionReaders = AdminReaders + RoleCode.COURIER
+    val CustomerDeliveryTrackingReaders = AdminReaders + RoleCode.CUSTOMER
     val RelayParcelCreators = AdminOnly + setOf(RoleCode.RELAY_PARTNER, RoleCode.COURIER)
     val RelayOperators = AdminOnly + RoleCode.RELAY_PARTNER
     val DeliveryProblemReporters = setOf(
         RoleCode.COURIER,
         RoleCode.RELAY_PARTNER,
-        RoleCode.SUPPORT_AGENT,
         RoleCode.ADMIN,
         RoleCode.STAFF_MANAGER,
         RoleCode.SUPER_ADMIN,

@@ -82,8 +82,9 @@ class ReturnCustodyHttpTest @Autowired constructor(
     fun physicalCustodyAndAcceptedInspectionPrecedeOnePendingRefundInstruction() {
         val relay = ReturnJourneyFixtures.relayWithOperator(context)
         val fixture = ReturnJourneyFixtures.order(context, now.minusSeconds(3600))
-        val collector = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
-        val receiver = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
+        val collector = ReturnCustodyFixtures.actor(context, RoleCode.STAFF_MANAGER)
+        val receiver = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
+        val legacySupport = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
         val admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
         val merchantId = context.getBean(CustomerOrderLineRecordRepository::class.java).findByOrderIdOrderByLineIndexAsc(fixture.orderId).single().sellerId
         val vendor = ReturnCustodyFixtures.actor(context, RoleCode.MERCHANT_OWNER, merchantId)
@@ -111,12 +112,12 @@ class ReturnCustodyHttpTest @Autowired constructor(
         val startingHistory = get(root, admin.token)["history"].size()
         assertEquals(400, call("POST", "$root/refund", admin.token, refund).statusCode())
         assertEquals(400, call("POST", "$root/physical-receipt", receiver.token, receipt).statusCode())
-        for (token in listOf(fixture.owner.token, vendor.token, relay.operator.token)) {
+        assertEquals(id, get(root, legacySupport.token)["id"].asText())
+        for (token in listOf(fixture.owner.token, vendor.token, relay.operator.token, legacySupport.token)) {
             for ((endpoint, body) in listOf("collection" to collection, "physical-receipt" to receipt, "inspection" to inspection, "refund" to refund)) {
                 assertEquals(403, call("POST", "$root/$endpoint", token, body).statusCode())
             }
         }
-        assertEquals(403, call("POST", "$root/refund", collector.token, refund).statusCode())
 
         time(now.plusSeconds(60))
         post("$root/relay-dropoff", relay.operator.token, ReturnCustodyFixtures.dropoffBody(relay.id, pin, "dropoff-$id"))
@@ -295,7 +296,7 @@ class ReturnCustodyHttpTest @Autowired constructor(
     @Test
     fun rejectedInspectionAndIneligibleRelayIntakeCannotAuthorizeRefund() {
         val relay = ReturnJourneyFixtures.relayWithOperator(context)
-        val support = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
+        val operations = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
         val admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
         val food = ReturnJourneyFixtures.order(context, now.minusSeconds(3600), OrderProductCategory.GenericSealedItem,
             relayCategory = RelayParcelCategory.Food)
@@ -311,9 +312,9 @@ class ReturnCustodyHttpTest @Autowired constructor(
         val created = post("/api/returns", fixture.owner.token, ReturnJourneyFixtures.body("rejected-return-${UUID.randomUUID()}", fixture.orderId))
         val id = created["id"].asText(); val root = "/api/returns/$id"
         post("$root/relay-dropoff", relay.operator.token, ReturnCustodyFixtures.dropoffBody(relay.id, created["returnPin"].asText(), "dropoff-$id"))
-        post("$root/collection", support.token, ReturnCustodyFixtures.collectionBody("collection-$id"))
-        post("$root/physical-receipt", support.token, ReturnCustodyFixtures.receiptBody("receipt-$id"))
-        val inspected = post("$root/inspection", support.token, ReturnCustodyFixtures.inspectionBody("inspection-$id", "REJECTED"))
+        post("$root/collection", operations.token, ReturnCustodyFixtures.collectionBody("collection-$id"))
+        post("$root/physical-receipt", operations.token, ReturnCustodyFixtures.receiptBody("receipt-$id"))
+        val inspected = post("$root/inspection", operations.token, ReturnCustodyFixtures.inspectionBody("inspection-$id", "REJECTED"))
         assertEquals("Rejected", inspected["status"].asText())
         assertEquals("REJECTED", inspected["inspectionDecision"].asText())
         assertEquals(400, call("POST", "$root/refund", admin.token, ReturnCustodyFixtures.refundBody(3000, "refund-$id")).statusCode())
@@ -324,7 +325,7 @@ class ReturnCustodyHttpTest @Autowired constructor(
     @Test
     fun legacyReceiptEvidenceRemainsDistinctFromLaterInspectionAndCanBeReplayed() {
         val fixture = ReturnJourneyFixtures.order(context, now.minusSeconds(3600))
-        val receiver = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
+        val receiver = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
         val inspector = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
         val id = "legacy-receipt-${UUID.randomUUID()}"
         val originalAssessment = "Original receipt noted sealed external packaging."
@@ -387,7 +388,6 @@ class ReturnCustodyHttpTest @Autowired constructor(
     @Test
     fun unreadableHistoryBlocksEveryCustodyMutationAndReadsWithoutDisclosureOrPartialInstruction() {
         val admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
-        val support = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
         val relay = ReturnJourneyFixtures.relayWithOperator(context)
         val foreignCustomer = ReturnCustodyFixtures.actor(context, RoleCode.CUSTOMER)
         val sentinel = "PRIVATE_STORED_RETURN_HISTORY"
@@ -399,9 +399,9 @@ class ReturnCustodyHttpTest @Autowired constructor(
             try {
                 val actions = listOf(
                     Triple("relay-dropoff", relay.operator.token, ReturnCustodyFixtures.dropoffBody(relay.id, "123456", "dropoff-$id")),
-                    Triple("collection", support.token, ReturnCustodyFixtures.collectionBody("collection-$id")),
-                    Triple("physical-receipt", support.token, ReturnCustodyFixtures.receiptBody("receipt-$id")),
-                    Triple("inspection", support.token, ReturnCustodyFixtures.inspectionBody("inspection-$id")),
+                    Triple("collection", admin.token, ReturnCustodyFixtures.collectionBody("collection-$id")),
+                    Triple("physical-receipt", admin.token, ReturnCustodyFixtures.receiptBody("receipt-$id")),
+                    Triple("inspection", admin.token, ReturnCustodyFixtures.inspectionBody("inspection-$id")),
                     Triple("refund", admin.token, ReturnCustodyFixtures.refundBody(3000, "refund-$id")),
                 )
                 for ((action, token, body) in actions) {

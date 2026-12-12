@@ -28,6 +28,8 @@ private const val V82 = "V82__storefront_image_payloads.sql"
 private val h2CompatibilityScripts = setOf(
     V51, "V64__persistent_activity_journal.sql", "V65__owner_directory_operations.sql",
     "V66__partner_applications_and_onboarding.sql", V70, V71, V72, V73, V74, V76, V81, V82,
+    "V95__account_deletion_review.sql",
+    "V96__merchant_cancellation_review_resolutions.sql",
 )
 
 /** Test classpath only: adapt PostgreSQL syntax while retaining original migration checksums.

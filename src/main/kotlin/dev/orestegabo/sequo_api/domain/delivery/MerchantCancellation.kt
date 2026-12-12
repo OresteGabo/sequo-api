@@ -1,9 +1,12 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
 import dev.orestegabo.sequo_api.domain.auth.MerchantMembershipRepository
+import dev.orestegabo.sequo_api.domain.auth.RoleGroups
+import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.notification.NotificationEventType
 import dev.orestegabo.sequo_api.domain.notification.NotificationWorkflowEvent
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderEventRecord
@@ -15,6 +18,7 @@ import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.order.OrderRoute
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
+import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.settlement.DeliverySettlementRecordRepository
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualRecordRepository
 import dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitsService
@@ -43,6 +47,8 @@ enum class MerchantCancellationAction { CANCEL, REQUEST_REVIEW, NONE }
 
 enum class MerchantCancellationOutcome { CANCELLED, REVIEW_REQUESTED }
 
+enum class MerchantCancellationReviewDecision { CONTINUE_FULFILLMENT, CANCEL_ORDER }
+
 data class MerchantCancellationEligibility(val action: MerchantCancellationAction, val reasonCode: String? = null)
 
 data class MerchantCancellationOperationDto(
@@ -58,6 +64,8 @@ data class MerchantCancellationOperationDto(
     val createdAt: Instant,
     val paymentStatus: PaymentValidationStatus = PaymentValidationStatus.Validated,
     val refundExecuted: Boolean = false,
+    val reviewDecision: MerchantCancellationReviewDecision? = null,
+    val reviewedAt: Instant? = null,
 )
 
 data class MerchantCancellationOperationsSummary(
@@ -67,6 +75,28 @@ data class MerchantCancellationOperationsSummary(
     val merchantId: String,
     val outcome: MerchantCancellationOutcome,
     val createdAt: Instant,
+    val orderReference: String,
+    val merchantOrderReference: String,
+    val merchantReference: String,
+    val requestedReason: String,
+    val reviewStatus: String?,
+    val availableReviewDecisions: List<MerchantCancellationReviewDecision>,
+    val reviewResolution: MerchantCancellationReviewDto?,
+)
+
+data class MerchantCancellationReviewRequest(
+    val decision: MerchantCancellationReviewDecision,
+    val reason: String,
+    val idempotencyKey: String,
+)
+
+data class MerchantCancellationReviewDto(
+    val decision: MerchantCancellationReviewDecision,
+    val reason: String,
+    val actorUserId: String,
+    val actorReference: String,
+    val idempotencyKey: String,
+    val reviewedAt: Instant,
 )
 
 class MerchantCancellationFailure(val status: HttpStatus, val code: String, message: String) : RuntimeException(message)
@@ -96,24 +126,43 @@ class MerchantCancellationRecord(
     )
 }
 
+@Entity
+@Table(name = "merchant_cancellation_review_resolutions")
+@org.hibernate.annotations.Immutable
+class MerchantCancellationReviewRecord(
+    @Id @Column(name = "operation_id") val operationId: String,
+    @Enumerated(EnumType.STRING) @Column(nullable = false, length = 32) val decision: MerchantCancellationReviewDecision,
+    @Column(name = "actor_user_id", nullable = false) val actorUserId: String,
+    @Column(nullable = false, length = 1000) val reason: String,
+    @Column(name = "idempotency_key", nullable = false, length = 128) val idempotencyKey: String,
+    @Column(name = "reviewed_at", nullable = false) val reviewedAt: Instant,
+)
+
+interface MerchantCancellationReviewRepository : JpaRepository<MerchantCancellationReviewRecord, String>
+
+private const val EFFECTIVE_CANCELLATION_OUTCOME = """
+    ((c.outcome = :outcome and not exists (
+        select r.operationId from MerchantCancellationReviewRecord r where r.operationId = c.id
+    )) or (:outcome = dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationOutcome.CANCELLED and exists (
+        select r.operationId from MerchantCancellationReviewRecord r where r.operationId = c.id
+        and r.decision = dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationReviewDecision.CANCEL_ORDER
+    )))
+"""
+
 interface MerchantCancellationRepository : JpaRepository<MerchantCancellationRecord, String> {
     fun findBySubOrderIdAndMerchantIdOrderByCreatedAtAsc(subOrderId: String, merchantId: String): List<MerchantCancellationRecord>
     fun findBySubOrderId(subOrderId: String): MerchantCancellationRecord?
     fun findByMerchantIdAndIdempotencyKey(merchantId: String, idempotencyKey: String): MerchantCancellationRecord?
+    @Query("select count(c) > 0 from MerchantCancellationRecord c where c.orderId = :orderId and " + EFFECTIVE_CANCELLATION_OUTCOME)
     fun existsByOrderIdAndOutcome(orderId: String, outcome: MerchantCancellationOutcome): Boolean
+
+    @Query("select count(c) > 0 from MerchantCancellationRecord c where c.subOrderId = :subOrderId and " + EFFECTIVE_CANCELLATION_OUTCOME)
     fun existsBySubOrderIdAndOutcome(subOrderId: String, outcome: MerchantCancellationOutcome): Boolean
 
-    @Query("select c.subOrderId from MerchantCancellationRecord c where c.orderId = :orderId and c.outcome = :outcome")
+    @Query("select c.subOrderId from MerchantCancellationRecord c where c.orderId = :orderId and " + EFFECTIVE_CANCELLATION_OUTCOME)
     fun findSubOrderIdsByOrderIdAndOutcome(orderId: String, outcome: MerchantCancellationOutcome): List<String>
 
-    @Query("""
-        select new dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationOperationsSummary(
-            c.id, c.orderId, c.subOrderId, c.merchantId, c.outcome, c.createdAt
-        )
-        from MerchantCancellationRecord c
-        order by c.createdAt desc, c.id desc
-    """)
-    fun latestSummaries(pageable: Pageable): List<MerchantCancellationOperationsSummary>
+    fun findAllByOrderByCreatedAtDescIdDesc(pageable: Pageable): List<MerchantCancellationRecord>
 }
 
 @Service
@@ -122,6 +171,8 @@ class MerchantCancellationService(
     private val orders: CustomerOrderRecordRepository,
     private val lines: CustomerOrderLineRecordRepository,
     private val operations: MerchantCancellationRepository,
+    private val reviews: MerchantCancellationReviewRepository,
+    private val users: UserRepository,
     private val memberships: MerchantMembershipRepository,
     private val accounts: AccountAccessPolicy,
     private val missions: DeliveryMissionRepository,
@@ -132,6 +183,7 @@ class MerchantCancellationService(
     private val fulfillment: MerchantFulfillmentService,
     private val events: CustomerOrderEventRecordRepository,
     private val publisher: ApplicationEventPublisher,
+    private val references: PublicReferenceRegistry,
 ) {
     private val json = ObjectMapper()
 
@@ -147,14 +199,66 @@ class MerchantCancellationService(
         requireMembership(merchantId, actorUserId)
         scopedPart(parts.findById(subOrderId).orElse(null), merchantId)
         return operations.findBySubOrderIdAndMerchantIdOrderByCreatedAtAsc(subOrderId, merchantId)
-            .map(MerchantCancellationRecord::toDto)
+            .map(::merchantOperation)
     }
 
     @Transactional(readOnly = true)
     fun recentOperations(page: Int, limit: Int): List<MerchantCancellationOperationsSummary> {
         require(page in 0..1000) { "page must be between 0 and 1000." }
         require(limit in 1..100) { "limit must be between 1 and 100." }
-        return operations.latestSummaries(PageRequest.of(page, limit))
+        val latest = operations.findAllByOrderByCreatedAtDescIdDesc(PageRequest.of(page, limit))
+        val reviewed = reviews.findAllById(latest.map { it.id }).associateBy { it.operationId }
+        return latest.map { summarize(it, reviewed[it.id]) }
+    }
+
+    @Transactional(readOnly = true)
+    fun operation(operationId: String): MerchantCancellationOperationsSummary {
+        val operation = reviewCase(operationId)
+        return summarize(operation, reviews.findById(operationId).orElse(null))
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun resolve(
+        operationId: String,
+        actorUserId: String,
+        request: MerchantCancellationReviewRequest,
+    ): MerchantCancellationOperationsSummary {
+        val actor = users.lockCheckoutOwner(actorUserId)
+        if (actor == null || !accounts.canAuthenticate(actor) || actor.roles.none { it in RoleGroups.AdminOnly }) {
+            throw MerchantCancellationFailure(HttpStatus.FORBIDDEN, "merchant_cancellation_review_forbidden",
+                "Current Operations, Staff manager or Owner access is required.")
+        }
+        val reason = ApiInputPolicy.requiredLongText(request.reason, "reason", 1000)
+        val key = ApiInputPolicy.requiredIdempotencyKey(request.idempotencyKey)
+        val operation = reviewCase(operationId)
+        // Use the same parent and part locks as fulfillment and the original merchant request.
+        val order = orders.lockForCompletion(operation.orderId) ?: notFound()
+        val part = scopedPart(parts.lockForAction(operation.subOrderId), operation.merchantId)
+        reviews.findById(operationId).orElse(null)?.let { prior ->
+            if (prior.actorUserId != actorUserId || prior.decision != request.decision ||
+                prior.reason != reason || prior.idempotencyKey != key) reviewConflict()
+            return summarize(operation, prior)
+        }
+        if (operation.outcome != MerchantCancellationOutcome.REVIEW_REQUESTED) reviewConflict()
+        if (request.decision == MerchantCancellationReviewDecision.CANCEL_ORDER && !canApproveCancellation(order, part)) {
+            throw MerchantCancellationFailure(HttpStatus.CONFLICT, "merchant_cancellation_unsafe_to_cancel",
+                "This order cannot be cancelled through this review. Check fulfillment and payment records before deciding.")
+        }
+
+        val now = Instant.now().truncatedTo(ChronoUnit.MICROS)
+        val resolution = reviews.saveAndFlush(MerchantCancellationReviewRecord(
+            operationId, request.decision, actorUserId, reason, key, now,
+        ))
+        if (request.decision == MerchantCancellationReviewDecision.CANCEL_ORDER) {
+            markCancelled(order, part, now)
+            publishApprovedCancellation(order, operation, resolution)
+        } else if (order.customerFacingStatus == CUSTOMER_REVIEW_MESSAGE &&
+            !operations.existsByOrderIdAndOutcome(order.id, MerchantCancellationOutcome.REVIEW_REQUESTED)) {
+            order.customerFacingStatus = if (fulfillment.orderUnderReview(order)) "SEQUO is reviewing this order."
+                else continuedCustomerMessage(order.route)
+            order.updatedAt = now
+        }
+        return summarize(operation, resolution)
     }
 
     @Transactional
@@ -179,7 +283,7 @@ class MerchantCancellationService(
         operations.findByMerchantIdAndIdempotencyKey(merchantId, key)?.let { prior ->
             if (prior.subOrderId != subOrderId || prior.actorUserId != actorUserId || prior.action != action || prior.reason != safeReason)
                 conflict()
-            return prior.toDto()
+            return merchantOperation(prior)
         }
         if (operations.findBySubOrderId(subOrderId) != null) conflict()
 
@@ -211,12 +315,7 @@ class MerchantCancellationService(
         }
 
         if (outcome == MerchantCancellationOutcome.CANCELLED) {
-            part.status = MerchantSubOrderStatus.CANCELLED
-            part.updatedAt = now
-            order.orderStatus = CustomerOrderStatus.CANCELLED
-            order.customerFacingStatus = CUSTOMER_CANCELLED_MESSAGE
-            order.updatedAt = now
-            benefits.restoreReferralCreditAfterOrderCancellation(order.checkoutId, order.customerId, now)
+            markCancelled(order, part, now)
         } else {
             order.customerFacingStatus = CUSTOMER_REVIEW_MESSAGE
             order.updatedAt = now
@@ -233,8 +332,14 @@ class MerchantCancellationService(
     private fun evaluate(order: CustomerOrderRecord?, part: MerchantSubOrder): MerchantCancellationEligibility {
         val subOrderId = requireNotNull(part.id)
         operations.findBySubOrderId(subOrderId)?.let {
-            return unavailable(if (it.outcome == MerchantCancellationOutcome.CANCELLED)
-                "CANCELLATION_ALREADY_RECORDED" else "CANCELLATION_REVIEW_PENDING")
+            return when {
+                it.outcome == MerchantCancellationOutcome.CANCELLED -> unavailable("CANCELLATION_ALREADY_RECORDED")
+                else -> when (reviews.findById(it.id).orElse(null)?.decision) {
+                    MerchantCancellationReviewDecision.CANCEL_ORDER -> unavailable("CANCELLATION_ALREADY_RECORDED")
+                    MerchantCancellationReviewDecision.CONTINUE_FULFILLMENT -> unavailable("CANCELLATION_REVIEW_RESOLVED")
+                    null -> unavailable("CANCELLATION_REVIEW_PENDING")
+                }
+            }
         }
         if (order?.paymentStatus != PaymentValidationStatus.Validated) return unavailable("ORDER_NOT_PAID")
         if (order.orderStatus != CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT || order.deliveredAt != null)
@@ -262,6 +367,78 @@ class MerchantCancellationService(
         return MerchantCancellationEligibility(MerchantCancellationAction.CANCEL)
     }
 
+    private fun canApproveCancellation(order: CustomerOrderRecord, part: MerchantSubOrder): Boolean =
+        order.paymentStatus == PaymentValidationStatus.Validated &&
+            order.orderStatus == CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT && order.deliveredAt == null &&
+            order.route == OrderRoute.FastDelivery && !order.requiresConsolidation &&
+            part.status in eligibleStatuses && part.acceptedAt != null && part.responseExpiredAt == null &&
+            part.handedToCourierAt == null &&
+            parts.findIdsForOrder(order.id).singleOrNull() == part.id &&
+            lines.findSellerIdsForOrder(order.id).singleOrNull() == part.merchantId &&
+            missions.findByOrderIdOrderByCreatedAtAsc(order.id).isEmpty() && manifests.findByOrderId(order.id) == null &&
+            !payouts.existsByOrderId(order.id) && settlements.findByOrderId(order.id).isEmpty()
+
+    private fun summarize(
+        operation: MerchantCancellationRecord,
+        resolution: MerchantCancellationReviewRecord?,
+    ): MerchantCancellationOperationsSummary {
+        val open = operation.outcome == MerchantCancellationOutcome.REVIEW_REQUESTED && resolution == null
+        val decisions = if (open) buildList {
+            add(MerchantCancellationReviewDecision.CONTINUE_FULFILLMENT)
+            val order = orders.findById(operation.orderId).orElse(null)
+            val part = parts.findById(operation.subOrderId).orElse(null)
+            if (order != null && part != null && canApproveCancellation(order, part)) add(MerchantCancellationReviewDecision.CANCEL_ORDER)
+        } else emptyList()
+        return MerchantCancellationOperationsSummary(
+            id = operation.id,
+            orderId = operation.orderId,
+            subOrderId = operation.subOrderId,
+            merchantId = operation.merchantId,
+            outcome = operation.outcome,
+            createdAt = operation.createdAt,
+            orderReference = references.reference(PublicReferenceKind.ORDER, operation.orderId),
+            merchantOrderReference = references.reference(PublicReferenceKind.MERCHANT_ORDER, operation.subOrderId),
+            merchantReference = references.reference(PublicReferenceKind.MERCHANT, operation.merchantId),
+            requestedReason = operation.reason,
+            reviewStatus = if (open) "OPEN" else resolution?.decision?.name,
+            availableReviewDecisions = decisions,
+            reviewResolution = resolution?.let {
+                MerchantCancellationReviewDto(it.decision, it.reason, it.actorUserId,
+                    references.reference(PublicReferenceKind.USER, it.actorUserId), it.idempotencyKey, it.reviewedAt)
+            },
+        )
+    }
+
+    private fun merchantOperation(operation: MerchantCancellationRecord): MerchantCancellationOperationDto {
+        val resolution = reviews.findById(operation.id).orElse(null)
+        return operation.toDto().copy(reviewDecision = resolution?.decision, reviewedAt = resolution?.reviewedAt)
+    }
+
+    private fun markCancelled(order: CustomerOrderRecord, part: MerchantSubOrder, at: Instant) {
+        part.status = MerchantSubOrderStatus.CANCELLED
+        part.updatedAt = at
+        order.orderStatus = CustomerOrderStatus.CANCELLED
+        order.customerFacingStatus = CUSTOMER_CANCELLED_MESSAGE
+        order.updatedAt = at
+        benefits.restoreReferralCreditAfterOrderCancellation(order.checkoutId, order.customerId, at)
+    }
+
+    private fun continuedCustomerMessage(route: OrderRoute): String = when (route) {
+        OrderRoute.FastDelivery -> "Paid, waiting for seller preparation"
+        OrderRoute.GroupedSequo -> "Paid, waiting for Sequo consolidation"
+        OrderRoute.Pickup -> "Paid, waiting for pickup readiness"
+        OrderRoute.PointDeRelai -> "Paid, waiting for Point de Relai routing"
+    }
+
+    private fun reviewCase(operationId: String): MerchantCancellationRecord =
+        operations.findById(operationId).orElseThrow {
+            MerchantCancellationFailure(HttpStatus.NOT_FOUND, "merchant_cancellation_case_not_found", "Cancellation case was not found.")
+        }
+
+    private fun reviewConflict(): Nothing = throw MerchantCancellationFailure(
+        HttpStatus.CONFLICT, "merchant_cancellation_already_resolved", "This case has already been resolved. Refresh its recorded review.",
+    )
+
     private fun publishOutcome(order: CustomerOrderRecord, operation: MerchantCancellationRecord) {
         val cancelled = operation.outcome == MerchantCancellationOutcome.CANCELLED
         val payload = mapOf(
@@ -283,10 +460,48 @@ class MerchantCancellationService(
             metadata = json.writeValueAsString(payload),
             createdAt = operation.createdAt,
         ))
+        publishNotice(order, operation, "merchant-cancellation:${operation.id}",
+            if (cancelled) NotificationEventType.MERCHANT_CANCELLED_ORDER else NotificationEventType.MERCHANT_CANCELLATION_REVIEW_REQUESTED,
+            payload)
+    }
+
+    private fun publishApprovedCancellation(
+        order: CustomerOrderRecord,
+        operation: MerchantCancellationRecord,
+        resolution: MerchantCancellationReviewRecord,
+    ) {
+        val eventId = "merchant-cancellation-resolution:${operation.id}"
+        val payload = mapOf(
+            "orderId" to operation.orderId,
+            "subOrderId" to operation.subOrderId,
+            "operationId" to operation.id,
+            "reviewDecision" to resolution.decision.name,
+            "paymentStatus" to PaymentValidationStatus.Validated.name,
+            "refundExecuted" to false,
+        )
+        events.save(CustomerOrderEventRecord(
+            id = eventId,
+            orderId = order.id,
+            eventType = CustomerOrderEventType.MERCHANT_CANCELLED_ORDER,
+            sourceType = "MERCHANT_CANCELLATION",
+            sourceId = operation.id,
+            actorUserId = resolution.actorUserId,
+            metadata = json.writeValueAsString(payload),
+            createdAt = resolution.reviewedAt,
+        ))
+        publishNotice(order, operation, eventId, NotificationEventType.MERCHANT_CANCELLED_ORDER, payload)
+    }
+
+    private fun publishNotice(
+        order: CustomerOrderRecord,
+        operation: MerchantCancellationRecord,
+        eventId: String,
+        eventType: NotificationEventType,
+        payload: Map<String, Any>,
+    ) {
         publisher.publishEvent(NotificationWorkflowEvent(
-            eventId = "merchant-cancellation:${operation.id}",
-            eventType = if (cancelled) NotificationEventType.MERCHANT_CANCELLED_ORDER
-                else NotificationEventType.MERCHANT_CANCELLATION_REVIEW_REQUESTED,
+            eventId = eventId,
+            eventType = eventType,
             aggregateType = "MERCHANT_SUB_ORDER",
             aggregateId = operation.subOrderId,
             payload = json.writeValueAsString(mapOf(

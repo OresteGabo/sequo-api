@@ -4,11 +4,16 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.auth.AuthProvider
 import dev.orestegabo.sequo_api.domain.auth.JwtService
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.User
+import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.auth.UserSession
+import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
+import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.returns.ReturnRequestRecord
 import dev.orestegabo.sequo_api.domain.returns.ReturnRequestRecordRepository
 import dev.orestegabo.sequo_api.domain.returns.ReturnStatus
 import java.net.URI
+import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -34,6 +39,8 @@ class AdminWebReadHttpTest @Autowired constructor(
     private val jwt: JwtService,
     private val returns: ReturnRequestRecordRepository,
     private val references: PublicReferenceRegistry,
+    private val users: UserRepository,
+    private val merchants: CommerceMerchantRepository,
 ) {
     @LocalServerPort
     private var port = 0
@@ -45,7 +52,7 @@ class AdminWebReadHttpTest @Autowired constructor(
         val nonAdmin = jwt.generateAccessToken(session(RoleCode.CUSTOMER))
         val expired = JwtService("admin_read_test_signing_key_for_local_fixtures", -60_000, 60_000, "sequo-api", "sequo-mobile")
             .generateAccessToken(session(RoleCode.ADMIN))
-        val paths = listOf("overview", "users", "merchants", "orders", "deliveries", "payments",
+        val paths = listOf("overview", "users", "users/search", "merchants", "merchants/search", "orders", "deliveries", "payments",
             "commissions", "delivery-pricing", "business-parameters", "relay", "returns")
             .map { "/api/admin/web/$it" } + "/api/admin/monitoring/operations"
 
@@ -55,6 +62,51 @@ class AdminWebReadHttpTest @Autowired constructor(
             assertTrue(get(path, expired).statusCode() in setOf(401, 403), path)
             assertTrue(get(path).statusCode() in setOf(401, 403), path)
         }
+    }
+
+    @Test
+    fun directoryFindsAccountsAndMerchantsOutsideTheFirstPageWithoutBroadeningTextMatches() {
+        val owner = jwt.generateAccessToken(session(RoleCode.SUPER_ADMIN))
+        val early = Instant.parse("2021-01-01T10:00:00Z")
+        val oldUser = users.saveAndFlush(User(name = "Older José", email = "old_jose@fixture.invalid",
+            phoneNumber = "+22890000000", roles = mutableSetOf(RoleCode.CUSTOMER, RoleCode.COURIER), createdAt = early))
+        users.saveAllAndFlush(List(51) { index ->
+            User(name = "Later fixture $index", email = "later-${index}@fixture.invalid",
+                createdAt = early.plusSeconds(index + 1L))
+        })
+        val oldMerchant = merchants.saveAndFlush(MerchantRecord("directory-old", ownerUserId = oldUser.id,
+            name = "Older Market", createdAt = early))
+        merchants.saveAllAndFlush(List(51) { index ->
+            MerchantRecord("directory-later-$index", name = "Later market $index", createdAt = early.plusSeconds(index + 1L))
+        })
+        val userRef = references.reference(PublicReferenceKind.USER, requireNotNull(oldUser.id))
+        val merchantRef = references.reference(PublicReferenceKind.MERCHANT, oldMerchant.id)
+        val mapper = ObjectMapper()
+        fun search(resource: String, query: String? = null, extra: String = "") = get(
+            "/api/admin/web/$resource/search?limit=50" +
+                (query?.let { "&q=${URLEncoder.encode(it, Charsets.UTF_8)}" } ?: "") + extra,
+            owner,
+        ).let { response ->
+            assertEquals(200, response.statusCode(), response.body())
+            assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(null))
+            mapper.readTree(response.body())
+        }
+
+        assertTrue(search("users")["hasNext"].asBoolean())
+        assertTrue(search("merchants")["hasNext"].asBoolean())
+        assertEquals(1, search("users", extra = "&page=1")["page"].asInt())
+        assertTrue(search("users", extra = "&page=1")["items"].any { it["id"].asText() == oldUser.id })
+        assertTrue(search("merchants", extra = "&page=1")["items"].any { it["id"].asText() == oldMerchant.id })
+        for (query in listOf("OLDER JOSÉ", "old_jose@", "+22890000000", userRef.lowercase())) {
+            assertEquals(userRef, search("users", query, "&role=COURIER")["items"].single()["publicReference"].asText())
+        }
+        assertTrue(search("users", "old_jose", "&role=SUPER_ADMIN")["items"].isEmpty)
+        assertTrue(search("users", "later-%")["items"].isEmpty)
+        for (query in listOf("older market", merchantRef, userRef)) {
+            assertEquals(merchantRef, search("merchants", query)["items"].single()["publicReference"].asText())
+        }
+        assertTrue(mapper.readTree(get("/api/admin/web/users", owner).body()).isArray)
+        assertEquals(400, get("/api/admin/web/users/search?page=-1", owner).statusCode())
     }
 
     @Test

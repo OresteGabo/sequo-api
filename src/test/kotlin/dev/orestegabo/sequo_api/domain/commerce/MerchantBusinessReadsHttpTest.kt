@@ -150,7 +150,7 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
         val second = merchant("return-second", 7000)
         val paid = order(listOf(first to 2, second to 1), delivered = true)
         val relay = ReturnJourneyFixtures.relayWithOperator(context)
-        val support = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
+        val operations = ReturnCustodyFixtures.actor(context, RoleCode.STAFF_MANAGER)
         val admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
         val id = "merchant-read-return-${UUID.randomUUID()}"
         val requested = post("/api/returns", paid.owner.token, ReturnJourneyFixtures.body(id, paid.orderId, "PRIVATE_CUSTOMER_REASON"))
@@ -161,9 +161,9 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
         assertEquals("Validated", before["orderPaymentStatus"].asText())
         post("/api/returns/$id/relay-dropoff", relay.operator.token,
             ReturnCustodyFixtures.dropoffBody(relay.id, requested["returnPin"].asText(), "dropoff-$id"))
-        post("/api/returns/$id/collection", support.token, ReturnCustodyFixtures.collectionBody("collection-$id"))
-        post("/api/returns/$id/physical-receipt", support.token, ReturnCustodyFixtures.receiptBody("receipt-$id"))
-        post("/api/returns/$id/inspection", support.token, ReturnCustodyFixtures.inspectionBody("inspection-$id"))
+        post("/api/returns/$id/collection", operations.token, ReturnCustodyFixtures.collectionBody("collection-$id"))
+        post("/api/returns/$id/physical-receipt", operations.token, ReturnCustodyFixtures.receiptBody("receipt-$id"))
+        post("/api/returns/$id/inspection", operations.token, ReturnCustodyFixtures.inspectionBody("inspection-$id"))
         post("/api/returns/$id/refund", admin.token, ReturnCustodyFixtures.refundBody(10000, "refund-$id"))
         for ((merchant, foreign) in listOf(first to second, second to first)) {
             val row = ownReturn(merchant)
@@ -342,7 +342,7 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
         assertEquals(480, booked["commissionCfa"].asInt())
         val returnId = "finance-return-${UUID.randomUUID()}"
         val relay = ReturnJourneyFixtures.relayWithOperator(context)
-        val support = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
+        val operations = ReturnCustodyFixtures.actor(context, RoleCode.STAFF_MANAGER)
         val admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
         val requested = post("/api/returns", delivered.owner.token, ReturnJourneyFixtures.body(returnId, delivered.orderId))
         val merchantReturns = "/api/returns/merchant?merchantId=${shop.id}"
@@ -351,9 +351,9 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
         assertEquals("NOT_INSTRUCTED", underReview["refundInstructionState"].asText())
         post("/api/returns/$returnId/relay-dropoff", relay.operator.token,
             ReturnCustodyFixtures.dropoffBody(relay.id, requested["returnPin"].asText(), "dropoff-$returnId"))
-        post("/api/returns/$returnId/collection", support.token, ReturnCustodyFixtures.collectionBody("collect-$returnId"))
-        post("/api/returns/$returnId/physical-receipt", support.token, ReturnCustodyFixtures.receiptBody("receipt-$returnId"))
-        post("/api/returns/$returnId/inspection", support.token, ReturnCustodyFixtures.inspectionBody("inspect-$returnId"))
+        post("/api/returns/$returnId/collection", operations.token, ReturnCustodyFixtures.collectionBody("collect-$returnId"))
+        post("/api/returns/$returnId/physical-receipt", operations.token, ReturnCustodyFixtures.receiptBody("receipt-$returnId"))
+        post("/api/returns/$returnId/inspection", operations.token, ReturnCustodyFixtures.inspectionBody("inspect-$returnId"))
         post("/api/returns/$returnId/refund", admin.token, ReturnCustodyFixtures.refundBody(3200, "refund-$returnId"))
         val instructed = get(merchantReturns, shop.owner.token).single()
         assertEquals("NOT_SUBMITTED", instructed["refundPaymentStatus"].asText())

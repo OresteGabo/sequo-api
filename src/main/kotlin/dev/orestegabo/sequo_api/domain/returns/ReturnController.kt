@@ -63,12 +63,12 @@ class ReturnController(
         authentication: Authentication?,
         @AuthenticationPrincipal userId: String?,
         @RequestBody request: CreateReturnRequest,
-    ): ResponseEntity<Any> = roleRequired(authentication, setOf(RoleCode.CUSTOMER) + RoleGroups.AdminOperations) { authenticated ->
+    ): ResponseEntity<Any> = roleRequired(authentication, setOf(RoleCode.CUSTOMER) + RoleGroups.AdminOnly) { authenticated ->
         val actorId = userId ?: authenticated.name
         val returnId = ApiInputPolicy.requiredIdentifier(request.returnId, "returnId")
         val orderId = ApiInputPolicy.requiredIdentifier(request.orderId, "orderId")
         val reason = ApiInputPolicy.requiredLongText(request.reason, "reason", 1000)
-        val staff = authenticated.hasAnyRole(RoleGroups.AdminOperations)
+        val staff = authenticated.hasAnyRole(RoleGroups.AdminOnly)
         if (!staff && request.customerId != null && request.customerId != actorId) return@roleRequired ResponseEntity.status(403).build()
         val result = if (staff) service.requestForStaff(
             ApiInputPolicy.requiredIdentifier(request.customerId ?: actorId, "customerId"), returnId, orderId, reason,
@@ -87,8 +87,8 @@ class ReturnController(
         @AuthenticationPrincipal userId: String?,
         @RequestParam(required = false) customerId: String?,
         @RequestParam(required = false) status: ReturnStatus?,
-    ): ResponseEntity<Any> = roleRequired(authentication, setOf(RoleCode.CUSTOMER) + RoleGroups.AdminOperations) { authenticated ->
-        val staff = authenticated.hasAnyRole(RoleGroups.AdminOperations)
+    ): ResponseEntity<Any> = roleRequired(authentication, setOf(RoleCode.CUSTOMER) + RoleGroups.AdminReaders) { authenticated ->
+        val staff = authenticated.hasAnyRole(RoleGroups.AdminReaders)
         val returns = when {
             !staff && authenticated.hasRole(RoleCode.CUSTOMER) -> service.listForCustomer(userId ?: authenticated.name)
             status != null -> service.listByStatus(status)
@@ -126,9 +126,9 @@ class ReturnController(
         authentication: Authentication?,
         @AuthenticationPrincipal userId: String?,
         @PathVariable returnId: String,
-    ): ResponseEntity<Any> = roleRequired(authentication, setOf(RoleCode.CUSTOMER) + RoleGroups.AdminOperations + RoleGroups.RelayOperators) { authenticated ->
+    ): ResponseEntity<Any> = roleRequired(authentication, setOf(RoleCode.CUSTOMER) + RoleGroups.AdminReaders + RoleGroups.RelayOperators) { authenticated ->
         val actorId = userId ?: authenticated.name
-        val staff = authenticated.hasAnyRole(RoleGroups.AdminOperations)
+        val staff = authenticated.hasAnyRole(RoleGroups.AdminReaders)
         val item = service.get(ApiInputPolicy.requiredIdentifier(returnId, "returnId")) { customerId, relayPointId ->
             staff || (authenticated.hasRole(RoleCode.CUSTOMER) && customerId == actorId) ||
                 (relayPointId?.let { relayAccess.permits(authenticated, it) } == true)
@@ -146,10 +146,10 @@ class ReturnController(
 
     @GetMapping("/orders/{orderId}")
     fun listForOrder(authentication: Authentication?, @PathVariable orderId: String): ResponseEntity<Any> =
-        roleRequired(authentication, setOf(RoleCode.CUSTOMER) + RoleGroups.AdminOperations) { actor ->
+        roleRequired(authentication, setOf(RoleCode.CUSTOMER) + RoleGroups.AdminReaders) { actor ->
             val id = ApiInputPolicy.requiredIdentifier(orderId, "orderId")
             ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
-                if (actor.hasAnyRole(RoleGroups.AdminOperations)) service.listForOrder(id) else service.customerReturnsForOrder(actor.name, id))
+                if (actor.hasAnyRole(RoleGroups.AdminReaders)) service.listForOrder(id) else service.customerReturnsForOrder(actor.name, id))
         }
 
     @PostMapping("/{returnId}/relay-dropoff")
@@ -170,14 +170,14 @@ class ReturnController(
                 metadata = request.metadata?.let { ApiInputPolicy.requiredLongText(it, "metadata", 1000) },
             )
         )
-        if (result is PersistedReturnResult.Accepted && !actor.hasAnyRole(RoleGroups.AdminOperations))
+        if (result is PersistedReturnResult.Accepted && !actor.hasAnyRole(RoleGroups.AdminOnly))
             ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.relayView(result.returnRequest))
         else result.toResponse()
     }
 
     @PostMapping("/{returnId}/collection")
     fun collection(authentication: Authentication?, @PathVariable returnId: String,
-        @RequestBody request: CollectionRequest): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOperations) { actor ->
+        @RequestBody request: CollectionRequest): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOnly) { actor ->
         service.recordCollection(PersistedReturnCollectionCommand(ApiInputPolicy.requiredIdentifier(returnId, "returnId"),
             actor.name, ApiInputPolicy.requiredIdempotencyKey(request.idempotencyKey),
             request.metadata?.let { ApiInputPolicy.requiredLongText(it, "metadata", 1000) })).toResponse()
@@ -185,7 +185,7 @@ class ReturnController(
 
     @PostMapping("/{returnId}/inspection")
     fun inspection(authentication: Authentication?, @PathVariable returnId: String,
-        @RequestBody request: InspectionRequest): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOperations) { actor ->
+        @RequestBody request: InspectionRequest): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOnly) { actor ->
         service.recordInspection(PersistedReturnInspectionCommand(ApiInputPolicy.requiredIdentifier(returnId, "returnId"),
             actor.name, request.decision, ApiInputPolicy.requiredLongText(request.conditionAssessment, "conditionAssessment", 1000),
             request.responsibility, ApiInputPolicy.requiredIdempotencyKey(request.idempotencyKey))).toResponse()
@@ -196,7 +196,7 @@ class ReturnController(
         authentication: Authentication?,
         @PathVariable returnId: String,
         @RequestBody request: PhysicalReceiptRequest,
-    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOperations) { authenticated ->
+    ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOnly) { authenticated ->
         service.recordPhysicalReceipt(
             PersistedPhysicalReceiptCommand(
                 returnId = ApiInputPolicy.requiredIdentifier(returnId, "returnId"),

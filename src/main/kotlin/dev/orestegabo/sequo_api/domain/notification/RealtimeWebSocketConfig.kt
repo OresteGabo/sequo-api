@@ -171,7 +171,7 @@ class RealtimeSubscriptionAuthorizationService {
             )
             destination == "/topic/admin/operations" -> requireAnyRole(
                 authentication,
-                dev.orestegabo.sequo_api.domain.auth.RoleGroups.AdminOperations,
+                dev.orestegabo.sequo_api.domain.auth.RoleGroups.AdminReaders,
                 "Admin operations topic requires support or admin role.",
             )
             else -> deny("Realtime destination is not allowed.")

@@ -255,7 +255,13 @@ class MerchantPushHttpTest @Autowired constructor(
             paymentStatus = PaymentValidationStatus.Validated, orderStatus = CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT,
             createdAt = now, updatedAt = now,
         ))
-        return fulfillment.create(CreateMerchantSubOrderCommand("fixture-${UUID.randomUUID()}", order.id, shop.id, 1500), responseDeadlineEligible = true)
+        // Include sub-microsecond precision on every host to exercise the exact persisted deadline boundary.
+        val sourceTime = now.truncatedTo(java.time.temporal.ChronoUnit.MICROS).plusNanos(789)
+        return fulfillment.create(
+            CreateMerchantSubOrderCommand("fixture-${UUID.randomUUID()}", order.id, shop.id, 1500),
+            createdAt = sourceTime,
+            responseDeadlineEligible = true,
+        )
     }
 
     private fun pushDeliveries(partId: String, userId: String): List<NotificationDelivery> {

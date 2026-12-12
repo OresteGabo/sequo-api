@@ -297,7 +297,7 @@ class AdminMonitoringController(
     private fun adminRequired(authentication: Authentication?, operation: () -> ResponseEntity<Any>): ResponseEntity<Any> =
         if (authentication == null) {
             ResponseEntity.status(401).build()
-        } else if (!authentication.hasAnyRole(RoleGroups.AdminOperations)) {
+        } else if (!authentication.hasAnyRole(RoleGroups.AdminReaders)) {
             ResponseEntity.status(403).build()
         } else {
             operation()

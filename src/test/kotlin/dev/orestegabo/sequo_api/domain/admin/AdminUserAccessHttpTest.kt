@@ -94,8 +94,8 @@ class AdminUserAccessHttpTest @Autowired constructor(
     }
 
     @Test fun rolesAreSuperAdminOnlyAuditedReplaySafeAndStaleProtected() {
-        val path = "users/${customer.id}/roles/SUPPORT_AGENT"
-        val body = guarded(userRevision(customer), "role-grant-customer", "Approved support assignment")
+        val path = "users/${customer.id}/roles/ADMIN"
+        val body = guarded(userRevision(customer), "role-grant-customer", "Approved Operations assignment")
         assertEquals(403, call(path, token(admin), "PUT", body).statusCode())
         val counterfeit = jwt.generateAccessToken(UserSession(requireNotNull(customer.id), null, AuthProvider.EMAIL, setOf(RoleCode.SUPER_ADMIN)))
         assertEquals(403, call(path, counterfeit, "PUT", body).statusCode())
@@ -104,7 +104,7 @@ class AdminUserAccessHttpTest @Autowired constructor(
         val operation = tree(first)["operation"]
         assertEquals(superA.id, operation["actorUserId"].asText())
         assertEquals("GRANT_ROLE", operation["action"].asText())
-        assertTrue(tree(first)["record"]["user"]["roles"].any { it.asText() == "SUPPORT_AGENT" })
+        assertTrue(tree(first)["record"]["user"]["roles"].any { it.asText() == "ADMIN" })
         val version = users.findById(customer.id!!).orElseThrow().authorizationVersion
         assertNotNull(version)
         val retry = call(path, token(superA), "PUT", body)
@@ -116,6 +116,18 @@ class AdminUserAccessHttpTest @Autowired constructor(
         assertEquals(409, call(path, token(superA), "PUT", body + ("reason" to "Changed intent")).statusCode())
         assertEquals(409, call("users/${customer.id}/roles/COURIER", token(superA), "PUT", body + ("idempotencyKey" to "stale-second-grant")).statusCode())
         assertFalse(first.body().contains("authorizationVersion")); assertFalse(first.body().contains("recordVersion"))
+    }
+
+    @Test fun ownerCanRevokeButCannotGrantLegacySupport() {
+        val legacy = users.saveAndFlush(User(email = "legacy-support@fixture.invalid",
+            roles = mutableSetOf(RoleCode.CUSTOMER, RoleCode.SUPPORT_AGENT)))
+        val path = "users/${legacy.id}/roles/SUPPORT_AGENT"
+        val credential = token(superA)
+        val body = guarded(userRevision(legacy), "revoke-legacy-support", "Retire legacy support access")
+        assertEquals(400, call(path, credential, "PUT", body).statusCode())
+        val revoked = call(path, credential, "DELETE", body)
+        assertEquals(200, revoked.statusCode(), revoked.body())
+        assertEquals(listOf("CUSTOMER"), tree(revoked)["record"]["user"]["roles"].map { it.asText() })
     }
 
     @Test fun disablingAccountInvalidatesSidAndSidlessTokensAndAllRefreshDevicesWithoutInventingIdentity() {
@@ -227,9 +239,9 @@ class AdminUserAccessHttpTest @Autowired constructor(
     }
 
     @Test fun concurrentDuplicateIntentKeepsOneOperationAndStaleDetachedSaveCannotUndoAccessDecision() {
-        val credential = token(superA); val body = guarded(userRevision(customer), "concurrent-one-intent", "Support assignment")
+        val credential = token(superA); val body = guarded(userRevision(customer), "concurrent-one-intent", "Operations assignment")
         val stale = users.findById(customer.id!!).orElseThrow()
-        val outcomes = parallel(*Array(2) { { call("users/${customer.id}/roles/SUPPORT_AGENT", credential, "PUT", body) } })
+        val outcomes = parallel(*Array(2) { { call("users/${customer.id}/roles/ADMIN", credential, "PUT", body) } })
         assertTrue(outcomes.all { it.statusCode() == 200 }, outcomes.joinToString { it.body() })
         assertEquals(tree(outcomes[0])["operation"]["id"].asText(), tree(outcomes[1])["operation"]["id"].asText())
         assertEquals(1L, changes.count())
@@ -238,7 +250,7 @@ class AdminUserAccessHttpTest @Autowired constructor(
         assertFails { users.saveAndFlush(stale) }
         val actual = users.findById(customer.id!!).orElseThrow()
         assertEquals(version, actual.authorizationVersion)
-        assertTrue(RoleCode.SUPPORT_AGENT in actual.roles)
+        assertTrue(RoleCode.ADMIN in actual.roles)
     }
 
     @Test fun boundRelayOperatorRequiresAuditedUnbindBeforeAccessRemoval() {

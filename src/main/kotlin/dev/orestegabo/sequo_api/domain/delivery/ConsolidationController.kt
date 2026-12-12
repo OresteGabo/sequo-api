@@ -37,33 +37,33 @@ class ConsolidationController(
 
     @PostMapping
     fun create(authentication: Authentication?, @RequestBody request: CreateRequest): ResponseEntity<Any> =
-        authenticated(authentication, RoleGroups.AdminOperations) { actor ->
+        authenticated(authentication, RoleGroups.AdminOnly) { actor ->
             ResponseEntity.ok(service.createForOrder(
                 dev.orestegabo.sequo_api.api.ApiInputPolicy.requiredIdentifier(request.manifestId, "manifestId"),
                 dev.orestegabo.sequo_api.api.ApiInputPolicy.requiredIdentifier(request.orderId, "orderId"), actor.name, request.cooperativeId))
         }
 
     @GetMapping
-    fun list(authentication: Authentication?): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOperations) { ResponseEntity.ok(service.list()) }
+    fun list(authentication: Authentication?): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminReaders) { ResponseEntity.ok(service.list()) }
 
     @GetMapping("/{manifestId}")
     fun get(authentication: Authentication?, @PathVariable manifestId: String): ResponseEntity<Any> =
         authenticated(authentication, RoleGroups.CustomerDeliveryTrackingReaders) { auth ->
             val manifest = service.get(manifestId) ?: return@authenticated ResponseEntity.notFound().build()
-            if (!auth.hasAnyRole(RoleGroups.AdminOperations) && auth.name != manifest.customerId) {
+            if (!auth.hasAnyRole(RoleGroups.AdminReaders) && auth.name != manifest.customerId) {
                 return@authenticated ResponseEntity.status(403).build()
             }
-            ResponseEntity.ok(if (auth.hasAnyRole(RoleGroups.AdminOperations)) manifest else manifest.customerView())
+            ResponseEntity.ok(if (auth.hasAnyRole(RoleGroups.AdminReaders)) manifest else manifest.customerView())
         }
 
     @GetMapping("/order/{orderId}")
     fun getByOrder(authentication: Authentication?, @PathVariable orderId: String): ResponseEntity<Any> =
         authenticated(authentication, RoleGroups.CustomerDeliveryTrackingReaders) { auth ->
             val manifest = service.findByOrderId(orderId) ?: return@authenticated ResponseEntity.notFound().build()
-            if (!auth.hasAnyRole(RoleGroups.AdminOperations) && auth.name != manifest.customerId) {
+            if (!auth.hasAnyRole(RoleGroups.AdminReaders) && auth.name != manifest.customerId) {
                 return@authenticated ResponseEntity.status(403).build()
             }
-            ResponseEntity.ok(if (auth.hasAnyRole(RoleGroups.AdminOperations)) manifest else manifest.customerView())
+            ResponseEntity.ok(if (auth.hasAnyRole(RoleGroups.AdminReaders)) manifest else manifest.customerView())
         }
 
     @PostMapping("/{manifestId}/seller-packages/{subOrderId}/ready")
@@ -73,11 +73,11 @@ class ConsolidationController(
         @PathVariable subOrderId: String,
         @RequestBody request: ReadyRequest,
     ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.MerchantOperators) { auth ->
-        if (!auth.hasAnyRole(RoleGroups.AdminOperations) && !auth.hasMerchantScope(request.merchantId)) {
+        if (!auth.hasAnyRole(RoleGroups.AdminOnly) && !auth.hasMerchantScope(request.merchantId)) {
             return@authenticated ResponseEntity.status(403).build()
         }
         val manifest = service.markSellerPackageReady(manifestId, subOrderId, request.merchantId, Instant.now())
-        ResponseEntity.ok(if (auth.hasAnyRole(RoleGroups.AdminOperations)) manifest else mapOf(
+        ResponseEntity.ok(if (auth.hasAnyRole(RoleGroups.AdminOnly)) manifest else mapOf(
             "manifestId" to manifest.manifestId,
             "orderId" to manifest.orderId,
             "status" to manifest.status,
@@ -91,11 +91,11 @@ class ConsolidationController(
         @PathVariable manifestId: String,
     ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.CustomerDeliveryTrackingReaders) { auth ->
         val tracking = service.trackFinalPackage(manifestId) ?: return@authenticated ResponseEntity.notFound().build()
-        if (!auth.hasAnyRole(RoleGroups.AdminOperations) && auth.name != tracking.customerId) {
+        if (!auth.hasAnyRole(RoleGroups.AdminReaders) && auth.name != tracking.customerId) {
             return@authenticated ResponseEntity.status(403).build()
         }
         val finalLeg = tracking.tracking ?: return@authenticated ResponseEntity.notFound().build()
-        ResponseEntity.ok(if (auth.hasAnyRole(RoleGroups.AdminOperations)) tracking
+        ResponseEntity.ok(if (auth.hasAnyRole(RoleGroups.AdminReaders)) tracking
             else tracking.copy(tracking = finalLeg.customerView()))
     }
 
@@ -105,7 +105,7 @@ class ConsolidationController(
         @PathVariable manifestId: String,
         @PathVariable subOrderId: String,
         @RequestBody request: CollectedRequest,
-    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOperations) { actor ->
+    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOnly) { actor ->
         ResponseEntity.ok(service.markSellerPackageCollected(manifestId, subOrderId, Instant.now(), actor.name, dev.orestegabo.sequo_api.api.ApiInputPolicy.requiredLongText(request.metadata, "metadata")))
     }
 
@@ -114,7 +114,7 @@ class ConsolidationController(
         authentication: Authentication?,
         @PathVariable manifestId: String,
         @RequestBody request: TransitionRequest,
-    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOperations) { actor ->
+    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOnly) { actor ->
         val current = service.get(manifestId) ?: return@authenticated ResponseEntity.notFound().build()
         val result = service.transition(
             ConsolidationTransitionRequest(
@@ -132,7 +132,7 @@ class ConsolidationController(
         authentication: Authentication?,
         @PathVariable manifestId: String,
         @RequestBody request: FinalPackageDispatchRequest,
-     ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOperations) { actor ->
+     ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOnly) { actor ->
         ResponseEntity.ok(
             service.dispatchFinalPackage(
                 manifestId = manifestId,
@@ -148,7 +148,7 @@ class ConsolidationController(
     fun finalPackageHandoff(
         authentication: Authentication?,
         @PathVariable manifestId: String,
-    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOperations) {
+    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminReaders) {
         val state = service.finalPackageHandoff(manifestId) ?: return@authenticated ResponseEntity.notFound().build()
         ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(state)
     }
@@ -158,7 +158,7 @@ class ConsolidationController(
         authentication: Authentication?,
         @PathVariable manifestId: String,
         @RequestBody request: FinalPackageHandoffRequest,
-    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOperations) { actor ->
+    ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOnly) { actor ->
         val courierId = ApiInputPolicy.requiredIdentifier(request.courierId, "courierId")
         val assignmentAttempt = requireNotNull(request.assignmentAttempt) { "assignmentAttempt is required." }
         val proof = ApiInputPolicy.requiredLongText(request.proofMetadata, "proofMetadata")

@@ -25,14 +25,14 @@ class ReturnCustodyRestartTest {
         startApplication().use { context ->
             val relay = ReturnJourneyFixtures.relayWithOperator(context)
             fixture = ReturnJourneyFixtures.order(context, Instant.now().minusSeconds(3600))
-            val support = ReturnCustodyFixtures.actor(context, RoleCode.SUPPORT_AGENT)
+            val operations = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
             admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
             val created = post(context, "/api/returns", fixture.owner.token, ReturnJourneyFixtures.body(id, fixture.orderId))
             post(context, "/api/returns/$id/relay-dropoff", relay.operator.token,
                 ReturnCustodyFixtures.dropoffBody(relay.id, created["returnPin"].asText(), "dropoff-$id"))
-            post(context, "/api/returns/$id/collection", support.token, ReturnCustodyFixtures.collectionBody("collection-$id"))
-            post(context, "/api/returns/$id/physical-receipt", support.token, ReturnCustodyFixtures.receiptBody("receipt-$id"))
-            post(context, "/api/returns/$id/inspection", support.token, ReturnCustodyFixtures.inspectionBody("inspection-$id"))
+            post(context, "/api/returns/$id/collection", operations.token, ReturnCustodyFixtures.collectionBody("collection-$id"))
+            post(context, "/api/returns/$id/physical-receipt", operations.token, ReturnCustodyFixtures.receiptBody("receipt-$id"))
+            post(context, "/api/returns/$id/inspection", operations.token, ReturnCustodyFixtures.inspectionBody("inspection-$id"))
             val instructed = post(context, "/api/returns/$id/refund", admin.token, ReturnCustodyFixtures.refundBody(3000, "refund-$id"))
             instructionId = instructed["refundInstruction"]["id"].asText()
             historyCount = instructed["history"].size()

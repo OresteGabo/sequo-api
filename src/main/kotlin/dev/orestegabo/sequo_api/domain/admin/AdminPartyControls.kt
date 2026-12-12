@@ -76,6 +76,8 @@ class AdminPartyControlService(
     private val settlement: SettlementPersistenceService,
     private val changes: AdminPartyChangeRepository,
     private val lockers: RelayLockerRepository,
+    private val accessScopes: AdminAccessScopeRepository,
+    private val access: dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy,
 ) {
     private val busy = setOf(DeliveryMissionRecordStatus.CREATED, DeliveryMissionRecordStatus.OFFERED_TO_COURIER,
         DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER, DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER, DeliveryMissionRecordStatus.PROBLEM_REPORTED)
@@ -132,18 +134,21 @@ class AdminPartyControlService(
         changeOperator(id, actor, null, request.reason, request.expectedUpdatedAt, request.idempotencyKey)
 
     private fun changeOperator(id: String, actor: String, operator: String?, reason: String?, expected: Instant?, key: String?): AdminPartyMutationDto<AdminRelaySiteDetailDto> {
+        if (accessScopes.lockScope("GLOBAL") == null)
+            throw AdminPartyConflict("access_guard_unavailable", "Access administration is temporarily unavailable.")
         requireActor(actor)
         val command = command("RELAY_OPERATOR", id, if (operator == null) "REMOVE_OPERATOR" else "ASSIGN_OPERATOR", actor, operator, reason, expected, key)
         val site = points.lockForAdministration(id) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
         replay(command)?.let { return AdminPartyMutationDto(siteDetail(site), it.dto()) }
         requireFresh(site.updatedAt, command.expected)
         if (operator != null) {
-            val user = users.lockCheckoutOwner(operator)
-            if (user == null || !user.active || !user.status.canAuthenticate() || RoleCode.RELAY_PARTNER !in user.roles) {
+            val user = users.findById(operator).orElse(null)
+            if (user == null || !access.canAuthenticate(user) || RoleCode.RELAY_PARTNER !in user.roles) {
                 throw AdminPartyConflict("relay_operator_ineligible", "Select an existing active relay partner; no role is granted by this action.")
             }
-            if (site.status != "ACTIVE") throw AdminPartyConflict("relay_site_inactive", "Only an active relay site can receive an operator.")
-            if (points.findByOperatorUserId(operator).any { it.status == "ACTIVE" && it.id != site.id }) {
+            if (site.status != "ACTIVE" && site.status != "INACTIVE")
+                throw AdminPartyConflict("relay_site_invalid_status", "This relay site's status prevents operator assignment.")
+            if (site.status == "ACTIVE" && points.existsByOperatorUserIdAndStatusAndIdNot(operator, "ACTIVE", site.id)) {
                 throw AdminPartyConflict("relay_operator_already_assigned", "This operator is already assigned to another active relay site.")
             }
         }
@@ -157,7 +162,7 @@ class AdminPartyControlService(
 
     private fun requireActor(id: String) {
         val user = users.findById(id).orElse(null)
-        if (user == null || !user.active || !user.status.canAuthenticate() || user.roles.none { it in RoleGroups.StaffManagers }) {
+        if (user == null || !access.canAuthenticate(user) || user.roles.none { it in RoleGroups.StaffManagers }) {
             throw ResponseStatusException(HttpStatus.FORBIDDEN, "An active staff manager or owner is required.")
         }
     }
