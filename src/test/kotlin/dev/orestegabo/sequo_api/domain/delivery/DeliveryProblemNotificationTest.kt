@@ -14,6 +14,7 @@ import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -39,15 +40,16 @@ class DeliveryProblemNotificationTest @Autowired constructor(
         val mission = assignedAndAcceptedMission(
             deliveryCode = "DELIVERY-PROBLEM-NOTIF-1",
             courierId = "courier-problem-notif-1",
+            riderId = riderId,
         )
         val problemReason = "Customer unavailable at address."
 
-        deliveryMissions.transition(
+        assertIs<DeliveryMissionServiceResult.Success>(deliveryMissions.transition(
             mission.id,
-            "courier-problem-notif-1",
+            riderId,
             DeliveryMissionEvent.ReportProblem,
             problemReason = problemReason,
-        )
+        ))
 
         val event = problemEvents(mission.id).single()
         assertEquals(NotificationOutboxStatus.PENDING, event.status)
@@ -115,16 +117,18 @@ class DeliveryProblemNotificationTest @Autowired constructor(
     private fun assignedAndAcceptedMission(
         deliveryCode: String,
         courierId: String,
+        riderId: String,
     ): DeliveryMissionSnapshot {
         val mission = assignedAndOfferedMission(deliveryCode, courierId)
-        deliveryMissions.transition(mission.id, courierId, DeliveryMissionEvent.CourierAccepts)
-        deliveryMissions.transition(
+        assertIs<DeliveryMissionServiceResult.Success>(
+            deliveryMissions.transition(mission.id, riderId, DeliveryMissionEvent.CourierAccepts),
+        )
+        return assertIs<DeliveryMissionServiceResult.Success>(deliveryMissions.transition(
             mission.id,
-            courierId,
+            riderId,
             DeliveryMissionEvent.CourierPicksUpFromSeller,
             proof = "pickup-proof",
-        )
-        return requireNotNull(deliveryMissions.get(mission.id))
+        )).mission
     }
 
     private fun assignedAndOfferedMission(
