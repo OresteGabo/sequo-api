@@ -145,9 +145,9 @@ class WeeklyMarketRankingTest @Autowired constructor(
         jdbc.update(
             """insert into products
                 (id, merchant_id, name, status, kind, base_price_cfa, bargaining_enabled, camera_verified,
-                 photo_required, bulky, sort_order, created_at, updated_at, version)
+                 photo_required, bulky, out_of_stock, sort_order, created_at, updated_at, version)
                 values (?, ?, ?, ?, 'GenericSealedItem', 100, false, false, false, false,
-                        0, current_timestamp, current_timestamp, 0)""",
+                        false, 0, current_timestamp, current_timestamp, 0)""",
             id, merchant, name, status,
         )
         return id

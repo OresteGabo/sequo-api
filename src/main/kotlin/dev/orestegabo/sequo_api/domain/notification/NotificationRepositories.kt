@@ -98,4 +98,20 @@ interface NotificationOutboxRepository : JpaRepository<NotificationOutbox, Strin
     fun findByEventId(eventId: String): NotificationOutbox?
     fun countByStatusIn(statuses: Collection<NotificationOutboxStatus>): Long
     fun findTop20ByStatusInOrderByUpdatedAtAsc(statuses: Collection<NotificationOutboxStatus>): List<NotificationOutbox>
+
+    @Query(
+        """
+        select event
+        from NotificationOutbox event
+        where event.status in :statuses
+          and (event.nextAttemptAt is null or event.nextAttemptAt <= :now)
+          and (event.lockedUntil is null or event.lockedUntil <= :now)
+        order by event.updatedAt asc, event.eventId asc
+        """
+    )
+    fun findReady(
+        @Param("statuses") statuses: Collection<NotificationOutboxStatus>,
+        @Param("now") now: Instant,
+        pageable: Pageable,
+    ): List<NotificationOutbox>
 }

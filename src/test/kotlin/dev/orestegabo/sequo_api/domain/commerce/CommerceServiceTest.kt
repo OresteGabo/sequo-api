@@ -5,6 +5,7 @@ import dev.orestegabo.sequo_api.domain.auth.AuthProvider
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.auth.UserStatus
+import dev.orestegabo.sequo_api.domain.catalog.CatalogGalleryError
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductMediaModerationStatus
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.http.HttpStatus
 import org.springframework.transaction.annotation.Transactional
 import java.time.Instant
 import kotlin.test.Test
@@ -161,13 +163,16 @@ class CommerceServiceTest @Autowired constructor(
                 )),
             )), "merchant-test",
         ).single()
-        fun variant(option: Int, quantity: Int) = UpsertCartItemRequest(
-            "test-product", quantity, listOf(FoodCustomizationSelection(group.id, setOf(group.options[option].id))),
-        )
-        service.putCartItem(customer, variant(0, 1))
-        service.putCartItem(customer, variant(1, 1))
+        fun variant(optionName: String, quantity: Int): UpsertCartItemRequest {
+            val option = group.options.single { it.name == optionName }
+            return UpsertCartItemRequest(
+                "test-product", quantity, listOf(FoodCustomizationSelection(group.id, setOf(option.id))),
+            )
+        }
+        service.putCartItem(customer, variant("Plantain", 1))
+        service.putCartItem(customer, variant("Salad", 1))
         service.putCartItem(customer, UpsertCartItemRequest("bargain-product", 1))
-        service.putCartItem(customer, variant(0, 2))
+        service.putCartItem(customer, variant("Plantain", 2))
         val restored = service.cart(customer)
         assertEquals(3, restored.items.size)
         assertEquals(4, restored.totalItems)
@@ -305,7 +310,7 @@ class CommerceServiceTest @Autowired constructor(
         assertEquals(ProductMediaModerationStatus.Approved, accepted.moderationStatus)
         assertEquals("standard", accepted.catalogImageId)
         assertEquals(false, accepted.uploadRequired)
-        assertFailsWith<IllegalArgumentException> {
+        val rejected = assertFailsWith<CatalogGalleryError> {
             service.prepareMerchantProductPhoto(
                 merchantId = "merchant-test",
                 productId = "test-product",
@@ -315,6 +320,8 @@ class CommerceServiceTest @Autowired constructor(
                 ),
             )
         }
+        assertEquals(HttpStatus.BAD_REQUEST, rejected.status)
+        assertEquals("catalog_gallery_reference_unavailable", rejected.code)
     }
 
     @Test

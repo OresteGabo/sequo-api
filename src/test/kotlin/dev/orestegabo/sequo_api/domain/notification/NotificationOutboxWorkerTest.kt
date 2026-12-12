@@ -114,23 +114,21 @@ class NotificationOutboxWorkerTest @Autowired constructor(
     }
 
     @Test
-    fun readyListingSkipsFutureRetryEvents() {
+    fun readyListingFiltersFutureRetriesBeforeApplyingTheBatchLimit() {
         val now = Instant.parse("2026-09-08T13:00:00Z")
-        outboxService.enqueue(
-            EnqueueNotificationEventCommand(
-                eventId = "worker-future-retry",
-                eventType = NotificationEventType.ORDER_CREATED,
-                aggregateType = "ORDER",
-                aggregateId = "order-worker-3",
-                payload = "{}",
-            ),
-            createdAt = now.minusSeconds(10),
+        fun enqueue(id: String, createdAt: Instant) = outboxService.enqueue(
+            EnqueueNotificationEventCommand(id, NotificationEventType.ORDER_CREATED, "ORDER", "order-worker-3", "{}"),
+            createdAt = createdAt,
         )
-        outboxService.claim("worker-future-retry", "worker-a", now.minusSeconds(5))
-        outboxService.markFailed("worker-future-retry", "worker-a", now.minusSeconds(4))
-
-        assertEquals(emptyList(), outboxService.listReady(now = now).map { it.eventId })
-        assertEquals(listOf("worker-future-retry"), outboxService.listReady(now = now.plusSeconds(30)).map { it.eventId })
+        val futureRetryIds = List(20) { index -> "worker-future-retry-$index" }
+        for (id in futureRetryIds) {
+            enqueue(id, now.minusSeconds(10))
+            outboxService.claim(id, "worker-a", now.minusSeconds(5))
+            outboxService.markFailed(id, "worker-a", now.minusSeconds(4))
+        }
+        enqueue("worker-ready", now)
+        assertEquals(listOf("worker-ready"), outboxService.listReady(now = now).map { it.eventId })
+        assertEquals(futureRetryIds.toSet(), outboxService.listReady(now = now.plusSeconds(30)).map { it.eventId }.toSet())
     }
 
     private fun createUser(email: String): String =

@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.notification
 
+import org.springframework.data.domain.PageRequest
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.Duration
@@ -68,15 +69,11 @@ class NotificationOutboxService(
     @Transactional(readOnly = true)
     fun listReady(limit: Int = 20, now: Instant = Instant.now()): List<NotificationOutboxSnapshot> {
         require(limit in 1..20) { "limit must be between 1 and 20." }
-        return repository.findTop20ByStatusInOrderByUpdatedAtAsc(
-            setOf(NotificationOutboxStatus.PENDING, NotificationOutboxStatus.FAILED_RETRYABLE)
-        )
-            .asSequence()
-            .filter { it.nextAttemptAt?.isAfter(now) != true }
-            .filter { it.lockedUntil?.isAfter(now) != true }
-            .take(limit)
-            .map { it.toSnapshot() }
-            .toList()
+        return repository.findReady(
+            setOf(NotificationOutboxStatus.PENDING, NotificationOutboxStatus.FAILED_RETRYABLE),
+            now,
+            PageRequest.of(0, limit),
+        ).map { it.toSnapshot() }
     }
 
     @Transactional

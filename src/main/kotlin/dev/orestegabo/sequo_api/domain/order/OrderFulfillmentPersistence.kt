@@ -357,10 +357,24 @@ data class OrderPricingAuditSnapshot(
     val welcomeCreditAppliedCfa: Int = 0,
 )
 
+data class CustomerOrderPricingSnapshot(
+    val currency: String,
+    val itemSubtotalCfa: Int,
+    val serviceFeeTotalCfa: Int,
+    val deliveryBaseFeeCfa: Int,
+    val subscriptionDiscountCfa: Int,
+    val loyaltyDiscountCfa: Int,
+    val referralCreditAppliedCfa: Int,
+    val welcomeCreditAppliedCfa: Int,
+    val customerDeliveryFeeCfa: Int,
+    val totalCfa: Int,
+)
+
 data class CustomerMerchantOrderProgress(
     val id: String,
     val merchantId: String,
     val publicReference: String?,
+    val orderReference: String?,
     val status: MerchantSubOrderStatus,
     val responseState: String,
     val packageCount: Int,
@@ -377,6 +391,7 @@ data class CustomerOrderDetails(
     val order: CustomerOrderSnapshot,
     val lines: List<CustomerOrderLineSnapshot>,
     val merchantSubOrders: List<CustomerMerchantOrderProgress>,
+    val pricingSnapshot: CustomerOrderPricingSnapshot?,
     val timeline: List<CustomerOrderTimelineItem>,
     val deliveries: List<DeliveryTrackingSnapshot> = emptyList(),
     val orderUnderReview: Boolean,
@@ -477,7 +492,23 @@ class OrderFulfillmentPersistenceService(
         return CustomerOrderDetails(
             order = customerOrder,
             lines = lines.findByOrderIdOrderByLineIndexAsc(order.id).map { it.toSnapshot(references) },
-            merchantSubOrders = parts.map { part -> part.customerProgress(part.id?.let(cancellationReviews::contains) == true) },
+            merchantSubOrders = parts.map { part ->
+                part.customerProgress(customerOrder.publicReference, part.id?.let(cancellationReviews::contains) == true)
+            },
+            pricingSnapshot = pricingSnapshots.findById(order.id).orElse(null)?.let { pricing ->
+                CustomerOrderPricingSnapshot(
+                    currency = pricing.currency,
+                    itemSubtotalCfa = pricing.itemSubtotalCfa,
+                    serviceFeeTotalCfa = pricing.serviceFeeTotalCfa,
+                    deliveryBaseFeeCfa = pricing.deliveryBaseFeeCfa,
+                    subscriptionDiscountCfa = pricing.subscriptionDiscountCfa,
+                    loyaltyDiscountCfa = pricing.loyaltyDiscountCfa,
+                    referralCreditAppliedCfa = pricing.referralCreditAppliedCfa,
+                    welcomeCreditAppliedCfa = pricing.welcomeCreditAppliedCfa,
+                    customerDeliveryFeeCfa = pricing.customerDeliveryFeeCfa,
+                    totalCfa = pricing.totalCfa,
+                )
+            },
             deliveries = deliveryMissions.findByOrderIdOrderByCreatedAtAsc(order.id).map {
                 it.toTrackingSnapshot(references).customerView(merchantsByPart[it.merchantSubOrderId])
             },
@@ -489,10 +520,14 @@ class OrderFulfillmentPersistenceService(
         )
     }
 
-    private fun MerchantSubOrder.customerProgress(cancellationReviewPending: Boolean) = CustomerMerchantOrderProgress(
+    private fun MerchantSubOrder.customerProgress(
+        orderReference: String?,
+        cancellationReviewPending: Boolean,
+    ) = CustomerMerchantOrderProgress(
         id = requireNotNull(id),
         merchantId = merchantId,
         publicReference = references.referenceOrNull(PublicReferenceKind.MERCHANT_ORDER, id),
+        orderReference = orderReference,
         status = status,
         responseState = responseState(),
         packageCount = packageCount,

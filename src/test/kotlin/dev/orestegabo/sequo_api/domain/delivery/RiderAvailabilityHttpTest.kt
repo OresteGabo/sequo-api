@@ -147,7 +147,8 @@ class RiderAvailabilityHttpTest @Autowired constructor(
             mapOf("proofMetadata" to "Fixture pickup receipt", "idempotencyKey" to "pickup-${personal.id}")))
         assertEquals("PICKED_UP_FROM_SELLER", pickup["status"].asText())
         val delivered = read(call("POST", "$missionsPath/${personal.id}/delivery/complete", rider,
-            mapOf("proofMetadata" to "Fixture delivery receipt", "idempotencyKey" to "delivery-${personal.id}")))
+            mapOf("proofMetadata" to "Fixture delivery receipt", "idempotencyKey" to "delivery-${personal.id}",
+                "deliveryPin" to recipientPin(personal.id))))
         assertEquals("DELIVERED_TO_CUSTOMER", delivered["status"].asText())
         assertEquals(setOf(personal.id), missionIds(rider))
         assertStatus(rider, "PAUSED")
@@ -915,7 +916,8 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         assertEquals(setOf(missionId), missionIds(rider))
         assertEquals("PICKED_UP_FROM_SELLER", read(call("GET", "$missionsPath/$missionId", rider))["status"].asText())
         val delivered = read(call("POST", "$missionsPath/$missionId/delivery/complete", rider,
-            mapOf("proofMetadata" to "Fixture legacy delivery receipt", "idempotencyKey" to "delivery-$missionId")))
+            mapOf("proofMetadata" to "Fixture legacy delivery receipt", "idempotencyKey" to "delivery-$missionId",
+                "deliveryPin" to recipientPin(missionId))))
         assertEquals("DELIVERED_TO_CUSTOMER", delivered["status"].asText())
     }
 
@@ -969,6 +971,14 @@ class RiderAvailabilityHttpTest @Autowired constructor(
             deliveryMode = DeliveryMissionRecordMode.STANDARD,
             destinationType = DeliveryMissionRecordDestination.CUSTOMER_ADDRESS,
         ))
+    }
+
+    private fun recipientPin(missionId: String): String {
+        val mission = requireNotNull(delivery.get(missionId))
+        val buyerId = orders.findById(mission.orderId).orElseThrow().customerId
+        val buyer = users.findById(buyerId).orElseThrow()
+        val path = "/api/orders/${mission.orderId}/deliveries/${mission.deliveryCode}/delivery-pin"
+        return read(call("POST", path, token(buyer)))["pin"].asText()
     }
 
     private fun newSharedOffer(): DeliveryMissionSnapshot {

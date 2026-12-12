@@ -1,14 +1,19 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
+import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.User
+import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.notification.NotificationEventType
 import dev.orestegabo.sequo_api.domain.notification.NotificationOutboxRepository
 import dev.orestegabo.sequo_api.domain.notification.NotificationOutboxStatus
+import dev.orestegabo.sequo_api.domain.party.CourierRecord
+import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordRepository
 import java.time.Duration
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -23,37 +28,41 @@ import org.springframework.boot.test.context.SpringBootTest
 class DeliveryProblemNotificationTest @Autowired constructor(
     private val deliveryMissions: DeliveryMissionService,
     private val outbox: NotificationOutboxRepository,
+    private val users: UserRepository,
+    private val couriers: SettlementCourierRecordRepository,
+    private val objectMapper: ObjectMapper,
 ) {
     @Test
     fun courierProblemReportPublishesOutboxEventAfterCommit() {
+        val riderId = linkRiderUser("courier-problem-notif-1")
         val mission = assignedAndAcceptedMission(
             deliveryCode = "DELIVERY-PROBLEM-NOTIF-1",
             courierId = "courier-problem-notif-1",
         )
+        val problemReason = "Customer unavailable at address."
 
         deliveryMissions.transition(
             mission.id,
             "courier-problem-notif-1",
             DeliveryMissionEvent.ReportProblem,
-            problemReason = "Customer unavailable at address.",
+            problemReason = problemReason,
         )
 
-        val event = outbox.findByEventId("${mission.id}:delivery-problem-reported")
-        assertNotNull(event)
+        val event = problemEvents(mission.id).single()
         assertEquals(NotificationOutboxStatus.PENDING, event.status)
-        assertEquals(NotificationEventType.DELIVERY_PROBLEM_REPORTED, event.eventType)
         assertEquals("DELIVERY_MISSION", event.aggregateType)
-        assertEquals(mission.id, event.aggregateId)
-        requireNotNull(event.payload).also {
-            assertTrue(it.contains("courier-problem-notif-1"))
-            assertTrue(it.contains("Customer unavailable at address."))
-            assertTrue(it.contains("/admin/delivery/missions/${mission.id}"))
-        }
+        val rawPayload = requireNotNull(event.payload)
+        val payload = objectMapper.readTree(rawPayload)
+        assertEquals(listOf(riderId), payload["riderUserIds"].map { it.asText() })
+        assertEquals("sequo://rider/missions/${mission.id}", payload["actionUrl"].asText())
+        assertEquals(mission.id, payload["messagePayload"]["missionId"].asText())
+        assertFalse(rawPayload.contains(problemReason))
     }
 
     @Test
     fun automaticNoShowExpiryPublishesOnlyOneProblemOutboxEvent() {
         val evaluatedAt = Instant.parse("2026-09-09T10:00:00Z")
+        linkRiderUser("courier-problem-notif-2")
         val mission = assignedAndOfferedMission(
             deliveryCode = "DELIVERY-PROBLEM-NOTIF-2",
             courierId = "courier-problem-notif-2",
@@ -71,10 +80,8 @@ class DeliveryProblemNotificationTest @Autowired constructor(
             pickupTimeout = Duration.ofMinutes(45),
         )
 
-        val event = outbox.findByEventId("${mission.id}:delivery-problem-reported")
-        assertNotNull(event)
+        val event = problemEvents(mission.id).single()
         assertEquals(NotificationOutboxStatus.PENDING, event.status)
-        assertEquals(1, outbox.findAll().count { it.aggregateId == mission.id })
     }
 
     @Test
@@ -90,7 +97,18 @@ class DeliveryProblemNotificationTest @Autowired constructor(
 
         deliveryMissions.forceProblem(mission.id, "admin-problem-notif", "Support-created problem before assignment.")
 
-        assertNull(outbox.findByEventId("${mission.id}:delivery-problem-reported"))
+        assertTrue(problemEvents(mission.id).isEmpty())
+    }
+
+    private fun problemEvents(missionId: String) = outbox.findAll().filter {
+        it.aggregateId == missionId && it.eventType == NotificationEventType.DELIVERY_PROBLEM_REPORTED
+    }
+
+    private fun linkRiderUser(courierId: String): String {
+        val user = users.saveAndFlush(User(email = "$courierId@fixture.invalid", roles = mutableSetOf(RoleCode.COURIER)))
+        val userId = requireNotNull(user.id)
+        couriers.saveAndFlush(CourierRecord(courierId, userId = userId, workforceType = "FREELANCER", vehicleType = "Moto"))
+        return userId
     }
 
     private fun assignedAndAcceptedMission(

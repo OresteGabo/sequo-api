@@ -1042,7 +1042,14 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
             assertEquals(status, buyerPart["status"].asText())
             assertFalse(customer["orderUnderReview"].asBoolean())
             assertEquals("NOT_RECORDED", customer["refundStatus"].asText())
-            assertFalse(customer.has("pricingSnapshot"))
+            val pricing = customer["pricingSnapshot"]
+            assertEquals(
+                setOf("currency", "itemSubtotalCfa", "serviceFeeTotalCfa", "deliveryBaseFeeCfa",
+                    "subscriptionDiscountCfa", "loyaltyDiscountCfa", "referralCreditAppliedCfa",
+                    "welcomeCreditAppliedCfa", "customerDeliveryFeeCfa", "totalCfa"),
+                pricing.fieldNames().asSequence().toSet(),
+            )
+            assertEquals(customer["order"]["totalCfa"].asInt(), pricing["totalCfa"].asInt())
             for (field in listOf("id", "merchantId", "publicReference", "status", "acceptedAt", "preparingAt", "packedReadyAt", "handedToCourierAt", "packageCount")) {
                 assertEquals(vendorPart[field], buyerPart[field], field)
             }
