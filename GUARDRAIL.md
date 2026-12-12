@@ -1,6 +1,6 @@
-# Guardrail Codex Prompt: Spring Boot API Audit
+# Guardrail Prompt: Spring Boot API Audit
 
-Use this prompt when Guardrail AI is not available yet, or when you want Codex to perform a full security, resilience, API contract, and architecture pass on a Spring Boot backend.
+Use this prompt when Guardrail AI is not available yet, or when you want an assistant to perform a full security, resilience, API contract, and architecture pass on a Spring Boot backend.
 
 ## Copy-paste prompt
 
@@ -66,7 +66,7 @@ Find and fix hardcoded:
 - JWT signing secrets, OAuth client secrets, database passwords, SMTP credentials, cloud keys, API tokens, webhook secrets, private keys, encryption keys, default admin passwords.
 - Suspicious names: `secret`, `token`, `password`, `jwt`, `bearer`, `privateKey`, `clientSecret`, `signingKey`, `sk_live`, `AKIA`, `BEGIN PRIVATE KEY`.
 
-Do not print the values. Replace with typed configuration loaded from the environment or secret manager. Fail startup if a required production secret is missing or uses a known insecure default. If a real credential was committed, say it must be rotated outside Codex.
+Do not print the values. Replace with typed configuration loaded from the environment or secret manager. Fail startup if a required production secret is missing or uses a known insecure default. If a real credential was committed, say it must be rotated by the credential owner.
 
 ### 3. Authentication entry points
 
