@@ -116,7 +116,13 @@ class TestAccountAccessController(private val access:TestAccountAccessService,pr
         val decisions=listOf(limiter.consume("test-login.ip",request.remoteAddr,RateLimitRule(80,Duration.ofMinutes(10))),
             limiter.consume("test-login.user",body.username.trim().take(80).lowercase().ifBlank{"empty"},RateLimitRule(10,Duration.ofMinutes(10))))
         if(decisions.any{!it.allowed}) return ResponseEntity.status(429).cacheControl(CacheControl.noStore()).header("Retry-After",decisions.maxOf{it.retryAfterSeconds}.toString()).build()
-        val tokens=access.login(body.username,body.password,body.appFamily,DeviceBinding(body.device.deviceId,body.device.appSource,null,deviceLabel=body.device.deviceLabel?.take(100)))
+        val tokens = access.login(body.username, body.password, body.appFamily, DeviceBinding(
+            deviceId = body.device.deviceId,
+            appSource = body.device.appSource,
+            fcmToken = null,
+            deviceLabel = body.device.deviceLabel?.take(100),
+            previousRefreshToken = body.device.previousRefreshToken,
+        ))
         return if(tokens==null) ResponseEntity.status(401).cacheControl(CacheControl.noStore()).body(mapOf("message" to "Test sign-in failed. Check the credentials, app and account expiry."))
             else ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(tokens)
     }

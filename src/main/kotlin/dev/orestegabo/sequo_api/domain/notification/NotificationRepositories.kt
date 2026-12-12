@@ -32,6 +32,22 @@ interface DeviceFcmTokenRepository : JpaRepository<DeviceFcmToken, String> {
     """)
     fun revokeActiveForFamily(userId: String, family: NotificationAppFamily, at: Instant, active: DeviceFcmTokenStatus, revoked: DeviceFcmTokenStatus): Int
 
+    @Modifying
+    @Query("""
+        update DeviceFcmToken token
+        set token.status = :revoked, token.revokedAt = :at, token.updatedAt = :at, token.version = token.version + 1
+        where token.userId = :userId and token.deviceId = :deviceId
+          and token.appFamily in :families and token.status = :active
+    """)
+    fun revokeActiveForInstallation(
+        userId: String,
+        deviceId: String,
+        families: Set<NotificationAppFamily>,
+        at: Instant,
+        active: DeviceFcmTokenStatus,
+        revoked: DeviceFcmTokenStatus,
+    ): Int
+
     fun findFirstByUserIdAndDeviceIdAndAppFamilyAndStatus(
         userId: String,
         deviceId: String,

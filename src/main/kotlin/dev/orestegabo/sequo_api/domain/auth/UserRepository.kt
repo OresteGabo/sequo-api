@@ -1,9 +1,11 @@
 package dev.orestegabo.sequo_api.domain.auth
 
 import jakarta.persistence.LockModeType
+import java.time.Instant
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor
 import org.springframework.data.jpa.repository.Lock
+import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import java.util.*
 
@@ -37,15 +39,29 @@ interface MerchantMembershipRepository : JpaRepository<MerchantMembership, Strin
 }
 
 interface UserDeviceRepository : JpaRepository<UserDevice, String> {
-    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true)
-    @Query("update UserDevice d set d.revokedAt = :at where d.id = :id and d.revokedAt is null")
-    fun revokeForRotation(id: String, at: java.time.Instant): Int
+    @Modifying(flushAutomatically = true)
+    @Query("update UserDevice d set d.revokedAt = :at where d.userId = :userId and d.revokedAt is null and d.expiresAt > :at")
+    fun revokeActiveForUser(userId: String, at: Instant): Int
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select d from UserDevice d where d.deviceId = :deviceId")
+    fun lockByDeviceId(deviceId: String): UserDevice?
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select d from UserDevice d where d.id = :id and d.userId = :userId")
+    fun lockByIdAndUserId(id: String, userId: String): UserDevice?
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select d from UserDevice d where d.refreshTokenHash = :refreshTokenHash and d.userId = :userId and d.revokedAt is null")
+    fun lockByRefreshTokenHashAndUserId(refreshTokenHash: String, userId: String): UserDevice?
+
+    @Query("select d.userId from UserDevice d where d.refreshTokenHash = :refreshTokenHash")
+    fun findOwnerByRefreshTokenHash(refreshTokenHash: String): String?
 
     fun findByDeviceId(deviceId: String): UserDevice?
-    fun findByRefreshTokenHash(refreshTokenHash: String): UserDevice?
     fun findAllByUserIdAndRevokedAtIsNullAndExpiresAtAfter(userId: String, expiresAt: java.time.Instant): List<UserDevice>
     fun findTop100ByUserIdOrderByCreatedAtDesc(userId: String): List<UserDevice>
-    fun findByIdAndUserId(id: String, userId: String): UserDevice?
+    fun existsByIdAndUserIdAndRevokedAtIsNullAndExpiresAtAfter(id: String, userId: String, expiresAt: Instant): Boolean
 }
 
 interface AuthChallengeRepository : JpaRepository<AuthChallenge, String> {

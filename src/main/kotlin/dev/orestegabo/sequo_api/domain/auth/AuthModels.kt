@@ -105,6 +105,8 @@ data class AuthErrorResponse(
 
 class EmailAlreadyRegisteredException : RuntimeException()
 
+class DeviceSessionConflict : RuntimeException()
+
 class AuthProviderRequiredException(
     val requiredProvider: AuthProvider
 ) : RuntimeException()

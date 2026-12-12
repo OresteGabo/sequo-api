@@ -30,6 +30,7 @@ class AuthController(
         val fcmToken: String? = null,
         val deviceLabel: String? = null,
         val browserInfo: String? = null,
+        val previousRefreshToken: String? = null,
     )
 
     data class SocialLoginRequest(
@@ -411,6 +412,7 @@ class AuthController(
             fcmToken = fcmToken?.let { ApiInputPolicy.requiredToken(it, "fcmToken") },
             deviceLabel = ApiInputPolicy.optionalShortText(deviceLabel, "deviceLabel", 255),
             browserInfo = ApiInputPolicy.optionalShortText(browserInfo, "browserInfo", 255),
+            previousRefreshToken = previousRefreshToken,
         )
 
     private fun rateLimitedResponse(e: RateLimitExceededException): ResponseEntity<Any> =

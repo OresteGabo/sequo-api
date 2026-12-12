@@ -3,6 +3,7 @@ package dev.orestegabo.sequo_api.api
 import dev.orestegabo.sequo_api.domain.auth.AccountLinkRequiredException
 import dev.orestegabo.sequo_api.domain.auth.AuthProvider
 import dev.orestegabo.sequo_api.domain.auth.AuthProviderRequiredException
+import dev.orestegabo.sequo_api.domain.auth.DeviceSessionConflict
 import dev.orestegabo.sequo_api.domain.auth.EmailAlreadyRegisteredException
 import dev.orestegabo.sequo_api.domain.auth.InvalidGoogleTokenException
 import dev.orestegabo.sequo_api.domain.auth.RateLimitExceededException
@@ -139,6 +140,12 @@ class ApiExceptionHandler {
     @ExceptionHandler(EmailAlreadyRegisteredException::class)
     fun emailAlreadyRegistered(): ResponseEntity<ApiErrorResponse> =
         errorResponse(HttpStatus.CONFLICT, "email_already_registered", "An account already exists for this email.")
+
+    @ExceptionHandler(DeviceSessionConflict::class)
+    fun deviceSessionConflict(): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.status(HttpStatus.CONFLICT).cacheControl(CacheControl.noStore()).body(
+            ApiErrorResponse("device_session_conflict", "Confirm the account switch to continue on this device."),
+        )
 
     @ExceptionHandler(AccountLinkRequiredException::class)
     fun accountLinkRequired(error: AccountLinkRequiredException): ResponseEntity<ApiErrorResponse> =

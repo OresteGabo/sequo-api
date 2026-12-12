@@ -1,10 +1,10 @@
 package dev.orestegabo.sequo_api.domain.auth
 
-import dev.orestegabo.sequo_api.domain.hub.AccountDeletionRequestRepository
 import jakarta.servlet.FilterChain
 import jakarta.servlet.ServletRequest
 import jakarta.servlet.ServletResponse
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.core.context.SecurityContextHolder
@@ -23,10 +23,8 @@ class JwtAuthenticationFilterTest {
         issuer = "sequo-api-test",
         audience = "sequo-mobile-test"
     )
-    private val filter = JwtAuthenticationFilter(jwtService, AccountAccessPolicy(
-        mock(UserRepository::class.java),
-        mock(AccountDeletionRequestRepository::class.java),
-    ))
+    private val accountAccess = mock(AccountAccessPolicy::class.java)
+    private val filter = JwtAuthenticationFilter(jwtService, accountAccess)
 
     @AfterTest
     fun clearSecurityContext() {
@@ -35,16 +33,16 @@ class JwtAuthenticationFilterTest {
 
     @Test
     fun bearerAccessTokenPopulatesPrincipalAndRoleAuthorities() {
-        val tokens = jwtService.generateTokens(
-            UserSession(
-                userId = "courier-1",
-                email = "courier@sequo.test",
-                provider = AuthProvider.EMAIL,
-                roles = setOf(RoleCode.COURIER, RoleCode.RELAY_PARTNER),
-                merchantScopeIds = setOf("merchant-for-courier"),
-                sessionId = "refresh-session-1",
-            )
+        val session = UserSession(
+            userId = "courier-1",
+            email = "courier@sequo.test",
+            provider = AuthProvider.EMAIL,
+            roles = setOf(RoleCode.COURIER, RoleCode.RELAY_PARTNER),
+            merchantScopeIds = setOf("merchant-for-courier"),
+            sessionId = "refresh-session-1",
         )
+        `when`(accountAccess.allows(session)).thenReturn(true)
+        val tokens = jwtService.generateTokens(session)
         val request = MockHttpServletRequest().apply {
             addHeader("Authorization", "Bearer ${tokens.accessToken}")
         }

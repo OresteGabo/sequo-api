@@ -4,8 +4,10 @@ import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.notification.DeviceTokenService
 import dev.orestegabo.sequo_api.domain.notification.NotificationAppFamily
 import dev.orestegabo.sequo_api.domain.referral.CustomerCreditService
+import org.hibernate.exception.ConstraintViolationException
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.security.SecureRandom
@@ -20,6 +22,7 @@ data class DeviceBinding(
     val fcmToken: String?,
     val deviceLabel: String? = null,
     val browserInfo: String? = null,
+    val previousRefreshToken: String? = null,
 ) {
     init {
         require(deviceId.isNotBlank()) { "deviceId is required." }
@@ -128,6 +131,7 @@ class AuthService(
     private val accountAccess: AccountAccessPolicy,
     private val pushDevices: DeviceTokenService,
 ) {
+    private val logger = LoggerFactory.getLogger(AuthService::class.java)
     private val secureRandom = SecureRandom()
     private val codeRandom = SecureRandom()
 
@@ -379,26 +383,27 @@ class AuthService(
 
     @Transactional
     fun refreshTokens(refreshToken: String, deviceId: String): AuthTokens? {
-        val device = userDeviceRepository.findByRefreshTokenHash(tokenService.hash(refreshToken)) ?: return null
-        if (device.deviceId != deviceId || device.revokedAt != null || device.expiresAt.isBefore(Instant.now())) return null
-        val user = lockAuthenticationUser(device.userId) ?: return null
+        if (!RefreshTokenPolicy.isPlausible(refreshToken)) return null
+        val hash = tokenService.hash(refreshToken)
+        val userId = userDeviceRepository.findOwnerByRefreshTokenHash(hash) ?: return null
+        val user = lockAuthenticationUser(userId) ?: return null
         if (!user.canAuthenticate()) return null
-        if (userDeviceRepository.revokeForRotation(requireNotNull(device.id), Instant.now()) != 1) return null
-        return issueTokensForUser(
-            user = user,
-            provider = user.provider,
-            device = DeviceBinding(device.deviceId, device.appSource, device.fcmToken),
-        )
+        val device = userDeviceRepository.lockByRefreshTokenHashAndUserId(hash, userId) ?: return null
+        val now = Instant.now()
+        if (device.deviceId != deviceId || device.refreshTokenHash != hash || !device.isActive(now)) return null
+        val refresh = tokenService.generate()
+        device.rotate(refresh.tokenHash, now)
+        return tokensForSession(user, user.provider, device, refresh.rawToken)
     }
 
     @Transactional
     fun logout(refreshToken: String) {
+        if (!RefreshTokenPolicy.isPlausible(refreshToken)) return
         val hash = tokenService.hash(refreshToken)
-        val device = userDeviceRepository.findByRefreshTokenHash(hash) ?: return
-        val userId = device.userId
+        val userId = userDeviceRepository.findOwnerByRefreshTokenHash(hash) ?: return
         lockAuthenticationUser(userId) ?: return
-        entityManager.refresh(device)
-        if (device.userId != userId || device.refreshTokenHash != hash || device.revokedAt != null) return
+        val device = userDeviceRepository.lockByRefreshTokenHashAndUserId(hash, userId) ?: return
+        if (device.refreshTokenHash != hash || device.revokedAt != null) return
         revokeDeviceSession(device, Instant.now())
     }
 
@@ -406,11 +411,9 @@ class AuthService(
     fun logoutAll(userId: String): Int {
         lockAuthenticationUser(userId) ?: return 0
         val now = Instant.now()
-        val devices = userDeviceRepository.findAllByUserIdAndRevokedAtIsNullAndExpiresAtAfter(userId, now)
-        devices.forEach { it.revokedAt = now }
-        if (devices.isNotEmpty()) userDeviceRepository.saveAll(devices)
+        val revoked = userDeviceRepository.revokeActiveForUser(userId, now)
         pushDevices.revokeMerchantDevices(userId, now)
-        return devices.size
+        return revoked
     }
 
     fun listSessions(userId: String): List<RefreshSessionSnapshot> =
@@ -439,7 +442,7 @@ class AuthService(
     @Transactional
     fun revokeSession(sessionId: String, userId: String): Boolean {
         lockAuthenticationUser(userId) ?: return false
-        val device = userDeviceRepository.findByIdAndUserId(sessionId, userId) ?: return false
+        val device = userDeviceRepository.lockByIdAndUserId(sessionId, userId) ?: return false
         if (device.revokedAt == null) revokeDeviceSession(device, Instant.now())
         return true
     }
@@ -451,52 +454,78 @@ class AuthService(
         pushDevices.revokeDevice(device.userId, device.deviceId, NotificationAppFamily.SEQUO_MERCHANT, at)
     }
 
-    private fun issueTokensForUser(user: User, provider: AuthProvider, device: DeviceBinding, now: Instant = Instant.now()): AuthTokens? {
+    private fun issueTokensForUser(user: User, provider: AuthProvider, device: DeviceBinding): AuthTokens? {
         val userId = requireNotNull(user.id)
         val currentUser = lockAuthenticationUser(userId) ?: return null
         if (!currentUser.canAuthenticate()) return null
-        val rawRefreshToken = tokenService.generate().rawToken
-        val expiresAt = now.plus(DeviceRefreshLifetime)
-        val existing = userDeviceRepository.findByDeviceId(device.deviceId)
+        // A waiting locking query can lose its original row when a switch replaces it.
+        val existing = userDeviceRepository.lockByDeviceId(device.deviceId)
+            ?: userDeviceRepository.lockByDeviceId(device.deviceId)
+        existing?.let(entityManager::refresh)
+        val now = Instant.now()
+        val active = existing?.takeIf { it.isActive(now) }
+        if (existing != null && existing.appSource != device.appSource) rejectDeviceSwitch("different_app_source")
+        val proof = device.previousRefreshToken
+        if (proof != null && (active == null || !RefreshTokenPolicy.isPlausible(proof) ||
+                !tokenService.matches(proof, active.refreshTokenHash))) rejectDeviceSwitch("invalid_previous_session")
+        if (active != null && active.userId != userId && proof == null) rejectDeviceSwitch("previous_session_required")
 
-        val persistedDevice = if (existing != null) {
-            val belongsToAnotherActiveUser =
-                existing.userId != userId &&
-                        existing.revokedAt == null &&
-                        existing.expiresAt.isAfter(now)
-
-            if (belongsToAnotherActiveUser) {
-                throw IllegalStateException(
-                    "This device is still signed in to another account. Log out before switching accounts."
-                )
-            }
-
-            // The previous session was revoked, so this device may switch accounts.
-            existing.userId = userId
-            existing.refreshTokenHash = tokenService.hash(rawRefreshToken)
-            existing.fcmToken = device.fcmToken ?: existing.fcmToken
-            existing.deviceLabel = device.deviceLabel ?: existing.deviceLabel
-            existing.browserInfo = device.browserInfo ?: existing.browserInfo
-            existing.expiresAt = expiresAt
-            existing.lastActiveAt = now
-            existing.revokedAt = null
-            userDeviceRepository.save(existing)
+        val refresh = tokenService.generate()
+        val persistedDevice = if (active != null && active.userId == userId) {
+            active.rotate(refresh.tokenHash, now)
+            active.fcmToken = device.fcmToken ?: active.fcmToken
+            active.deviceLabel = device.deviceLabel ?: active.deviceLabel
+            active.browserInfo = device.browserInfo ?: active.browserInfo
+            active
         } else {
-            userDeviceRepository.save(
-                UserDevice(
-                    userId = userId,
-                    deviceId = device.deviceId,
-                    appSource = device.appSource,
-                    fcmToken = device.fcmToken,
-                    deviceLabel = device.deviceLabel,
-                    browserInfo = device.browserInfo,
-                    refreshTokenHash = tokenService.hash(rawRefreshToken),
-                    expiresAt = expiresAt,
-                    lastActiveAt = now,
-                )
-            )
+            if (existing != null) {
+                // A new session ID prevents old access JWTs becoming valid again after switching back.
+                pushDevices.detachInstallation(existing.userId, existing.deviceId, existing.appSource, now)
+                userDeviceRepository.delete(existing)
+                userDeviceRepository.flush()
+            }
+            createDeviceSession(userId, device, refresh.tokenHash, now)
         }
-        val session = accountSession(currentUser, provider, requireNotNull(persistedDevice.id))
+        return tokensForSession(currentUser, provider, persistedDevice, refresh.rawToken)
+    }
+
+    private fun createDeviceSession(userId: String, device: DeviceBinding, hash: String, now: Instant): UserDevice = try {
+        userDeviceRepository.saveAndFlush(UserDevice(
+            userId = userId,
+            deviceId = device.deviceId,
+            appSource = device.appSource,
+            fcmToken = device.fcmToken,
+            deviceLabel = device.deviceLabel,
+            browserInfo = device.browserInfo,
+            refreshTokenHash = hash,
+            expiresAt = now.plus(DeviceRefreshLifetime),
+            lastActiveAt = now,
+        ))
+    } catch (error: DataIntegrityViolationException) {
+        val constraint = generateSequence(error.cause) { it.cause }
+            .filterIsInstance<ConstraintViolationException>()
+            .firstOrNull()?.constraintName
+        if (constraint?.contains("uk_user_devices_device_id", ignoreCase = true) == true) {
+            rejectDeviceSwitch("concurrent_binding")
+        }
+        throw error
+    }
+
+    private fun rejectDeviceSwitch(reason: String): Nothing {
+        logger.info("Device account switch denied: reason={}", reason)
+        throw DeviceSessionConflict()
+    }
+
+    private fun UserDevice.isActive(now: Instant): Boolean = revokedAt == null && expiresAt.isAfter(now)
+
+    private fun UserDevice.rotate(hash: String, now: Instant) {
+        refreshTokenHash = hash
+        expiresAt = now.plus(DeviceRefreshLifetime)
+        lastActiveAt = now
+    }
+
+    private fun tokensForSession(user: User, provider: AuthProvider, device: UserDevice, rawRefreshToken: String): AuthTokens {
+        val session = accountSession(user, provider, requireNotNull(device.id))
         return AuthTokens(
             accessToken = jwtService.generateAccessToken(session),
             refreshToken = rawRefreshToken,

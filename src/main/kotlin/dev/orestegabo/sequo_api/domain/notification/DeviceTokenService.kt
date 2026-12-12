@@ -1,6 +1,7 @@
 package dev.orestegabo.sequo_api.domain.notification
 
 import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
+import dev.orestegabo.sequo_api.domain.auth.AppSource
 import dev.orestegabo.sequo_api.domain.auth.UserDeviceRepository
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import jakarta.persistence.EntityManager
@@ -92,9 +93,12 @@ class DeviceTokenService(
         val user = users.lockCheckoutOwner(command.userId) ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
         entityManager.refresh(user)
         if (!accountAccess.canAuthenticate(user)) throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
+        val session = command.sessionId?.let { userDevices.lockByIdAndUserId(it, command.userId) }
+        if (command.sessionId != null && (session == null || session.revokedAt != null || !session.expiresAt.isAfter(occurredAt))) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN)
+        }
         if (command.appFamily == NotificationAppFamily.SEQUO_MERCHANT) {
-            val session = command.sessionId?.let { userDevices.findByIdAndUserId(it, command.userId) }
-            if (session == null || session.deviceId != command.deviceId || session.revokedAt != null || !session.expiresAt.isAfter(occurredAt) ||
+            if (session == null || session.deviceId != command.deviceId ||
                 !merchantAudience.hasActiveMembership(command.userId)) {
                 throw ResponseStatusException(HttpStatus.FORBIDDEN)
             }
@@ -171,6 +175,17 @@ class DeviceTokenService(
     @Transactional
     fun revokeMerchantDevices(userId: String, at: Instant) {
         repository.revokeActiveForFamily(userId, NotificationAppFamily.SEQUO_MERCHANT, at, DeviceFcmTokenStatus.ACTIVE, DeviceFcmTokenStatus.REVOKED)
+    }
+
+    /** Called with the previous installation's session row locked. */
+    internal fun detachInstallation(userId: String, deviceId: String, source: AppSource, at: Instant) {
+        val families = when (source) {
+            AppSource.SEQUO_APP -> setOf(NotificationAppFamily.SEQUO_CUSTOMER)
+            AppSource.SEQUO_HUB -> setOf(NotificationAppFamily.SEQUO_HUB, NotificationAppFamily.SEQUO_MERCHANT)
+            AppSource.SEQUO_RIDER -> setOf(NotificationAppFamily.SEQUO_RIDER)
+            AppSource.SEQUO_ADMIN -> setOf(NotificationAppFamily.SEQUO_ADMIN)
+        }
+        repository.revokeActiveForInstallation(userId, deviceId, families, at, DeviceFcmTokenStatus.ACTIVE, DeviceFcmTokenStatus.REVOKED)
     }
 
     @Transactional

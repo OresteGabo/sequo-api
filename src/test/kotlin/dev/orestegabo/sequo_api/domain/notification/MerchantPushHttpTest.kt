@@ -172,7 +172,7 @@ class MerchantPushHttpTest @Autowired constructor(
         assertTokenState(one, DeviceFcmTokenStatus.REVOKED)
         assertTokenState(two, DeviceFcmTokenStatus.ACTIVE)
         assertTokenState(customerRegistration, DeviceFcmTokenStatus.ACTIVE)
-        assertEquals(403, request("POST", RegistrationPath, refreshed, registration(refreshed, raw, "ANDROID")).statusCode())
+        assertEquals(401, request("POST", RegistrationPath, refreshed, registration(refreshed, raw, "ANDROID")).statusCode())
 
         val replacement = user()
         memberships.saveAndFlush(MerchantMembership(userId = replacement.id!!, merchantId = shop.id, role = RoleCode.MERCHANT_STAFF))
