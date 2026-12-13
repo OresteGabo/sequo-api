@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.auth
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
@@ -23,6 +24,7 @@ class AdminAuthController(
         val email: String,
         val deviceLabel: String? = null,
         val browserInfo: String? = null,
+        val compactKeypad: Boolean? = null,
     )
 
     data class LoginRequestStartResponse(
@@ -30,6 +32,8 @@ class AdminAuthController(
         val code: String,
         val expiresAt: Instant,
         val pollingIntervalSeconds: Int,
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
+        val exchangeToken: String? = null,
     )
 
     data class LoginRequestStatusResponse(
@@ -45,6 +49,8 @@ class AdminAuthController(
         val browserInfo: String?,
         val requestedAt: Instant,
         val expiresAt: Instant,
+        @get:JsonInclude(JsonInclude.Include.NON_NULL)
+        val keypadKeys: String? = null,
     )
 
     data class ApproveLoginRequest(val code: String? = null)
@@ -64,6 +70,7 @@ class AdminAuthController(
         val deviceId: String? = null,
         val deviceLabel: String? = null,
         val browserInfo: String? = null,
+        val exchangeToken: String? = null,
     )
 
     data class ExchangeLoginResponse(
@@ -161,6 +168,7 @@ class AdminAuthController(
                 deviceId = request.deviceId,
                 deviceLabel = request.deviceLabel,
                 browserInfo = request.browserInfo,
+                exchangeToken = request.exchangeToken,
             )
                 ?: return ResponseEntity.status(401).body(
                     AdminAuthErrorResponse(
@@ -245,6 +253,7 @@ class AdminAuthController(
                     browserInfo = it.browserInfo,
                     requestedAt = it.requestedAt,
                     expiresAt = it.expiresAt,
+                    keypadKeys = it.keypadKeys,
                 )
             }
         )
@@ -292,13 +301,15 @@ class AdminAuthController(
                 email = email,
                 deviceLabel = request.deviceLabel,
                 browserInfo = request.browserInfo,
+                compactKeypad = request.compactKeypad == true,
             )
-            ResponseEntity.ok(
+            ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
                 LoginRequestStartResponse(
                     requestId = created.requestId,
                     code = created.code,
                     expiresAt = created.expiresAt,
                     pollingIntervalSeconds = created.pollingIntervalSeconds,
+                    exchangeToken = created.exchangeToken,
                 )
             )
         } catch (e: RateLimitExceededException) {

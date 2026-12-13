@@ -11,6 +11,7 @@ data class CreatedAdminLoginRequest(
     val code: String,
     val expiresAt: Instant,
     val pollingIntervalSeconds: Int,
+    val exchangeToken: String? = null,
 )
 
 data class AdminLoginRequestStatusSnapshot(
@@ -26,6 +27,7 @@ data class MobileAdminLoginRequestSummary(
     val browserInfo: String?,
     val requestedAt: Instant,
     val expiresAt: Instant,
+    val keypadKeys: String? = null,
 )
 
 sealed interface AdminLoginApprovalResult
@@ -63,6 +65,7 @@ class AdminAuthService(
     private val authService: AuthService,
     private val auditService: AdminAuthAuditService,
     private val accountAccess: AccountAccessPolicy,
+    private val tokenService: PasswordResetTokenService,
 ) {
     @Transactional
     fun requestEmailCode(email: String, now: Instant = Instant.now()): AdminEmailCodeRequestResult {
@@ -154,11 +157,16 @@ class AdminAuthService(
         deviceId: String?,
         deviceLabel: String? = null,
         browserInfo: String? = null,
+        exchangeToken: String? = null,
     ): AdminLoginExchangeResult? {
         val request = adminLoginRequestRepository.lockLoginRequest(requestId) ?: return null
         if (request.status != AdminLoginRequestStatus.APPROVED) return null
         if (request.consumedAt != null) return null
-        if (!codeService.verify(code, request.codeHash)) return null
+        if (!request.hasValidKeypadProof()) return null
+        val proofHash = request.browserExchangeTokenHash
+        if (proofHash != null && (exchangeToken == null || !BrowserExchangeTokenPattern.matches(exchangeToken) ||
+                !tokenService.matches(exchangeToken, proofHash))) return null
+        if (!codeService.verify(code, request.codeHash, compactKeypad = request.keypadKeys != null)) return null
         val approvedUserId = request.approvedByUserId ?: return null
         val user = lockMatchingApprover(request, approvedUserId) ?: return null
         val now = Instant.now()
@@ -195,7 +203,10 @@ class AdminAuthService(
         val user = lockMatchingApprover(request, userId) ?: return AdminLoginApprovalFailure.DENIED
         val now = Instant.now()
         pendingRequestFailure(request, now)?.let { return it }
-        if (code == null || code.length > 16 || !codeService.verify(code, request.codeHash)) {
+        if (!request.hasValidKeypadProof()) return AdminLoginApprovalFailure.DENIED
+        if (code == null || code.length > 16 ||
+            !codeService.verify(code, request.codeHash, compactKeypad = request.keypadKeys != null)
+        ) {
             auditService.record(
                 AdminAuthAuditEvent(
                     type = AdminAuthAuditEventType.LOGIN_REQUEST_APPROVAL_CODE_REJECTED,
@@ -264,6 +275,7 @@ class AdminAuthService(
                 AdminLoginRequestStatus.PENDING,
                 now,
             )
+            .filter { it.hasValidKeypadProof() }
             .map {
                 MobileAdminLoginRequestSummary(
                     requestId = requireNotNull(it.id),
@@ -271,6 +283,7 @@ class AdminAuthService(
                     browserInfo = it.browserInfo,
                     requestedAt = it.requestedAt,
                     expiresAt = it.expiresAt,
+                    keypadKeys = it.keypadKeys,
                 )
             }
     }
@@ -306,10 +319,12 @@ class AdminAuthService(
         deviceLabel: String?,
         browserInfo: String?,
         now: Instant = Instant.now(),
+        compactKeypad: Boolean = false,
     ): CreatedAdminLoginRequest {
         val normalizedEmail = ApiInputPolicy.normalizedIdentityEmail(email)
         val targetUserId = eligibleAdminByEmail(normalizedEmail)?.id
-        val generatedCode = codeService.generate(now = now)
+        val generatedCode = codeService.generate(now = now, compactKeypad = compactKeypad)
+        val exchangeToken = if (compactKeypad) tokenService.generate() else null
         val request = adminLoginRequestRepository.save(
             AdminLoginRequest(
                 emailNormalized = normalizedEmail,
@@ -319,6 +334,8 @@ class AdminAuthService(
                 browserInfo = ApiInputPolicy.optionalShortText(browserInfo, "browserInfo"),
                 requestedAt = now,
                 expiresAt = generatedCode.expiresAt,
+                keypadKeys = generatedCode.keypadKeys,
+                browserExchangeTokenHash = exchangeToken?.tokenHash,
             )
         )
         auditService.record(
@@ -333,7 +350,15 @@ class AdminAuthService(
             code = generatedCode.code,
             expiresAt = request.expiresAt,
             pollingIntervalSeconds = PollingIntervalSeconds,
+            exchangeToken = exchangeToken?.rawToken,
         )
+    }
+
+    private fun AdminLoginRequest.hasValidKeypadProof(): Boolean {
+        if (!codeHash.startsWith(CompactCodeHashPrefix)) return keypadKeys == null && browserExchangeTokenHash == null
+        val keys = keypadKeys ?: return false
+        val proofHash = browserExchangeTokenHash ?: return false
+        return codeService.isValidCompactKeypad(keys) && BrowserExchangeTokenPattern.matches(proofHash)
     }
 
     private fun pendingRequestFailure(request: AdminLoginRequest, now: Instant): AdminLoginApprovalFailure? = when {
@@ -362,6 +387,7 @@ class AdminAuthService(
 
     private companion object {
         private const val PollingIntervalSeconds = 2
+        private val BrowserExchangeTokenPattern = Regex("[A-Za-z0-9_-]{43}")
         private val EmailCodeTtl = Duration.ofMinutes(5)
         private val EmailCodeRetryDelay = Duration.ofSeconds(60)
         private val AdminApproverRoles = RoleGroups.AdminOnly

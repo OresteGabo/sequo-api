@@ -62,6 +62,12 @@ class AdminLoginRequest(
 
     @Column(name = "created_ip_hash", length = 96)
     var createdIpHash: String? = null,
+
+    @Column(name = "keypad_keys", length = 13)
+    val keypadKeys: String? = null,
+
+    @Column(name = "browser_exchange_token_hash", length = 96)
+    val browserExchangeTokenHash: String? = null,
 ) {
     init {
         require(emailNormalized.isNotBlank()) { "emailNormalized is required." }

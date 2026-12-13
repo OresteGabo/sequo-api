@@ -11,6 +11,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
@@ -32,16 +34,30 @@ class AdminPhoneApprovalHttpTest @Autowired constructor(
     private val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
         .connectTimeout(Duration.ofSeconds(5)).build()
 
-    @Test
-    fun phoneRequiresTheBrowserCodeAndOnlyOneApprovalAndExchangeWin() {
-        val ownerEmail = "phone-approval-owner@sequo.test"
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun phoneRequiresTheBrowserCodeAndOnlyOneApprovalAndExchangeWin(compact: Boolean) {
+        val scenario = if (compact) "compact" else "legacy"
+        val ownerEmail = "phone-approval-owner-$scenario@sequo.test"
         val owner = credential(user(ownerEmail, RoleCode.SUPER_ADMIN))
-        val otherOwner = credential(user("different-phone-owner@sequo.test", RoleCode.SUPER_ADMIN))
-        val start = call(request("POST", "/login-requests", body = mapOf("email" to ownerEmail, "deviceLabel" to "Fixture browser")))
+        val otherOwner = credential(user("different-phone-owner-$scenario@sequo.test", RoleCode.SUPER_ADMIN))
+        val startBody = mutableMapOf<String, Any>("email" to ownerEmail, "deviceLabel" to "Fixture browser")
+        if (compact) startBody["compactKeypad"] = true
+        val start = call(request("POST", "/login-requests", body = startBody))
         assertEquals(200, start.statusCode())
+        assertEquals("no-store", start.headers().firstValue("Cache-Control").orElseThrow())
         val started = tree(start)
         val requestId = started["requestId"].asText()
         val code = started["code"].asText()
+        val exchangeBody = mutableMapOf("code" to code)
+        if (compact) {
+            val exchangeToken = started["exchangeToken"].asText()
+            assertTrue(exchangeToken.matches(Regex("[A-Za-z0-9_-]{43}")))
+            exchangeBody["exchangeToken"] = exchangeToken
+        } else {
+            assertFalse(started.has("exchangeToken"))
+        }
+        assertFalse(started.has("keypadKeys"))
         val mobile = "/mobile/login-requests"
         val approval = "$mobile/$requestId/approve"
         val exchange = "/login-requests/$requestId/exchange"
@@ -59,6 +75,20 @@ class AdminPhoneApprovalHttpTest @Autowired constructor(
         assertFalse(summary.has("codeHash"))
         assertFalse(summary.has("codeCiphertext"))
         assertFalse(summary.has("targetUserId"))
+        assertFalse(summary.has("exchangeToken"))
+        assertFalse(summary.has("browserExchangeTokenHash"))
+        val keys = if (compact) {
+            summary["keypadKeys"].asText().also {
+                assertEquals(13, it.toSet().size)
+                assertEquals(6, it.count { key -> key in 'A'..'Z' })
+                assertEquals(7, it.count { key -> key in '2'..'9' })
+                assertTrue(it.all { key -> key in AdminLoginCodeService.Alphabet })
+                assertTrue(code.filterNot { key -> key == '-' }.all { key -> key in it })
+            }
+        } else {
+            assertFalse(summary.has("keypadKeys"))
+            AdminLoginCodeService.Alphabet
+        }
 
         val other = call(request("POST", approval, otherOwner, mapOf("code" to code)))
         assertEquals(403, other.statusCode())
@@ -67,12 +97,12 @@ class AdminPhoneApprovalHttpTest @Autowired constructor(
         val absent = call(request("POST", approval, owner, emptyMap()))
         assertEquals(400, absent.statusCode())
         assertEquals("admin_login_code_incorrect", tree(absent)["code"].asText())
-        val incorrectCode = (if (code.first() == 'A') 'B' else 'A') + code.drop(1)
+        val incorrectCode = keys.first { it != code.first() } + code.drop(1)
         val incorrect = call(request("POST", approval, owner, mapOf("code" to incorrectCode)))
         assertEquals(400, incorrect.statusCode())
         assertEquals("admin_login_code_incorrect", tree(incorrect)["code"].asText())
         assertEquals("PENDING", tree(call(request("GET", "/login-requests/$requestId")))["status"].asText())
-        assertEquals(401, call(request("POST", exchange, body = mapOf("code" to code))).statusCode())
+        assertEquals(401, call(request("POST", exchange, body = exchangeBody)).statusCode())
 
         val manualApproval = request("POST", approval, owner, mapOf("code" to code.lowercase()))
         val approvals = List(2) { client.sendAsync(manualApproval, HttpResponse.BodyHandlers.ofString()) }.map { it.join() }
@@ -80,10 +110,18 @@ class AdminPhoneApprovalHttpTest @Autowired constructor(
         assertEquals("APPROVED", tree(approvals.single { it.statusCode() == 200 })["status"].asText())
         assertEquals("admin_login_request_resolved", tree(approvals.single { it.statusCode() == 409 })["code"].asText())
         assertEquals(0, tree(call(request("GET", mobile, owner))).size())
-        assertEquals("APPROVED", tree(call(request("GET", "/login-requests/$requestId")))["status"].asText())
+        val polled = tree(call(request("GET", "/login-requests/$requestId")))
+        assertEquals("APPROVED", polled["status"].asText())
+        assertFalse(polled.has("exchangeToken"))
+        if (compact) {
+            val otherProof = tree(call(request("POST", "/login-requests", body = startBody)))["exchangeToken"].asText()
+            assertEquals(401, call(request("POST", exchange, body = mapOf("code" to code))).statusCode())
+            assertEquals(401, call(request("POST", exchange, body = mapOf("code" to code, "exchangeToken" to otherProof))).statusCode())
+            assertEquals(401, call(request("POST", exchange, body = exchangeBody + ("code" to incorrectCode))).statusCode())
+        }
 
         val exchanges = List(2) { index ->
-            val browser = request("POST", exchange, body = mapOf("code" to code, "deviceId" to "approval-exchange-$index"))
+            val browser = request("POST", exchange, body = exchangeBody + ("deviceId" to "approval-exchange-$scenario-$index"))
             client.sendAsync(browser, HttpResponse.BodyHandlers.ofString())
         }.map { it.join() }
         assertEquals(listOf(200, 401), exchanges.map { it.statusCode() }.sorted())
@@ -138,7 +176,7 @@ class AdminPhoneApprovalHttpTest @Autowired constructor(
         method: String,
         path: String,
         token: String? = null,
-        body: Map<String, String>? = null,
+        body: Map<String, Any>? = null,
         apiPrefix: String = "/api/admin-auth",
     ): HttpRequest {
         val builder = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$apiPrefix$path")).timeout(Duration.ofSeconds(15))

@@ -71,6 +71,7 @@ Fields:
 | `email` | yes | Normalize with the same email policy as auth users. |
 | `deviceLabel` | no | Short staff-readable label. Do not trust it for security. |
 | `browserInfo` | no | Optional safe context for mobile approval display. |
+| `compactKeypad` | no | Send `true` to request a compact mobile keypad. The default is `false`. |
 
 Success response:
 
@@ -83,12 +84,14 @@ Success response:
 }
 ```
 
+The response uses `Cache-Control: no-store`. A compact request also returns an opaque `exchangeToken` for the originating browser to keep in memory until exchange. The browser continues to display the six-character `code`.
+
 Safe failure behavior:
 
 - Invalid email returns a generic invalid request message.
 - Repeated requests are rate limited.
 - The response must not reveal whether the email belongs to an admin account unless product policy explicitly allows that for internal-only deployments.
-- Do not log the display code.
+- Keep the display code and exchange token out of logs.
 
 ## Endpoint: Poll Login Request
 
@@ -143,7 +146,7 @@ Rules:
 - Only return requests bound to the authenticated account ID whose current normalized email still matches.
 - Only return requests if the user is eligible to approve admin web login.
 - Expired requests should not appear as actionable.
-- Return request metadata only. The approval code appears in the browser.
+- A compact request includes `keypadKeys`, a shuffled string of 13 distinct keys with six letters and seven digits. The six-character code is drawn from those keys and may repeat characters. The approval code and exchange token stay in the browser.
 
 ## Endpoint: Approve Request From Mobile
 
@@ -230,7 +233,7 @@ Rules:
 
 Purpose: after mobile approval, the admin web exchanges the approved request and display code for normal auth tokens.
 
-Authentication: none for the endpoint itself; possession of `requestId` plus the correct code is required, and the request must already be approved by an eligible authenticated mobile user.
+The request must already be approved by an eligible authenticated mobile user. The browser sends the `requestId` and correct `code`. A compact request also requires its exact `exchangeToken` in the JSON body.
 
 Request body:
 
@@ -242,6 +245,8 @@ Request body:
 ```
 
 `deviceId` is optional. When it is provided, it is stored as the admin web session device identifier with app source `SEQUO_ADMIN`. When it is omitted, the backend creates a safe request-scoped admin browser identifier.
+
+A wrong or missing compact exchange token returns the same HTTP 401 as a wrong code and does not consume the request. Legacy requests keep their code-only exchange.
 
 Success response:
 
