@@ -67,13 +67,40 @@ interface AdminMembershipRepository : JpaRepository<MerchantMembership, String> 
     fun findByUserIdAndMerchantIdAndRole(userId: String, merchantId: String, role: RoleCode): MerchantMembership?
 }
 
-data class AdminAccessUserDto(val id: String, val email: String?, val displayName: String?, val active: Boolean, val status: UserStatus, val roles: List<RoleCode>, val updatedAt: Instant)
+data class AdminAccessUserDto(
+    val id: String,
+    val email: String?,
+    val displayName: String?,
+    val active: Boolean,
+    val status: UserStatus,
+    val roles: List<RoleCode>,
+    val updatedAt: Instant,
+    val provider: AuthProvider,
+    val createdAt: Instant,
+)
 data class AdminMembershipDto(val id: String, val userId: String, val merchantId: String, val role: RoleCode, val active: Boolean, val createdAt: Instant, val updatedAt: Instant)
-data class AdminUserAccessDto(val user: AdminAccessUserDto, val memberships: List<AdminMembershipDto>, val history: List<AdminPartyChangeDto>)
+data class AdminUserAccessDto(
+    val user: AdminAccessUserDto,
+    val memberships: List<AdminMembershipDto>,
+    val history: List<AdminPartyChangeDto>,
+    val canChangeAccess: Boolean,
+)
 data class AdminMerchantMembershipsDto(val merchantId: String, val updatedAt: Instant, val memberships: List<AdminMembershipDto>, val history: List<AdminPartyChangeDto>)
 data class AdminAccessRequest(val active: Boolean?, val status: UserStatus?, val reason: String?, val expectedUpdatedAt: Instant?, val idempotencyKey: String?)
 data class AdminRoleRequest(val reason: String?, val expectedUpdatedAt: Instant?, val idempotencyKey: String?)
 data class AdminMembershipRequest(val active: Boolean?, val reason: String?, val expectedUpdatedAt: Instant?, val idempotencyKey: String?)
+
+internal fun User.toAdminAccessUserDto() = AdminAccessUserDto(
+    id = requireNotNull(id),
+    email = email,
+    displayName = displayName,
+    active = active,
+    status = status,
+    roles = roles.sortedBy { it.name },
+    updatedAt = updatedAt,
+    provider = provider,
+    createdAt = createdAt,
+)
 
 @Service
 class AdminUserAccessService(
@@ -88,7 +115,11 @@ class AdminUserAccessService(
     private val entityManager: EntityManager,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    fun user(id: String): AdminUserAccessDto? = users.findById(id).orElse(null)?.let(::userDto)
+    fun user(id: String, accessActorId: String?): AdminUserAccessDto? {
+        val target = users.findById(id).orElse(null) ?: return null
+        val accessActor = accessActorId?.let { users.findById(it).orElse(null) }
+        return userDto(target, accessActor)
+    }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun merchant(id: String): AdminMerchantMembershipsDto? {
@@ -105,8 +136,8 @@ class AdminUserAccessService(
         require(status in managedStatuses) { "Choose ACTIVE, LOCKED or SUSPENDED; this action cannot verify or delete an identity." }
         val command = command("USER_ACCESS", id, null, "SET_ACCESS", actor, "$active:$status", request.reason, request.expectedUpdatedAt, request.idempotencyKey)
         val target = target(id, actor)
-        authorizePersonnelTarget(actor, target, requirePersonnel = true)
-        replay(command)?.let { return AdminPartyMutationDto(userDto(target), changeDto(it)) }
+        val currentActor = authorizePersonnelTarget(actor, target, requirePersonnel = true)
+        replay(command)?.let { return AdminPartyMutationDto(userDto(target, currentActor), changeDto(it)) }
         fresh(target.updatedAt, command.expected)
         if (active && status.canAuthenticate() && deletionRequests.blocksAccountAccess(id)) {
             conflict("account_deletion_access_blocked", "A deletion request blocks this account's access.")
@@ -117,7 +148,7 @@ class AdminUserAccessService(
         accessRevocation.invalidate(target)
         val at = tick(global, target.updatedAt)
         val operation = append(command, before, accessValue(target), at)
-        return AdminPartyMutationDto(userDto(target), changeDto(operation))
+        return AdminPartyMutationDto(userDto(target, currentActor), changeDto(operation))
     }
 
     @Transactional(rollbackFor = [Exception::class], isolation = Isolation.READ_COMMITTED)
@@ -125,8 +156,8 @@ class AdminUserAccessService(
         val global = begin(actor)
         val command = command("USER_ACCESS", id, null, if (grant) "GRANT_ROLE" else "REVOKE_ROLE", actor, role.name, request.reason, request.expectedUpdatedAt, request.idempotencyKey)
         val target = target(id, actor)
-        authorizePersonnelTarget(actor, target, role = role)
-        replay(command)?.let { return AdminPartyMutationDto(userDto(target), changeDto(it)) }
+        val currentActor = authorizePersonnelTarget(actor, target, role = role)
+        replay(command)?.let { return AdminPartyMutationDto(userDto(target, currentActor), changeDto(it)) }
         require(!grant || role != RoleCode.SUPPORT_AGENT) { "Legacy support access can only be revoked. Assign Operations for new staff." }
         fresh(target.updatedAt, command.expected)
         require(target.active && target.status.canAuthenticate()) { "Role changes require an active established account." }
@@ -141,7 +172,7 @@ class AdminUserAccessService(
         if (grant) target.roles.add(role) else target.roles.remove(role)
         accessRevocation.invalidate(target)
         val operation = append(command, before, roleValue(target), tick(global, target.updatedAt))
-        return AdminPartyMutationDto(userDto(target), changeDto(operation))
+        return AdminPartyMutationDto(userDto(target, currentActor), changeDto(operation))
     }
 
     @Transactional(rollbackFor = [Exception::class], isolation = Isolation.READ_COMMITTED)
@@ -178,19 +209,25 @@ class AdminUserAccessService(
         val global = scopes.lockScope("GLOBAL") ?: conflict("access_guard_unavailable", "Access administration is unavailable until its migration is applied.")
         val user = users.lockCheckoutOwner(actor) ?: throw ResponseStatusException(HttpStatus.FORBIDDEN, "An active administrator account is required.")
         entityManager.refresh(user)
-        val permitted = RoleGroups.StaffManagers
-        if (!user.active || !user.status.canAuthenticate() || user.roles.none { it in permitted }) throw ResponseStatusException(HttpStatus.FORBIDDEN, "Current administrator authority is required.")
+        if (!hasAccessManagementAuthority(user)) throw ResponseStatusException(HttpStatus.FORBIDDEN, "Current administrator authority is required.")
         return global
     }
-    private fun authorizePersonnelTarget(actor: String, target: User, role: RoleCode? = null, requirePersonnel: Boolean = false) {
+    private fun authorizePersonnelTarget(actor: String, target: User, role: RoleCode? = null, requirePersonnel: Boolean = false): User {
         val currentActor = users.findById(actor).orElseThrow { ResponseStatusException(HttpStatus.FORBIDDEN) }
-        if (RoleCode.SUPER_ADMIN in currentActor.roles) return
-        if (target.roles.any { it in RoleGroups.ProtectedAdministrators } ||
-            (role != null && role !in RoleGroups.PersonnelRoles) ||
-            (requirePersonnel && target.roles.none { it in RoleGroups.PersonnelRoles })) {
+        if (!personnelScopeAllows(currentActor, target, role, requirePersonnel)) {
             throw ResponseStatusException(HttpStatus.FORBIDDEN, "Only an owner can manage administrator access or roles. Staff managers manage operational personnel only.")
         }
+        return currentActor
     }
+    private fun hasAccessManagementAuthority(actor: User): Boolean =
+        actor.active && actor.status.canAuthenticate() && actor.roles.any { it in RoleGroups.StaffManagers }
+
+    private fun personnelScopeAllows(actor: User, target: User, role: RoleCode? = null, requirePersonnel: Boolean = false): Boolean =
+        RoleCode.SUPER_ADMIN in actor.roles ||
+            (target.roles.none { it in RoleGroups.ProtectedAdministrators } &&
+                (role == null || role in RoleGroups.PersonnelRoles) &&
+                (!requirePersonnel || target.roles.any { it in RoleGroups.PersonnelRoles }))
+
     private fun target(id: String, actor: String): User {
         if (id == actor) conflict("self_access_change_denied", "Use another authorized administrator for changes to your own access or merchant scope.")
         val user = users.lockCheckoutOwner(id) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
@@ -214,8 +251,16 @@ class AdminUserAccessService(
     private fun tick(global: AdminAccessScopeRecord, previous: Instant): Instant = Instant.now().truncatedTo(ChronoUnit.MICROS)
         .let { maxOf(it, previous.plusNanos(1000), global.updatedAt.plusNanos(1000)) }.also { global.updatedAt = it }
     private fun append(c: Command, before: String?, after: String?, at: Instant) = changes.saveAndFlush(AdminAccessChangeRecord(UUID.randomUUID().toString(), c.domain, c.user, c.merchant, c.action, c.actor, before, after, c.reason, c.key, c.hash, at))
-    private fun userDto(user: User) = AdminUserAccessDto(AdminAccessUserDto(requireNotNull(user.id), user.email, user.displayName, user.active, user.status, user.roles.sortedBy { it.name }, user.updatedAt),
-        memberships.findByUserIdOrderByCreatedAtAsc(requireNotNull(user.id)).map(::membershipDto), changes.findTop50ByUserIdOrderByCreatedAtDesc(requireNotNull(user.id)).map(::changeDto))
+    private fun userDto(user: User, actor: User?): AdminUserAccessDto {
+        val profile = user.toAdminAccessUserDto()
+        return AdminUserAccessDto(
+            user = profile,
+            memberships = memberships.findByUserIdOrderByCreatedAtAsc(profile.id).map(::membershipDto),
+            history = changes.findTop50ByUserIdOrderByCreatedAtDesc(profile.id).map(::changeDto),
+            canChangeAccess = actor != null && actor.id != user.id && user.status in managedStatuses &&
+                hasAccessManagementAuthority(actor) && personnelScopeAllows(actor, user, requirePersonnel = true),
+        )
+    }
     private fun membershipDto(m: MerchantMembership) = AdminMembershipDto(requireNotNull(m.id), m.userId, m.merchantId, m.role, m.active, m.createdAt, m.updatedAt)
     private fun changeDto(c: AdminAccessChangeRecord) = AdminPartyChangeDto(c.id, c.action, c.actorUserId, c.beforeValue, c.afterValue, c.reason, c.idempotencyKey, c.createdAt)
     private fun accessValue(u: User) = "active=${u.active};status=${u.status}"
@@ -228,7 +273,10 @@ class AdminUserAccessService(
 @RequestMapping("/api/admin/web")
 class AdminUserAccessController(private val service: AdminUserAccessService) {
     @GetMapping("/users/{userId}/access")
-    fun user(authentication: Authentication?, @PathVariable userId: String) = authorized(authentication) { found(service.user(id(userId))) }
+    fun user(authentication: Authentication?, @PathVariable userId: String) = authorized(authentication) {
+        val accessActorId = authentication?.takeIf { it.hasAnyRole(RoleGroups.StaffManagers) }?.name
+        found(service.user(id(userId), accessActorId))
+    }
     @PutMapping("/users/{userId}/access")
     fun access(authentication: Authentication?, @PathVariable userId: String, @RequestBody request: AdminAccessRequest) = authorized(authentication, mutation = true) { ok(service.access(id(userId), requireNotNull(authentication).name, request)) }
     @PutMapping("/users/{userId}/roles/{roleCode}")

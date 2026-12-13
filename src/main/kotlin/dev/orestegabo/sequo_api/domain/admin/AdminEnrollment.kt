@@ -171,7 +171,7 @@ class AdminEnrollmentService(
     }
     private fun snapshot(user: User): AdminEnrollmentUserDto {
         val id = requireNotNull(user.id)
-        return AdminEnrollmentUserDto(AdminAccessUserDto(id, user.email, user.displayName, user.active, user.status, user.roles.sortedBy { it.name }, user.updatedAt),
+        return AdminEnrollmentUserDto(user.toAdminAccessUserDto(),
             merchants.findByOwnerUserId(id).sortedBy { it.id }.map { AdminEnrollmentMerchantDto(it.id, it.name, it.status, it.createdAt, it.updatedAt) },
             couriers.findByUserId(id)?.let { AdminEnrollmentCourierDto(it.id, it.status, it.workforceType, it.vehicleType, it.createdAt, it.updatedAt) },
             changes.findTop50ByUserIdOrderByCreatedAtDesc(id).map { it.dto() })

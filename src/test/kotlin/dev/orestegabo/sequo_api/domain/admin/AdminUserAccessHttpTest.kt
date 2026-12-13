@@ -118,6 +118,62 @@ class AdminUserAccessHttpTest @Autowired constructor(
         assertFalse(first.body().contains("authorizationVersion")); assertFalse(first.body().contains("recordVersion"))
     }
 
+    @Test fun accountDetailsExposeProviderAndAccessCapabilityForTheCurrentViewer() {
+        val joinedAt = Instant.parse("2026-03-10T09:00:00Z")
+        val googleRider = users.saveAndFlush(User(email = "google-rider@fixture.invalid", provider = AuthProvider.GOOGLE,
+            roles = mutableSetOf(RoleCode.COURIER), createdAt = joinedAt))
+        val pending = users.saveAndFlush(User(email = "pending-access@fixture.invalid", status = UserStatus.PENDING))
+        val details = call("users/${googleRider.id}/access", token(manager))
+        assertEquals(200, details.statusCode(), details.body())
+        assertEquals("no-store", details.headers().firstValue("Cache-Control").orElseThrow())
+        val profile = tree(details)
+        assertEquals("GOOGLE", profile["user"]["provider"].asText())
+        assertEquals(joinedAt.toString(), profile["user"]["createdAt"].asText())
+        assertTrue(profile["canChangeAccess"].asBoolean())
+
+        fun capability(target: User, actorToken: String): Boolean {
+            val response = call("users/${target.id}/access", actorToken)
+            assertEquals(200, response.statusCode(), response.body())
+            return tree(response)["canChangeAccess"].asBoolean()
+        }
+        assertTrue(capability(customer, token(superA)))
+        assertFalse(capability(googleRider, token(admin)))
+        assertFalse(capability(customer, token(manager)))
+        assertFalse(capability(superA, token(manager)))
+        assertFalse(capability(superA, token(superA)))
+        assertFalse(capability(pending, token(superA)))
+    }
+
+    @Test fun suspensionRequiresJustificationBeforeChangingAccessOrInvalidatingSessions() {
+        val customerId = requireNotNull(customer.id)
+        val device = DeviceBinding("suspension-review-device", AppSource.SEQUO_APP, null)
+        val existingCredential = assertNotNull(auth.issueTokensForExistingUser(customerId, customer.provider, device)).accessToken
+        val credential = token(superA)
+        val path = "users/$customerId/access"
+        val revision = userRevision(customer)
+        val request = mapOf("expectedUpdatedAt" to revision, "idempotencyKey" to "suspension-reviewed-reason",
+            "active" to false, "status" to "SUSPENDED")
+
+        for (invalidRequest in listOf(request, request + ("reason" to "   "))) {
+            assertEquals(400, call(path, credential, "PUT", invalidRequest).statusCode())
+            assertEquals(revision, userRevision(customer))
+            assertTrue(users.findById(customerId).orElseThrow().active)
+            assertEquals(200, inbox(existingCredential).statusCode())
+            assertTrue(devices.findAll().all { it.revokedAt == null })
+            assertEquals(0L, changes.count())
+        }
+
+        val reason = "Confirmed account security concern during staff review."
+        val suspended = call(path, credential, "PUT", request + ("reason" to "  $reason  "))
+        assertEquals(200, suspended.statusCode(), suspended.body())
+        val record = tree(suspended)["record"]
+        assertEquals("SUSPENDED", record["user"]["status"].asText())
+        assertTrue(record["canChangeAccess"].asBoolean())
+        assertEquals(reason, record["history"].single()["reason"].asText())
+        assertEquals(reason, changes.findAll().single().reason)
+        assertTrue(inbox(existingCredential).statusCode() in setOf(401, 403))
+    }
+
     @Test fun ownerCanRevokeButCannotGrantLegacySupport() {
         val legacy = users.saveAndFlush(User(email = "legacy-support@fixture.invalid",
             roles = mutableSetOf(RoleCode.CUSTOMER, RoleCode.SUPPORT_AGENT)))
