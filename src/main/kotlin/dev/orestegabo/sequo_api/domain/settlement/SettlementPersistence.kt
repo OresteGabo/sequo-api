@@ -113,6 +113,10 @@ interface SettlementLedgerEntryRecordRepository : JpaRepository<SettlementLedger
 }
 
 interface SettlementCourierRecordRepository : JpaRepository<CourierRecord, String> {
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = ["user", "user.roles"])
+    @org.springframework.data.jpa.repository.Query("select distinct c from CourierRecord c order by c.id")
+    fun findAllForRoster(): List<CourierRecord>
+
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select c from CourierRecord c where c.id = :id")
     fun lockForAdministration(id: String): CourierRecord?

@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import dev.orestegabo.sequo.reference.HumanReference
+import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.support.databaseInstant
 import dev.orestegabo.sequo_api.support.assertPersistentJsonEquals
 import com.fasterxml.jackson.databind.JsonNode
@@ -42,7 +44,7 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
     private val couriers: SettlementCourierRecordRepository, private val points: RelayPointRepository,
     private val changes: AdminPartyChangeRepository, private val missions: DeliveryMissionRepository,
     private val ledger: SettlementLedgerEntryRecordRepository, private val lockers: RelayLockerRepository,
-    private val jdbc: JdbcTemplate,
+    private val jdbc: JdbcTemplate, private val availability: CourierAvailabilityRepository,
 ) {
     @LocalServerPort private var port = 0
     private val client = HttpClient.newHttpClient()
@@ -58,6 +60,7 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
     @BeforeEach
     fun fixture() {
         changes.deleteAll(); ledger.deleteAll(); missions.deleteAll(); events.deleteAll(); lines.deleteAll()
+        availability.deleteAll()
         orders.deleteAll(); checkouts.deleteAll(); lockers.deleteAll(); points.deleteAll(); couriers.deleteAll(); users.deleteAll()
         fun user(role: RoleCode, name: String) = users.save(User(email = "$name@fixture.invalid", name = name, roles = mutableSetOf(role)))
         admin = user(RoleCode.STAFF_MANAGER, "admin"); secondAdmin = user(RoleCode.SUPER_ADMIN, "super-admin")
@@ -102,7 +105,7 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
 
     @Test
     fun directoriesAndDetailFailClosedForMissingExpiredOrNonAdminRoles() {
-        val paths = listOf("orders/actual-order", "couriers", "couriers/actual-courier", "relay-sites", "relay-sites/site-a", "relay-sites/site-a/slots")
+        val paths = listOf("orders/actual-order", "couriers", "couriers/actual-courier", "rider-roster", "relay-sites", "relay-sites/site-a", "relay-sites/site-a/slots")
         val expired = JwtService("sequo_auth_dev_secret_key_2026_v1", -60_000, 60_000, "sequo-api", "sequo-mobile")
             .generateAccessToken(UserSession(requireNotNull(admin.id), null, AuthProvider.EMAIL, setOf(RoleCode.ADMIN)))
         for (path in paths) {
@@ -115,6 +118,80 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
         }
         assertFalse(get("couriers").body().contains("private-wallet"))
         assertEquals("NOT_INTEGRATED", tree(get("couriers/actual-courier"))["payOverview"]["transferStatus"].asText())
+    }
+
+    @Test
+    fun riderRosterUsesDispatchEligibilityAndReservedMissionsWithoutExposingPrivateFields() {
+        fun courier(id: String, active: Boolean = true, vehicle: String = "Moto") {
+            val user = users.save(User(name = "Roster $id", email = "$id@fixture.invalid", active = active,
+                roles = mutableSetOf(RoleCode.COURIER)))
+            couriers.save(CourierRecord(id, userId = user.id, workforceType = "FREELANCER", vehicleType = vehicle))
+        }
+        courier("assigned-rider")
+        courier("incident-rider")
+        courier("paused-rider")
+        courier("expired-pause-rider")
+        courier("inactive-user-rider", active = false)
+        courier("unknown-vehicle-rider", vehicle = "Unknown")
+
+        val pauseDeadline = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(86_400)
+        availability.saveAll(listOf(
+            CourierAvailabilityRecord("incident-rider", status = CourierAvailabilityStatus.PAUSED, updatedAt = at),
+            CourierAvailabilityRecord("paused-rider", status = CourierAvailabilityStatus.PAUSED, pausedUntil = pauseDeadline, updatedAt = at),
+            CourierAvailabilityRecord("expired-pause-rider", status = CourierAvailabilityStatus.PAUSED, pausedUntil = Instant.EPOCH, updatedAt = at),
+        ))
+
+        fun mission(code: String, courierId: String?, status: DeliveryMissionRecordStatus, updatedAt: Instant = at) =
+            missions.save(DeliveryMission(
+                deliveryCode = code, orderId = "actual-order", courierId = courierId, status = status,
+                deliveryMode = DeliveryMissionRecordMode.STANDARD, destinationType = DeliveryMissionRecordDestination.CUSTOMER_ADDRESS,
+                updatedAt = updatedAt, pickupProofMetadata = "private-proof-metadata",
+            ))
+        val offered = mission("roster-offered", "assigned-rider", DeliveryMissionRecordStatus.OFFERED_TO_COURIER)
+        val incident = mission("roster-incident", "incident-rider", DeliveryMissionRecordStatus.PROBLEM_REPORTED)
+        mission("roster-newer-reservation", "incident-rider", DeliveryMissionRecordStatus.CREATED, at.plusSeconds(5))
+        mission("roster-customer-delivery", "actual-courier", DeliveryMissionRecordStatus.DELIVERED_TO_CUSTOMER)
+        mission("roster-relay-release", "actual-courier", DeliveryMissionRecordStatus.RELEASED_BY_RELAY)
+        mission("roster-relay-deposit", "actual-courier", DeliveryMissionRecordStatus.DEPOSITED_AT_RELAY)
+        mission("roster-cancelled", "actual-courier", DeliveryMissionRecordStatus.CANCELLED)
+        mission("roster-unassigned", null, DeliveryMissionRecordStatus.CREATED)
+
+        val response = get("rider-roster")
+        assertEquals(200, response.statusCode(), response.body())
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow())
+        val roster = tree(response)["riders"].associateBy { it["id"].asText() }
+        assertEquals(7, roster.size)
+        fun assertDispatch(id: String, status: String, reason: String? = null): JsonNode = roster.getValue(id).also { row ->
+            assertEquals(status, row["dispatchStatus"].asText())
+            assertEquals(reason, row["unavailableReason"].asText(null))
+            assertTrue(HumanReference.isValid(row["publicReference"].asText(), PublicReferenceKind.COURIER))
+        }
+
+        val available = assertDispatch("actual-courier", "AVAILABLE")
+        assertEquals(2L, available["completedMissionCount"].asLong())
+        assertTrue(available["missions"].isEmpty)
+        val assigned = assertDispatch("assigned-rider", "ASSIGNED", "AT_CAPACITY")
+        val currentMission = assigned["missions"].single()
+        assertEquals(offered.id, currentMission["id"].asText())
+        assertEquals("OFFERED_TO_COURIER", currentMission["status"].asText())
+        assertTrue(HumanReference.isValid(currentMission["publicReference"].asText(), PublicReferenceKind.DELIVERY))
+        assertTrue(HumanReference.isValid(currentMission["orderReference"].asText(), PublicReferenceKind.ORDER))
+        assertEquals(0L, assigned["completedMissionCount"].asLong())
+        val flagged = assertDispatch("incident-rider", "INCIDENT", "PAUSED")
+        assertTrue(flagged["paused"].asBoolean())
+        assertEquals(2, flagged["missions"].size())
+        assertEquals(incident.id, flagged["missions"][0]["id"].asText())
+        val paused = assertDispatch("paused-rider", "PAUSED", "PAUSED")
+        assertTrue(paused["paused"].asBoolean())
+        assertEquals(pauseDeadline.toString(), paused["pausedUntil"].asText())
+        val expiredPause = assertDispatch("expired-pause-rider", "AVAILABLE")
+        assertFalse(expiredPause["paused"].asBoolean())
+        assertTrue(expiredPause["pausedUntil"].isNull)
+        assertDispatch("inactive-user-rider", "UNAVAILABLE", "ACCOUNT_UNAVAILABLE")
+        assertDispatch("unknown-vehicle-rider", "UNAVAILABLE", "VEHICLE_UNSUPPORTED")
+        listOf("@fixture.invalid", "private-wallet", "private-proof-metadata").forEach {
+            assertFalse(response.body().contains(it), it)
+        }
     }
 
     @Test

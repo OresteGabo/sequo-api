@@ -85,11 +85,14 @@ class CourierAvailabilityService(
         limit: Int = 20,
     ): List<CourierAvailabilitySnapshot> {
         require(limit in 1..100) { "Paused courier limit must be between 1 and 100." }
-        return repository.findByStatusOrderByUpdatedAtDesc(CourierAvailabilityStatus.PAUSED)
+        return activePauses(at).take(limit)
+    }
+
+    @Transactional(readOnly = true)
+    internal fun activePauses(at: Instant): List<CourierAvailabilitySnapshot> =
+        repository.findByStatusOrderByUpdatedAtDesc(CourierAvailabilityStatus.PAUSED)
             .map { it.toSnapshot(at) }
             .filter { it.paused }
-            .take(limit)
-    }
 
     @Transactional
     fun pause(

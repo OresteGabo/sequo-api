@@ -200,12 +200,44 @@ class DeliveryProblemResolutionRecord(
     }
 }
 
+interface CourierMissionAssignment {
+    val id: String
+    val courierId: String
+    val orderId: String
+    val status: DeliveryMissionRecordStatus
+    val deliveryMode: DeliveryMissionRecordMode
+    val destinationType: DeliveryMissionRecordDestination
+    val updatedAt: Instant
+}
+
+interface CourierMissionCount {
+    val courierId: String
+    val missionCount: Long
+}
+
 interface DeliveryMissionRepository : JpaRepository<DeliveryMission, String> {
     fun existsByRelayPointIdAndStatusIn(relayPointId: String, statuses: Collection<DeliveryMissionRecordStatus>): Boolean
     @Query("select m.orderId from DeliveryMission m where m.id = :id")
     fun orderReference(id: String): String?
     fun countByCourierIdAndStatusInAndIdNot(courierId: String, status: Collection<DeliveryMissionRecordStatus>, id: String): Long
     fun countByCourierIdAndStatusIn(courierId: String, status: Collection<DeliveryMissionRecordStatus>): Long
+    @Query("""
+        select m.id as id, m.courierId as courierId, m.orderId as orderId, m.status as status,
+               m.deliveryMode as deliveryMode, m.destinationType as destinationType, m.updatedAt as updatedAt
+        from DeliveryMission m
+        where m.courierId is not null and m.status in :statuses
+        order by m.updatedAt desc, m.id asc
+    """)
+    fun findCourierAssignments(statuses: Collection<DeliveryMissionRecordStatus>): List<CourierMissionAssignment>
+
+    @Query("""
+        select m.courierId as courierId, count(m.id) as missionCount
+        from DeliveryMission m
+        where m.courierId is not null and m.status in :statuses
+        group by m.courierId
+    """)
+    fun countMissionsByCourier(statuses: Collection<DeliveryMissionRecordStatus>): List<CourierMissionCount>
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from DeliveryMission m where m.id = :id")
     fun lockForAction(id: String): DeliveryMission?

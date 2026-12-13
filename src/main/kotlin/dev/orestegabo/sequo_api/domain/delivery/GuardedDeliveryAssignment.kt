@@ -3,6 +3,7 @@ package dev.orestegabo.sequo_api.domain.delivery
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
@@ -39,10 +40,14 @@ class CourierDispatchEligibility(
 
     fun profileReason(courier: CourierRecord?, at: Instant = Instant.now()): RiderUnavailableReason? {
         val user = courier?.userId?.let { users.findById(it).orElse(null) }
+        return profileReason(courier, user) { availability.isPaused(requireNotNull(courier).id, at) }
+    }
+
+    internal fun profileReason(courier: CourierRecord?, user: User?, isPaused: () -> Boolean): RiderUnavailableReason? {
         if (courier == null || courier.status != "ACTIVE" || user == null || !user.active || !user.status.canAuthenticate() || RoleCode.COURIER !in user.roles) {
             return RiderUnavailableReason.ACCOUNT_UNAVAILABLE
         }
-        if (availability.isPaused(courier.id, at)) return RiderUnavailableReason.PAUSED
+        if (isPaused()) return RiderUnavailableReason.PAUSED
         if (courierWorkforce(courier.workforceType) == null) return RiderUnavailableReason.WORKFORCE_UNSET
         if (DeliveryVehicleType.entries.none { it.name.equals(courier.vehicleType, true) }) return RiderUnavailableReason.VEHICLE_UNSUPPORTED
         return null
