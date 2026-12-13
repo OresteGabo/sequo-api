@@ -1764,7 +1764,7 @@ fun DeliveryMission.toSnapshot(references: PublicReferenceRegistry? = null) =
         relayDestination = relayDestinationPayload?.let { dev.orestegabo.sequo_api.domain.relay.readRelayDestination(it) },
     )
 
-private fun DeliveryMission.hasRecordedCustody(): Boolean =
+internal fun DeliveryMission.hasRecordedCustody(): Boolean =
     pickupAt != null || pickupProofMetadata != null || pickupProofActorId != null ||
         relayDepositedAt != null || relayDepositProofMetadata != null || relayDepositProofActorId != null ||
         deliveredAt != null || dropoffProofMetadata != null || dropoffProofActorId != null

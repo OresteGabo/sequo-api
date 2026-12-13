@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.operations
 
+import dev.orestegabo.sequo_api.domain.delivery.AutomaticDeliveryDispatchService
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionService
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionSnapshot
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryDispatchRunResult
@@ -222,6 +223,34 @@ class DeliveryReadinessDispatchScheduler(
             )
         }
         return result
+    }
+}
+
+@Component
+@ConditionalOnProperty(
+    prefix = "sequo.delivery.automatic-dispatch",
+    name = ["enabled"],
+    havingValue = "true",
+)
+class AutomaticDeliveryDispatchScheduler(
+    private val dispatch: AutomaticDeliveryDispatchService,
+    @Value("\${sequo.delivery.automatic-dispatch.limit:50}") private val limit: Int,
+) {
+    private val logger = LoggerFactory.getLogger(javaClass)
+
+    @Scheduled(fixedDelayString = "\${sequo.delivery.automatic-dispatch.fixed-delay-ms:60000}")
+    fun run() {
+        val result = dispatch.runOnce(limit = limit.coerceIn(1, 200))
+        if (result.scanned > 0) {
+            logger.info(
+                "Automatic delivery dispatch run scanned={}, offered={}, waiting={}, skipped={}, failed={}",
+                result.scanned,
+                result.offered,
+                result.waiting,
+                result.skipped,
+                result.failed,
+            )
+        }
     }
 }
 

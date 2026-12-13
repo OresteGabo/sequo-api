@@ -5,8 +5,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.springframework.beans.factory.NoSuchBeanDefinitionException
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.ApplicationContext
+import org.springframework.core.env.MapPropertySource
+import org.springframework.core.env.StandardEnvironment
 
 @SpringBootTest
 class OperationalSchedulersTest @Autowired constructor(
@@ -20,6 +23,7 @@ class OperationalSchedulersTest @Autowired constructor(
         assertFalse(context.containsBean("relayDelayedParcelScheduler"))
         assertFalse(context.containsBean("deliveryMissionExpiryScheduler"))
         assertFalse(context.containsBean("deliveryReadinessDispatchScheduler"))
+        assertFalse(context.containsBean("automaticDeliveryDispatchScheduler"))
         assertFalse(context.containsBean("merchantFulfillmentSlaWarningScheduler"))
         assertFalse(context.containsBean("settlementEligibilityScheduler"))
         kotlin.runCatching { context.getBean(NotificationOutboxScheduler::class.java) }
@@ -40,5 +44,36 @@ class OperationalSchedulersTest @Autowired constructor(
         kotlin.runCatching { context.getBean(MerchantFulfillmentSlaWarningScheduler::class.java) }
             .onSuccess { error("Merchant fulfillment SLA warning scheduler should be disabled by default.") }
             .onFailure { assertTrue(it is NoSuchBeanDefinitionException) }
+    }
+
+    @Test
+    fun `production enables automatic delivery dispatch by default without enabling it in imported profiles`() {
+        assertTrue(dispatchEnabled("prod"))
+        assertFalse(dispatchEnabled("staging"))
+        assertFalse(dispatchEnabled("demo"))
+        assertFalse(dispatchEnabled("prod", "test"))
+    }
+
+    @Test
+    fun `automatic delivery dispatch respects the environment override`() {
+        assertFalse(dispatchEnabled("prod", overrideEnabled = false))
+        assertTrue(dispatchEnabled("staging", overrideEnabled = true))
+    }
+
+    private fun dispatchEnabled(vararg profiles: String, overrideEnabled: Boolean? = null): Boolean {
+        val environment = StandardEnvironment()
+        environment.propertySources.remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME)
+        environment.propertySources.remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME)
+        environment.setActiveProfiles(*profiles)
+        if (overrideEnabled != null) {
+            environment.propertySources.addFirst(
+                MapPropertySource(
+                    "dispatch-override",
+                    mapOf("SEQUO_DELIVERY_AUTOMATIC_DISPATCH_ENABLED" to overrideEnabled.toString()),
+                ),
+            )
+        }
+        ConfigDataEnvironmentPostProcessor.applyTo(environment)
+        return environment.getProperty("sequo.delivery.automatic-dispatch.enabled", Boolean::class.java, false)
     }
 }

@@ -112,3 +112,15 @@ sequo:
     eligibility-scheduler:
       enabled: ${SETTLEMENT_ELIGIBILITY_SCHEDULER_ENABLED:false}
       fixed-delay-ms: ${SETTLEMENT_ELIGIBILITY_SCHEDULER_FIXED_DELAY_MS:3600000}
+
+---
+# Staging and demo import the shared settings above without enabling dispatch by default.
+spring:
+  config:
+    activate:
+      on-profile: "prod & !staging & !demo & !test"
+
+sequo:
+  delivery:
+    automatic-dispatch:
+      enabled: ${SEQUO_DELIVERY_AUTOMATIC_DISPATCH_ENABLED:true}

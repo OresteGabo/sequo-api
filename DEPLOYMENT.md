@@ -56,6 +56,7 @@ Important values:
 | Variable | Notes |
 | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | Keep as `prod` for VPS deployment. |
+| `SEQUO_DELIVERY_AUTOMATIC_DISPATCH_ENABLED` | Defaults to `true` for the production API profile and `false` for staging, demo and local runs. Set `false` to pause automatic dispatch. |
 | `SEQUO_API_BIND` | Defaults to `0.0.0.0`; public clients should use `https://api.sequoservice.com` through the TLS reverse proxy. |
 | `SEQUO_API_PORT` | Host port for the API, default `8080`. |
 | `POSTGRES_PASSWORD` | Use a unique random password. |
@@ -74,6 +75,14 @@ For a new environment with no dependent records, provision approved strong secre
 ```bash
 openssl rand -base64 48
 ```
+
+### Automatic delivery dispatch
+
+The API looks for ready packages on paid orders, with a 60-second delay between scans by default. The next scan can pick up a newly ready package. The API selects an eligible rider using the existing dispatch rules and sends the first offer through the Rider app’s mission list. Push delivery uses the configured notification workers.
+
+Missions waiting for an eligible rider stay unassigned and can be retried on later scans. Staff can assign, reassign and offer deliveries in Sequo Admin. Declines, releases and expired offers follow the existing Admin recovery and reassignment actions. The final leg for a sealed consolidation package follows its own dispatch workflow.
+
+To exercise automatic dispatch in isolated staging, set `SEQUO_DELIVERY_AUTOMATIC_DISPATCH_ENABLED=true` in the file supplied by `SEQUO_STAGING_ENV_FILE`. `SEQUO_DELIVERY_AUTOMATIC_DISPATCH_LIMIT` defaults to 50 and is bounded to 1 through 200 per scan. `SEQUO_DELIVERY_AUTOMATIC_DISPATCH_FIXED_DELAY_MS` controls the delay between scans.
 
 ### Admin-login encryption key continuity
 

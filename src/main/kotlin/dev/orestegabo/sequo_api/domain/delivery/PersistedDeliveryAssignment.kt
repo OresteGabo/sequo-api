@@ -7,6 +7,7 @@ import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
 import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordRepository
+import java.time.Instant
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Service
@@ -21,21 +22,21 @@ class PersistedDeliveryAssignmentService(private val missions: DeliveryMissionRe
     private val eligibility: CourierDispatchEligibility,
     private val references: PublicReferenceRegistry? = null) {
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    fun assign(missionId: String): DeliveryMissionServiceResult {
+    fun assign(missionId: String, at: Instant = Instant.now()): DeliveryMissionServiceResult {
         val mission = requireNotNull(missions.lockForAction(missionId)) { "Mission is unavailable." }
         if (mission.courierId != null) return DeliveryMissionServiceResult.Success(mission.toSnapshot(references), "Existing assignment retained.")
         require(mission.status == DeliveryMissionRecordStatus.CREATED) { "Only an unassigned new mission can be assigned by policy." }
         val order = requireNotNull(orders.findById(mission.orderId).orElse(null)) { "Order is unavailable." }
         require(order.paymentStatus == PaymentValidationStatus.Validated && order.orderStatus == CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT) { "Order is not paid and active." }
         // Lock the authoritative candidates in a stable order; two missions cannot consume the same last capacity.
-        val candidates = couriers.lockActiveForDispatch().mapNotNull { eligibility.candidate(it, missionId) }
+        val candidates = couriers.lockActiveForDispatch().mapNotNull { eligibility.candidate(it, missionId, at) }
         val result = DeliveryAssignmentPolicy().assign(DeliveryAssignmentRequest(
             channel = mission.deliveryMode.assignmentChannel(),
             subscriberOrder = mission.subscriberPriority, customerDeliveryFeeCfa = mission.customerDeliveryFeeCfa,
             freelancerCourierFeeCfa = mission.freelancerFeeEstimateCfa ?: mission.courierFeeCfa, availableCouriers = candidates))
         if (result is DeliveryAssignmentResult.Unassigned) return DeliveryMissionServiceResult.Rejected("no_courier_capacity", result.reason)
         val assignment = (result as DeliveryAssignmentResult.Assigned).assignment
-        val saved = delivery.assignCourier(missionId, assignment.courierId)
+        val saved = delivery.assignCourier(missionId, assignment.courierId, at)
         require(saved is DeliveryMissionServiceResult.Success) { "Assignment could not be saved." }
         mission.assignmentWorkforceType = assignment.workforceType; mission.assignmentReason = assignment.reason
         mission.courierFeeCfa = assignment.freelancerPayableCfa; mission.shortfallCfa = assignment.sequoShortfallCfa

@@ -12,6 +12,7 @@ import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordReposit
 import dev.orestegabo.sequo_api.domain.settlement.courierWorkforce
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Instant
 
@@ -62,8 +63,8 @@ class CourierDispatchEligibility(
     fun matchesOpenOffer(courier: CourierRecord, mode: DeliveryMissionRecordMode, subscriberPriority: Boolean): Boolean =
         DeliveryAssignmentPolicy().canAssign(mode.assignmentChannel(), subscriberPriority, configuredCourier(courier))
 
-    fun candidate(courier: CourierRecord, missionId: String): AvailableCourier? {
-        if (rejection(courier, missionId) != null) return null
+    fun candidate(courier: CourierRecord, missionId: String, at: Instant = Instant.now()): AvailableCourier? {
+        if (rejection(courier, missionId, at) != null) return null
         return configuredCourier(courier)
     }
 
@@ -115,13 +116,24 @@ class GuardedDeliveryAssignmentService(
         val mission = missions.lockForAction(missionId) ?: return reject("mission_not_found", "Delivery mission was not found.")
         val intent = audit.intent("DELIVERY_MISSION", missionId, "OFFER_MISSION", actor, "OFFERED_TO_COURIER", reason, key)
         if (audit.replay(intent)) return DeliveryMissionServiceResult.Success(mission.toSnapshot(references), "Recorded action retained.")
-        paidOrderRejection(mission)?.let { return it }
-        val courierId = mission.courierId ?: return reject("courier_assignment_required", "Assign an eligible courier before offering this mission.")
-        eligibility.rejection(couriers.lockForAdministration(courierId), missionId)?.let { return it }
         val before = mission.status.name
-        val result = delivery.transition(missionId, actor, DeliveryMissionEvent.OfferToCourier)
+        val result = offerAssignedMission(mission, actor, Instant.now())
         if (result is DeliveryMissionServiceResult.Success) audit.record(intent, before, result.mission.status.name)
         return result
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    internal fun offerAutomaticallyAssignedMission(missionId: String, at: Instant): DeliveryMissionServiceResult {
+        val mission = missions.lockForAction(missionId) ?: return reject("mission_not_found", "Delivery mission was not found.")
+        return offerAssignedMission(mission, "automatic-delivery-dispatch", at)
+    }
+
+    private fun offerAssignedMission(mission: DeliveryMission, actor: String, at: Instant): DeliveryMissionServiceResult {
+        paidOrderRejection(mission)?.let { return it }
+        val courierId = mission.courierId ?: return reject("courier_assignment_required", "Assign an eligible courier before offering this mission.")
+        val missionId = requireNotNull(mission.id)
+        eligibility.rejection(couriers.lockForAdministration(courierId), missionId, at)?.let { return it }
+        return delivery.transition(missionId, actor, DeliveryMissionEvent.OfferToCourier, at = at)
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

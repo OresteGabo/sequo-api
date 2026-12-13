@@ -17,6 +17,7 @@ services:
     restart: unless-stopped
   api:
     image: ${SEQUO_API_IMAGE:?required}
+    # Optional automatic dispatch settings pass through from the staging environment file.
     env_file:
       - ${SEQUO_STAGING_ENV_FILE:-.env.staging}
     build:
