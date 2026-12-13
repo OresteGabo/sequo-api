@@ -135,6 +135,19 @@ Implemented current routes use `/api/admin-auth/...`; see `MOBILE_API_GUIDE.md` 
 | `POST` | `/api/admin-auth/mobile/login-requests/{requestId}/approve` | Mobile user | Approve a pending request bound to this account using the browser code supplied in JSON. |
 | `POST` | `/api/admin-auth/mobile/login-requests/{requestId}/reject` | Mobile user | Reject matching pending request. |
 
+### Admin Partner Applications
+
+`GET /api/admin/web/partner-applications/pending-counts` requires an active Owner or
+Staff manager session. It returns an object with `VENDOR`, `RIDER`, and `HUB` counts
+across the entire pending queue, including zero counts.
+
+`POST /api/admin/web/partner-applications/{id}/reject` uses the existing review
+revision and idempotency key. For applications with an email address, the decision
+queues one email to the submitted address with the reviewer’s applicant-facing reason.
+Delivery uses the existing Admin Resend settings. The response and review history
+expose `rejectionEmailStatus`. A `SENT` status means the email provider accepted
+the message. Phone-only applications can be declined and show `NO_EMAIL`.
+
 ### Users And Addresses
 
 | Method | Path | Auth | Purpose |

@@ -69,6 +69,19 @@ or rejection serialize through the existing access-administration mutex and the
 application lock. One terminal decision wins; a stale decision returns HTTP 409.
 An already reviewed application cannot be silently reopened.
 
+A newly declined application with an email queues one plain-text message to the
+original submitted address. The message includes the reviewer’s decline reason,
+so enter language intended for the applicant. Phone-only applications can still
+be declined. Submission, approval and direct registration do not queue this email.
+
+Email delivery runs separately after the review commits. It uses the configured
+`ADMIN_EMAIL_ENABLED`, `ADMIN_EMAIL_FROM` and `RESEND_API_KEY` settings. A review
+can stay queued while delivery is disabled. `rejectionEmailStatus` distinguishes
+queued delivery, provider acceptance (`SENT`), final failure, missing email and
+older decisions with no queued email. Provider acceptance does not confirm inbox
+delivery. Retrying the review does not queue another message, and delivery
+failure does not change the recorded decision.
+
 New or changed roles invalidate prior sessions. The approved person signs in
 normally to the appropriate application to obtain current access. Shop setup,
 catalogue publication and hub storage positions retain their existing controls;

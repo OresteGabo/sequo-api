@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
@@ -82,6 +83,14 @@ interface PartnerApplicationRepository : JpaRepository<PartnerApplicationRecord,
     fun lockForReview(id: String): PartnerApplicationRecord?
     fun findByKindAndApplicantUserId(kind: PartnerKind, applicantUserId: String): PartnerApplicationRecord?
     fun findByKindAndStateOrderBySubmittedAtAsc(kind: PartnerKind, state: PartnerApplicationState, page: org.springframework.data.domain.Pageable): List<PartnerApplicationRecord>
+
+    @Query("select a.kind as kind, count(a) as total from PartnerApplicationRecord a where a.state = :state group by a.kind")
+    fun countByStateGroupedByKind(state: PartnerApplicationState): List<PartnerApplicationCount>
+}
+
+interface PartnerApplicationCount {
+    val kind: PartnerKind
+    val total: Long
 }
 @Entity @Table(name = "partner_onboarding_operations")
 class PartnerOnboardingOperation(@Id val id: String = UUID.randomUUID().toString(),
@@ -100,7 +109,9 @@ interface PartnerOnboardingRepository : JpaRepository<PartnerOnboardingOperation
 }
 data class PartnerOperationDto(val id: String, val kind: PartnerKind, val action: String, val actorUserId: String?, val actorReference: String?,
     val applicationId: String?, val userId: String?, val userReference: String?, val entityId: String?, val entityReference: String?,
-    val details: PartnerDetails, val reason: String, val createdAt: Instant)
+    val details: PartnerDetails, val reason: String, val createdAt: Instant,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val rejectionEmailStatus: PartnerRejectionEmailStatus? = null)
 data class PartnerApplicationDto(val id: String, val kind: PartnerKind, val state: PartnerApplicationState, val details: PartnerDetails,
     val submittedAt: Instant, val updatedAt: Instant, val reviewReason: String?, val reviewerUserId: String?, val operation: PartnerOperationDto?,
     val history: List<PartnerOperationDto>)
@@ -110,7 +121,8 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     private val users: UserRepository, private val auth: AuthService, private val scopes: AdminAccessScopeRepository,
     private val enrollment: AdminEnrollmentService, private val relaySetup: AdminRelayAdministrationService,
     private val parties: AdminPartyControlService, private val accessChanges: AdminAccessChangeRepository,
-    private val references: PublicReferenceRegistry, private val em: EntityManager) {
+    private val references: PublicReferenceRegistry, private val em: EntityManager,
+    private val rejectionEmails: PartnerRejectionEmailOutbox) {
     private val json = ObjectMapper()
     private fun hash(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
     private fun key(value: String?) = ApiInputPolicy.requiredIdempotencyKey(value.orEmpty())
@@ -236,6 +248,12 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         return application
     }
     @Transactional(readOnly = true) fun list(kind: PartnerKind, state: PartnerApplicationState, limit: Int) = applications.findByKindAndStateOrderBySubmittedAtAsc(kind, state, PageRequest.of(0, limit.coerceIn(1, 100))).map(::dto)
+    @Transactional(readOnly = true)
+    fun pendingCounts(): Map<PartnerKind, Long> {
+        val counts = applications.countByStateGroupedByKind(PartnerApplicationState.PENDING).associate { it.kind to it.total }
+        return PartnerKind.entries.associateWith { counts[it] ?: 0L }
+    }
+
     @Transactional(readOnly = true) fun application(id: String) = applications.findById(id).orElse(null)?.let(::dto) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
     @Transactional(readOnly = true) fun operation(retry: String) = operations.findByIdempotencyKey("staff:" + key(retry))?.let(::dto)
 
@@ -302,12 +320,21 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         if (application.state != PartnerApplicationState.PENDING || application.updatedAt != r.expectedApplicationUpdatedAt) conflict("partner_application_changed", "This application has already changed. Refresh its current review.")
         val result = operations.saveAndFlush(PartnerOnboardingOperation(actorUserId = actorId, applicationId = id, kind = application.kind, action = "REJECT", userId = null, entityId = null, detailsJson = application.submittedJson, reason = reason, idempotencyKey = retry, intentHash = digest))
         application.apply { state = PartnerApplicationState.REJECTED; reviewerUserId = actorId; reviewReason = reason; operationId = result.id; updatedAt = next(updatedAt) }
+        if (!details(application.submittedJson).email.isNullOrBlank()) rejectionEmails.enqueue(result)
         return dto(result)
     }
     private fun next(at: Instant) = maxOf(Instant.now().truncatedTo(ChronoUnit.MICROS), at.plusNanos(1000))
     private fun details(raw: String) = json.readValue(raw, PartnerDetails::class.java)
-    private fun dto(o: PartnerOnboardingOperation) = PartnerOperationDto(o.id, o.kind, o.action, o.actorUserId, o.actorUserId?.let { references.reference(PublicReferenceKind.USER, it) }, o.applicationId, o.userId,
-        o.userId?.let { references.reference(PublicReferenceKind.USER, it) }, o.entityId, o.entityId?.let { references.reference(when(o.kind) { PartnerKind.VENDOR -> PublicReferenceKind.MERCHANT; PartnerKind.RIDER -> PublicReferenceKind.COURIER; PartnerKind.HUB -> PublicReferenceKind.RELAY }, it) }, details(o.detailsJson), o.reason, o.createdAt)
+    private fun dto(o: PartnerOnboardingOperation): PartnerOperationDto {
+        val operationDetails = details(o.detailsJson)
+        val emailStatus = when {
+            o.action != "REJECT" -> null
+            operationDetails.email.isNullOrBlank() -> PartnerRejectionEmailStatus.NO_EMAIL
+            else -> rejectionEmails.status(o.id) ?: PartnerRejectionEmailStatus.NOT_QUEUED
+        }
+        return PartnerOperationDto(o.id, o.kind, o.action, o.actorUserId, o.actorUserId?.let { references.reference(PublicReferenceKind.USER, it) }, o.applicationId, o.userId,
+            o.userId?.let { references.reference(PublicReferenceKind.USER, it) }, o.entityId, o.entityId?.let { references.reference(when(o.kind) { PartnerKind.VENDOR -> PublicReferenceKind.MERCHANT; PartnerKind.RIDER -> PublicReferenceKind.COURIER; PartnerKind.HUB -> PublicReferenceKind.RELAY }, it) }, operationDetails, o.reason, o.createdAt, emailStatus)
+    }
     private fun dto(a: PartnerApplicationRecord) = PartnerApplicationDto(a.id, a.kind, a.state, details(a.submittedJson), a.submittedAt, a.updatedAt, a.reviewReason, a.reviewerUserId,
         a.operationId?.let { operations.findById(it).orElse(null)?.let(::dto) }, operations.findTop50ByApplicationIdOrderByCreatedAtAsc(a.id).map(::dto))
     private fun conflict(code: String, message: String): Nothing = throw AdminPartyConflict(code, message)
@@ -332,6 +359,9 @@ class PartnerOnboardingController(private val service: PartnerOnboardingService,
     @PostMapping("/api/admin/web/onboarding/{kind}") fun register(a: Authentication?, @PathVariable kind: PartnerKind, @RequestBody r: PartnerRegisterRequest) = staff(a) { service.register(a!!.name, kind, r) }
     @GetMapping("/api/admin/web/onboarding/operations/{key}") fun operation(a: Authentication?, @PathVariable key: String) = staff(a) { mapOf("operation" to service.operation(key)) }
     @GetMapping("/api/admin/web/partner-applications") fun list(a: Authentication?, @RequestParam kind: PartnerKind, @RequestParam(defaultValue = "PENDING") state: PartnerApplicationState, @RequestParam(defaultValue = "50") limit: Int) = staff(a) { service.list(kind, state, limit) }
+    @GetMapping("/api/admin/web/partner-applications/pending-counts")
+    fun pendingCounts(a: Authentication?) = staff(a) { service.pendingCounts() }
+
     @GetMapping("/api/admin/web/partner-applications/{id}") fun detail(a: Authentication?, @PathVariable id: String) = staff(a) { service.application(id) }
     @PostMapping("/api/admin/web/partner-applications/{id}/approve") fun approve(a: Authentication?, @PathVariable id: String, @RequestBody r: PartnerRegisterRequest) = staff(a) { service.approve(a!!.name, id, r) }
     @PostMapping("/api/admin/web/partner-applications/{id}/reject") fun reject(a: Authentication?, @PathVariable id: String, @RequestBody r: PartnerRejectRequest) = staff(a) { service.reject(a!!.name, id, r) }

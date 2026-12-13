@@ -43,6 +43,39 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         "neighborhood" to "Tokoin", "landmark" to "Fixture landmark", "acknowledged" to true)
     private fun vendorSubmit(actor: User, body: Map<String, Any?> = vendorDetails) = call(vendorApplication, actor, "POST", body)
 
+    @Test
+    fun pendingCountsUseTheWholeQueueAndRequireReviewAccess() {
+        val path = "admin/web/partner-applications/pending-counts"
+        val manager = user(RoleCode.STAFF_MANAGER)
+        val owner = user()
+        val operations = user(RoleCode.ADMIN)
+        assertTrue(call(path).statusCode() in setOf(401, 403))
+        assertEquals(403, call(path, operations).statusCode())
+        val before = tree(call(path, manager))
+        val seeded = List(52) { PartnerApplicationRecord(kind = PartnerKind.RIDER, submittedJson = "{}") } + listOf(
+            PartnerApplicationRecord(kind = PartnerKind.VENDOR, submittedJson = "{}"),
+            PartnerApplicationRecord(kind = PartnerKind.HUB, submittedJson = "{}", state = PartnerApplicationState.APPROVED),
+            PartnerApplicationRecord(kind = PartnerKind.HUB, submittedJson = "{}", state = PartnerApplicationState.REJECTED),
+        )
+        applications.saveAllAndFlush(seeded)
+        try {
+            val response = call(path, manager)
+            assertEquals(200, response.statusCode())
+            assertEquals("no-store", response.headers().firstValue("cache-control").orElse(null))
+            val counts = tree(response)
+            assertEquals(before.required("RIDER").asLong() + 52, counts.required("RIDER").asLong())
+            assertEquals(before.required("VENDOR").asLong() + 1, counts.required("VENDOR").asLong())
+            assertEquals(before.required("HUB").asLong(), counts.required("HUB").asLong())
+            assertEquals(counts, tree(call(path, owner)))
+            val reviewed = applications.findById(seeded.first().id).orElseThrow()
+            reviewed.state = PartnerApplicationState.APPROVED
+            applications.saveAndFlush(reviewed)
+            assertEquals(counts.required("RIDER").asLong() - 1, tree(call(path, manager)).required("RIDER").asLong())
+        } finally {
+            applications.deleteAllByIdInBatch(seeded.map { it.id })
+        }
+    }
+
     @Test fun signedVendorApplicationIsPrivateAndConcurrentSubmissionsResumeOneRecord() {
         val applicant = user(RoleCode.CUSTOMER)
         val reviewer = user(RoleCode.STAFF_MANAGER)
