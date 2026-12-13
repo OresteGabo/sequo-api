@@ -118,6 +118,41 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
     }
 
     @Test
+    fun riderPayoutHistoryIsPaginatedAndScopedToTheSelectedCourierAndAdminRoles() {
+        val otherRider = users.save(User(email = "other-payout@fixture.invalid", roles = mutableSetOf(RoleCode.COURIER)))
+        couriers.save(CourierRecord("other-payout-courier", userId = otherRider.id, workforceType = "FREELANCER", vehicleType = "Moto"))
+        fun entry(id: String, courierId: String, amount: Int, createdAt: Instant) = SettlementLedgerEntryRecord(
+            id, SettlementLedgerAccount.CourierPayable, SettlementLedgerDirection.Credit, amount,
+            courierId = courierId, sourceType = SettlementSourceType.DeliveryMission, sourceId = "$id-mission",
+            description = "Private ledger note", createdAt = createdAt, workforceType = DeliveryWorkforceType.Freelancer,
+        )
+        ledger.saveAll(listOf(
+            entry("older-pay", "actual-courier", 340, at),
+            entry("newer-pay", "actual-courier", 450, at.plusSeconds(1)),
+            entry("another-pay", "other-payout-courier", 999, at.plusSeconds(2)),
+        ))
+
+        val path = "couriers/actual-courier/payout-history?limit=1"
+        val first = get(path)
+        assertEquals(200, first.statusCode(), first.body())
+        assertEquals("no-store", first.headers().firstValue("Cache-Control").orElseThrow())
+        val page = tree(first)
+        assertEquals(1, page["entries"].size())
+        assertEquals(450, page["entries"][0]["amountCfa"].asInt())
+        assertEquals("AVAILABLE", page["entries"][0]["status"].asText())
+        assertTrue(page["hasMore"].asBoolean())
+        val next = tree(get("$path&page=1"))
+        assertEquals(340, next["entries"][0]["amountCfa"].asInt())
+        assertFalse(next["hasMore"].asBoolean())
+        assertFalse(first.body().contains("Private ledger note"))
+        assertFalse(first.body().contains("newer-pay-mission"))
+        assertEquals(999, tree(get("couriers/other-payout-courier/payout-history"))["entries"][0]["amountCfa"].asInt())
+        assertEquals(404, get("couriers/missing-rider/payout-history").statusCode())
+        assertEquals(403, get(path, token(rider)).statusCode())
+        assertEquals(403, get(path, token(customer)).statusCode())
+    }
+
+    @Test
     fun workforceChangeIsFreshAuditedReplaySafeAndLeavesMissionAndLedgerSnapshotsUntouched() {
         val mission = missions.save(DeliveryMission(deliveryCode = "workforce-mission", orderId = "actual-order", courierId = "actual-courier",
             deliveryMode = DeliveryMissionRecordMode.STANDARD, destinationType = DeliveryMissionRecordDestination.CUSTOMER_ADDRESS,

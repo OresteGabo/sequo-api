@@ -54,6 +54,15 @@ data class AdminCourierDto(val id: String, val userId: String?, val displayName:
     val workforceType: DeliveryWorkforceType?, val rawWorkforceType: String?, val vehicleType: String?,
     val availability: CourierAvailabilitySnapshot, val activeMissionCount: Long, val updatedAt: Instant)
 data class AdminCourierDetailDto(val courier: AdminCourierDto, val payOverview: RiderPayoutSummaryResponse?, val history: List<AdminPartyChangeDto>)
+data class AdminCourierPayEntry(
+    val reference: String?,
+    val missionReference: String?,
+    val status: RiderPayoutEntryStatus,
+    val direction: SettlementLedgerDirection,
+    val amountCfa: Int,
+    val createdAt: Instant,
+)
+data class AdminCourierPayPage(val entries: List<AdminCourierPayEntry>, val hasMore: Boolean)
 data class AdminRelaySiteDto(val id: String, val name: String, val status: String, val operatorUserId: String?,
     val operatorDisplayName: String?, val city: String?, val neighborhood: String?, val landmark: String?, val updatedAt: Instant,
     val latitude: Double? = null, val longitude: Double? = null)
@@ -87,6 +96,20 @@ class AdminPartyControlService(
 
     @Transactional(readOnly = true)
     fun courier(id: String): AdminCourierDetailDto? = couriers.findById(id).orElse(null)?.let(::courierDetail)
+
+    @Transactional(readOnly = true)
+    fun courierPayoutHistory(id: String, page: Int, limit: Int): AdminCourierPayPage? {
+        require(page in 0..100_000 && limit in 1..100) { "Invalid rider pay history page." }
+        val courier = couriers.findById(id).orElse(null) ?: return null
+        val userId = courier.userId ?: return AdminCourierPayPage(emptyList(), false)
+        val entries = settlement.riderPayoutHistory(userId)
+            .sortedWith(compareByDescending<RiderPayoutHistoryItemResponse> { it.createdAt }.thenBy { it.id })
+            .drop(page * limit).take(limit + 1)
+        return AdminCourierPayPage(
+            entries.take(limit).map { AdminCourierPayEntry(it.publicReference, it.missionReference, it.status, it.direction, it.amountCfa, it.createdAt) },
+            entries.size > limit && page < 100_000,
+        )
+    }
 
     @Transactional(readOnly = true)
     fun sites(): List<AdminRelaySiteDto> = points.findAll().sortedBy { it.id }.map(::siteDto)
@@ -221,6 +244,13 @@ class AdminPartyControlController(private val service: AdminPartyControlService)
     fun couriers(authentication: Authentication?) = adminControlRead(authentication) { ok(service.couriers()) }
     @GetMapping("/couriers/{id}")
     fun courier(authentication: Authentication?, @PathVariable id: String) = adminControlRead(authentication) { found(service.courier(identifier(id))) }
+    @GetMapping("/couriers/{id}/payout-history")
+    fun courierPayoutHistory(
+        authentication: Authentication?,
+        @PathVariable id: String,
+        @RequestParam(defaultValue = "0") page: Int,
+        @RequestParam(defaultValue = "50") limit: Int,
+    ) = adminControlRead(authentication) { found(service.courierPayoutHistory(identifier(id), page, limit)) }
     @PutMapping("/couriers/{id}/workforce")
     fun workforce(authentication: Authentication?, @PathVariable id: String, @RequestBody request: AdminWorkforceRequest) =
         adminControlRead(authentication) { ok(service.workforce(identifier(id), requireNotNull(authentication).name, request)) }
