@@ -1,6 +1,8 @@
 package dev.orestegabo.sequo_api.domain.operations
 
+import java.time.Instant
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.springframework.beans.factory.NoSuchBeanDefinitionException
@@ -58,6 +60,29 @@ class OperationalSchedulersTest @Autowired constructor(
     fun `automatic delivery dispatch respects the environment override`() {
         assertFalse(dispatchEnabled("prod", overrideEnabled = false))
         assertTrue(dispatchEnabled("staging", overrideEnabled = true))
+    }
+
+    @Test
+    fun `failed jobs delay subsequent runs with a cap and recover their normal schedule`() {
+        var now = Instant.parse("2026-09-10T12:00:00Z")
+        val job = ScheduledJob("fixture") { now }
+        val delays = listOf(60L, 120L, 240L, 480L, 900L, 900L)
+        var attempts = 0
+
+        for ((index, delay) in delays.withIndex()) {
+            job.run {
+                attempts++
+                error("temporary database failure")
+            }
+            now = now.plusSeconds(delay - 1)
+            job.run { attempts++ }
+            assertEquals(index + 1, attempts)
+            now = now.plusSeconds(1)
+        }
+        assertEquals(delays.size, attempts)
+        job.run { attempts++ }
+        job.run { attempts++ }
+        assertEquals(delays.size + 2, attempts)
     }
 
     private fun dispatchEnabled(vararg profiles: String, overrideEnabled: Boolean? = null): Boolean {

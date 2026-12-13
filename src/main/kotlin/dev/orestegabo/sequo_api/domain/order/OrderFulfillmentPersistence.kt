@@ -415,6 +415,7 @@ class OrderFulfillmentPersistenceService(
     private val merchantParts: MerchantSubOrderRepository,
     private val merchantCancellations: MerchantCancellationRepository,
     private val returns: ReturnRequestRecordRepository,
+    private val entityManager: jakarta.persistence.EntityManager,
     private val references: PublicReferenceRegistry? = null,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -436,7 +437,7 @@ class OrderFulfillmentPersistenceService(
     internal fun loadPersisted(order: CustomerOrderRecord): PersistedOrderFulfillment =
         persistedSnapshot(order, merchantFulfillment.listForOrder(order.id))
 
-    @Transactional
+    @Transactional(rollbackFor = [Exception::class])
     fun persistAcceptedOrder(
         request: OrderProcessingRequest,
         accepted: OrderProcessingResult.AcceptedForFulfillment,
@@ -444,7 +445,7 @@ class OrderFulfillmentPersistenceService(
     ): PersistedOrderFulfillment {
         val existingOrder = orders.findByCheckoutId(request.checkoutId)
         require(existingOrder == null || existingOrder.customerId == request.customerId) { "Checkout is unavailable." }
-        val orderRecord = existingOrder ?: orders.save(accepted.toOrderRecord(request, createdAt))
+        val orderRecord = existingOrder ?: accepted.toOrderRecord(request, createdAt).also(entityManager::persist)
         if (existingOrder == null) {
             request.lines.mapIndexed { index, line -> line.toLineRecord(accepted.order.orderId, index, createdAt) }
                 .forEach(lines::save)

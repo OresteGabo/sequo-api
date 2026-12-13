@@ -35,7 +35,8 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.context.ApplicationContext
 import org.springframework.transaction.annotation.Transactional
 
-@SpringBootTest
+// Snapshot assertions count all stored queues, so committed fixtures in other tests must not be visible here.
+@SpringBootTest(properties = ["spring.datasource.url=jdbc:h2:mem:admin_monitoring;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE"])
 @Transactional
 class AdminMonitoringServiceTest @Autowired constructor(
     private val service: AdminMonitoringService,

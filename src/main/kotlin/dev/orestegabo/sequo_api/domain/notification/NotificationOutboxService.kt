@@ -70,7 +70,7 @@ class NotificationOutboxService(
     fun listReady(limit: Int = 20, now: Instant = Instant.now()): List<NotificationOutboxSnapshot> {
         require(limit in 1..20) { "limit must be between 1 and 20." }
         return repository.findReady(
-            setOf(NotificationOutboxStatus.PENDING, NotificationOutboxStatus.FAILED_RETRYABLE),
+            claimableStatuses,
             now,
             PageRequest.of(0, limit),
         ).map { it.toSnapshot() }
@@ -80,10 +80,16 @@ class NotificationOutboxService(
     fun claim(eventId: String, workerId: String, now: Instant = Instant.now()): NotificationOutboxSnapshot? {
         require(eventId.isNotBlank()) { "eventId cannot be blank." }
         require(workerId.isNotBlank()) { "workerId cannot be blank." }
-        val event = repository.findByEventId(eventId) ?: return null
-        if (event.status !in setOf(NotificationOutboxStatus.PENDING, NotificationOutboxStatus.FAILED_RETRYABLE)) return null
+        val event = repository.lockByEventId(eventId) ?: return null
+        if (event.status !in claimableStatuses) return null
         if (event.nextAttemptAt?.isAfter(now) == true) return null
         if (event.lockedUntil?.isAfter(now) == true) return null
+        if (event.attemptCount >= maxAttempts) {
+            event.status = NotificationOutboxStatus.FAILED_FINAL
+            event.processedAt = now
+            event.clearLease(now)
+            return null
+        }
         event.status = NotificationOutboxStatus.PROCESSING
         event.attemptCount += 1
         event.lockedBy = workerId
@@ -93,18 +99,17 @@ class NotificationOutboxService(
     }
 
     @Transactional
-    fun markSent(eventId: String, workerId: String, now: Instant = Instant.now()): NotificationOutboxSnapshot? =
-        ownedProcessingEvent(eventId, workerId)?.also {
+    fun markSent(eventId: String, workerId: String, attempt: Int, now: Instant = Instant.now()): NotificationOutboxSnapshot? =
+        ownedProcessingEvent(eventId, workerId, attempt)?.also {
             it.status = NotificationOutboxStatus.SENT
-            it.lockedBy = null
-            it.lockedUntil = null
             it.processedAt = now
-            it.updatedAt = now
-        }?.let { repository.save(it).toSnapshot() }
+            it.clearLease(now)
+        }?.toSnapshot()
 
     @Transactional
-    fun markFailed(eventId: String, workerId: String, now: Instant = Instant.now()): NotificationOutboxSnapshot? =
-        ownedProcessingEvent(eventId, workerId)?.also {
+    fun markFailed(eventId: String, workerId: String, attempt: Int, now: Instant = Instant.now()): NotificationOutboxSnapshot? =
+        ownedProcessingEvent(eventId, workerId, attempt)?.also {
+            it.clearLease(now)
             if (it.attemptCount >= maxAttempts) {
                 it.status = NotificationOutboxStatus.FAILED_FINAL
                 it.processedAt = now
@@ -112,17 +117,29 @@ class NotificationOutboxService(
                 it.status = NotificationOutboxStatus.FAILED_RETRYABLE
                 it.nextAttemptAt = now.plus(retryDelay.multipliedBy(it.attemptCount.toLong()))
             }
-            it.lockedBy = null
-            it.lockedUntil = null
-            it.updatedAt = now
-        }?.let { repository.save(it).toSnapshot() }
+        }?.toSnapshot()
 
-    private fun ownedProcessingEvent(eventId: String, workerId: String): NotificationOutbox? {
+    private fun ownedProcessingEvent(eventId: String, workerId: String, attempt: Int): NotificationOutbox? {
         require(eventId.isNotBlank()) { "eventId cannot be blank." }
         require(workerId.isNotBlank()) { "workerId cannot be blank." }
-        return repository.findByEventId(eventId)?.takeIf {
-            it.status == NotificationOutboxStatus.PROCESSING && it.lockedBy == workerId
+        return repository.lockByEventId(eventId)?.takeIf {
+            it.status == NotificationOutboxStatus.PROCESSING && it.lockedBy == workerId && it.attemptCount == attempt
         }
+    }
+
+    private fun NotificationOutbox.clearLease(now: Instant) {
+        lockedBy = null
+        lockedUntil = null
+        nextAttemptAt = null
+        updatedAt = now
+    }
+
+    private companion object {
+        val claimableStatuses = setOf(
+            NotificationOutboxStatus.PENDING,
+            NotificationOutboxStatus.FAILED_RETRYABLE,
+            NotificationOutboxStatus.PROCESSING,
+        )
     }
 }
 

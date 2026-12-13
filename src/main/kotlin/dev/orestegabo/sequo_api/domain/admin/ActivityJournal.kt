@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import jakarta.persistence.*
@@ -90,18 +92,25 @@ class ActivityJournalController(private val records: ActivityJournalRepository) 
     fun history(authentication: Authentication?, @RequestParam(required = false) actorUserId: String?,
                 @RequestParam(required = false) targetReference: String?, @RequestParam(required = false) operationId: String?,
                 @RequestParam(required = false) since: Instant?, @RequestParam(required = false) until: Instant?,
-                @RequestParam(defaultValue = "0") page: Int, @RequestParam(defaultValue = "50") limit: Int): ResponseEntity<Any> {
+                @RequestParam(defaultValue = "0") page: Int, @RequestParam(defaultValue = "50") limit: Int,
+                @RequestParam(defaultValue = "false") operationalOnly: Boolean): ResponseEntity<Any> {
         if (authentication == null) return ResponseEntity.status(401).build()
         if (!authentication.hasAnyRole(RoleGroups.AdminOnly)) return ResponseEntity.status(403).build()
-        if (page !in 0..100000 || limit !in 1..100 || (since != null && until != null && since >= until)) return ResponseEntity.badRequest().build()
+        requireApiInput(page in 0..100_000) { "page must be between 0 and 100000." }
+        requireApiInput(limit in 1..100) { "limit must be between 1 and 100." }
+        requireApiInput(since == null || until == null || since < until) { "since must be before until." }
+        val actorFilter = ApiInputPolicy.optionalIdentifier(actorUserId, "actorUserId")
+        val referenceFilter = ApiInputPolicy.optionalShortText(targetReference, "targetReference", 1000)
+        val operationFilter = ApiInputPolicy.optionalIdentifier(operationId, "operationId")
         // Omit absent filters rather than bind untyped null timestamps in PostgreSQL.
         val filters = Specification<ActivityJournalRecord> { root, _, builder ->
             val predicates = mutableListOf<jakarta.persistence.criteria.Predicate>()
-            actorUserId?.let { predicates += builder.equal(root.get<String>("actorUserId"), it) }
-            targetReference?.let { predicates += builder.equal(root.get<String>("targetReference"), it) }
-            operationId?.let { predicates += builder.equal(root.get<String>("operationId"), it) }
+            actorFilter?.let { predicates += builder.equal(root.get<String>("actorUserId"), it) }
+            referenceFilter?.let { predicates += builder.equal(root.get<String>("targetReference"), it) }
+            operationFilter?.let { predicates += builder.equal(root.get<String>("operationId"), it) }
             since?.let { predicates += builder.greaterThanOrEqualTo(root.get<Instant>("createdAt"), it) }
             until?.let { predicates += builder.lessThan(root.get<Instant>("createdAt"), it) }
+            if (operationalOnly) predicates += builder.notEqual(root.get<String>("action"), "POST /api/references/resolve")
             builder.and(*predicates.toTypedArray())
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(records.findAll(filters,

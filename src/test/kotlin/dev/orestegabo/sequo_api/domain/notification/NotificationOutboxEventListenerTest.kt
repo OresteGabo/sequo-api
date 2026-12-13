@@ -1,5 +1,9 @@
 package dev.orestegabo.sequo_api.domain.notification
 
+import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -21,6 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate
 class NotificationOutboxEventListenerTest @Autowired constructor(
     private val publisher: ApplicationEventPublisher,
     private val outboxRepository: NotificationOutboxRepository,
+    private val outboxService: NotificationOutboxService,
     transactionManager: PlatformTransactionManager,
 ) {
     private val transactionTemplate = TransactionTemplate(transactionManager)
@@ -31,7 +36,7 @@ class NotificationOutboxEventListenerTest @Autowired constructor(
     }
 
     @Test
-    fun committedWorkflowEventIsEnqueuedAfterTransactionCommit() {
+    fun workflowEventCommitsWithItsOriginatingTransaction() {
         transactionTemplate.executeWithoutResult {
             publisher.publishEvent(
                 NotificationWorkflowEvent(
@@ -42,13 +47,23 @@ class NotificationOutboxEventListenerTest @Autowired constructor(
                     payload = """{"riderUserIds":["rider-1"],"adminUserIds":["admin-1"]}""",
                 )
             )
-            assertNull(outboxRepository.findByEventId("listener-event-1"))
+            assertNotNull(outboxRepository.findByEventId("listener-event-1"))
         }
 
         val outbox = outboxRepository.findByEventId("listener-event-1")
         assertNotNull(outbox)
         assertEquals(NotificationOutboxStatus.PENDING, outbox.status)
         assertEquals(NotificationEventType.ORDER_READY_FOR_PICKUP, outbox.eventType)
+    }
+
+    @Test
+    fun rolledBackWorkflowDoesNotLeaveAnOutboxRecord() {
+        transactionTemplate.executeWithoutResult { transaction ->
+            publisher.publishEvent(NotificationWorkflowEvent("listener-rollback", NotificationEventType.ORDER_CREATED, "ORDER", "fixture-order"))
+            assertNotNull(outboxRepository.findByEventId("listener-rollback"))
+            transaction.setRollbackOnly()
+        }
+        assertNull(outboxRepository.findByEventId("listener-rollback"))
     }
 
     @Test
@@ -66,5 +81,26 @@ class NotificationOutboxEventListenerTest @Autowired constructor(
 
         assertEquals(1, outboxRepository.count())
         assertEquals(NotificationOutboxStatus.PENDING, outboxRepository.findByEventId("listener-event-duplicate")?.status)
+    }
+
+    @Test
+    fun competingWorkersGetOneCommittedClaim() {
+        val now = Instant.now()
+        val eventId = "listener-event-competing-claims"
+        publisher.publishEvent(NotificationWorkflowEvent(eventId, NotificationEventType.ORDER_CREATED, "ORDER", "fixture-order"))
+        val start = CountDownLatch(1)
+        Executors.newFixedThreadPool(2).use { pool ->
+            val attempts = (1..2).map { worker ->
+                pool.submit<NotificationOutboxSnapshot?> {
+                    check(start.await(5, TimeUnit.SECONDS))
+                    outboxService.claim(eventId, "worker-$worker", now)
+                }
+            }
+            start.countDown()
+            assertEquals(1, attempts.mapNotNull { it.get(10, TimeUnit.SECONDS) }.size)
+        }
+        val stored = assertNotNull(outboxRepository.findByEventId(eventId))
+        assertEquals(1, stored.attemptCount)
+        assertEquals(NotificationOutboxStatus.PROCESSING, stored.status)
     }
 }

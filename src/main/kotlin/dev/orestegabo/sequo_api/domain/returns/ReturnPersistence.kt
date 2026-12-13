@@ -5,6 +5,7 @@ import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.api.ApiInputException
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.notification.NotificationEventType
 import dev.orestegabo.sequo_api.domain.notification.NotificationWorkflowEvent
@@ -15,6 +16,7 @@ import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.order.OrderProductCategory
 import dev.orestegabo.sequo_api.domain.order.OrderRoute
 import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
+import dev.orestegabo.sequo_api.domain.relay.RelayOperatorAccess
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualRecord
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualRecordRepository
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutStatus
@@ -32,6 +34,7 @@ import jakarta.persistence.Version
 import java.time.Instant
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -214,6 +217,7 @@ class ReturnPersistenceService(
     @org.springframework.beans.factory.annotation.Qualifier("returnClock") private val clock: java.time.Clock,
     private val relayEligibility: dev.orestegabo.sequo_api.domain.relay.RelayOrderEligibilityService,
     private val relayAvailability: dev.orestegabo.sequo_api.domain.relay.RelayAvailabilityService,
+    private val relayAccess: RelayOperatorAccess,
     private val merchantPayouts: MerchantPayoutAccrualRecordRepository,
     private val entityManager: jakarta.persistence.EntityManager,
     private val references: PublicReferenceRegistry? = null,
@@ -434,8 +438,9 @@ class ReturnPersistenceService(
     }
 
     @Transactional(rollbackFor = [Exception::class])
-    fun recordRelayDropoff(command: PersistedRelayDropoffCommand): PersistedReturnResult =
+    fun recordRelayDropoff(command: PersistedRelayDropoffCommand, operator: Authentication? = null): PersistedReturnResult =
         withExisting(command.returnId) { record ->
+            operator?.let { relayAccess.requireCurrentOperator(it, command.relayPointId) }
             val intent = custodyIntent(command.relayPointId, Sha256ReturnPinHasher().hash(command.rawReturnPin), command.metadata)
             replay(record, "RELAY_DROPOFF", intent)?.let { return@withExisting it }
             // Preserve supported legacy deposits without fabricating their missing actor/history.
@@ -451,7 +456,7 @@ class ReturnPersistenceService(
             val now = clock.instant()
             if (now.isBefore(record.createdAt)) return@withExisting rejected("invalid_custody_time", "Drop-off cannot precede the return request.")
             domain.recordRelayDropoff(RelayDropoffCommand(record.toDomain(), command.relayPointId, command.rawReturnPin, now))
-                .persist(record, now) { audit(it, "RELAY_DROPOFF", command.operatorId, now, command.idempotencyKey, intent, command.metadata) }
+                .persist(record, now) { audit(it, "RELAY_DROPOFF", operator?.name ?: command.operatorId, now, command.idempotencyKey, intent, command.metadata) }
         }
 
     @Transactional(rollbackFor = [Exception::class])
@@ -938,7 +943,7 @@ private fun storedCustodyHistory(json: String): List<StoredReturnCustodyEvent> {
         }
     } catch (_: Exception) {
         // Jackson errors can contain the original input. Never expose stored custody data in an API error.
-        throw IllegalArgumentException(RETURN_HISTORY_REVIEW_MESSAGE)
+        throw ApiInputException(RETURN_HISTORY_REVIEW_MESSAGE)
     }
 }
 

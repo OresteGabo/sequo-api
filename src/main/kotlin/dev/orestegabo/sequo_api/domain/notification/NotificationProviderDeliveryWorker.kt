@@ -15,10 +15,15 @@ data class NotificationProviderDeliveryWorkerResult(
 class NotificationProviderDeliveryWorker(
     private val providerDeliveryService: NotificationProviderDeliveryServiceContract,
 ) {
-    fun dispatchReady(limit: Int = 50, now: Instant = Instant.now()): NotificationProviderDeliveryWorkerResult {
+    fun dispatchReady(limit: Int = 50, now: Instant? = null): NotificationProviderDeliveryWorkerResult {
         require(limit in 1..200) { "limit must be between 1 and 200." }
-        val ready = providerDeliveryService.listReady(limit, now)
-        val processed = ready.mapNotNull { providerDeliveryService.send(it.deliveryId, now) }
+        val ready = providerDeliveryService.listReady(limit, now ?: Instant.now())
+        val processed = buildList<NotificationProviderDeliveryResult> {
+            for (delivery in ready) {
+                if (Thread.currentThread().isInterrupted) break
+                providerDeliveryService.send(delivery.deliveryId, now ?: Instant.now())?.let { add(it) }
+            }
+        }
 
         return NotificationProviderDeliveryWorkerResult(
             scannedDeliveries = ready.size,

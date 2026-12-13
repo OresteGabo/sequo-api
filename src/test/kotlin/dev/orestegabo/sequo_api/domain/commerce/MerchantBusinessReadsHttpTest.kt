@@ -306,6 +306,9 @@ class MerchantBusinessReadsHttpTest @Autowired constructor(
         assertTrue(get(payoutPath(second), second.owner.token).isEmpty())
         assertEquals(403, call("GET", payoutPath(first), second.owner.token).statusCode())
         val admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
+        val futureEvaluation = call("POST",
+            "/api/settlements/merchant-payouts/evaluate-eligible?evaluatedAt=${Instant.now().plusSeconds(3600)}", admin.token)
+        assertEquals(400, futureEvaluation.statusCode())
         val raw = get("/api/settlements/ledger?sourceType=OrderItem&sourceId=${sourceIds.first()}", admin.token, requireNoStore = false)
         assertTrue(raw.any { it["id"].asText() == foreignEntryId })
         val retained = raw.single { it["id"].asText() == ownLegacyEntryId }

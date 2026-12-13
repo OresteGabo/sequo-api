@@ -120,6 +120,13 @@ class DeliveryMissionServiceTest @Autowired constructor(
             actorId = "courier-idempotent",
             event = DeliveryMissionEvent.CourierPicksUpFromSeller,
             idempotencyKey = "pickup-idempotent-1",
+            proof = "pickup-proof",
+        )
+        val changedProof = service.transitionIdempotent(
+            missionId = mission.id,
+            actorId = "courier-idempotent",
+            event = DeliveryMissionEvent.CourierPicksUpFromSeller,
+            idempotencyKey = "pickup-idempotent-1",
             proof = "different-proof",
         )
         val conflict = service.transitionIdempotent(
@@ -134,6 +141,7 @@ class DeliveryMissionServiceTest @Autowired constructor(
         assertTrue(replay is DeliveryMissionServiceResult.Success)
         assertEquals(DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER, replay.mission.status)
         assertEquals("pickup-proof", repository.findById(mission.id).orElseThrow().pickupProofMetadata)
+        assertEquals("idempotency_key_conflict", (changedProof as DeliveryMissionServiceResult.Rejected).code)
         assertTrue(conflict is DeliveryMissionServiceResult.Rejected)
         assertEquals("idempotency_key_conflict", conflict.code)
     }

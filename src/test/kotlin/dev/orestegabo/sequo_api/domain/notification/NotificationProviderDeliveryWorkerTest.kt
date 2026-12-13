@@ -39,6 +39,31 @@ class NotificationProviderDeliveryWorkerTest {
         assertFailsWith<IllegalArgumentException> { worker.dispatchReady(limit = 201) }
     }
 
+    @Test
+    fun interruptionStopsTheBatchBeforeTheNextSend() {
+        val attempts = mutableListOf<String>()
+        val provider = object : NotificationProviderDeliveryServiceContract {
+            override fun listReady(limit: Int, now: Instant) = listOf(
+                result("first", NotificationDeliveryStatus.PENDING),
+                result("second", NotificationDeliveryStatus.PENDING),
+            )
+
+            override fun send(deliveryId: String, now: Instant): NotificationProviderDeliveryResult {
+                attempts += deliveryId
+                Thread.currentThread().interrupt()
+                return result(deliveryId, NotificationDeliveryStatus.FAILED_RETRYABLE)
+            }
+        }
+        val run = try {
+            NotificationProviderDeliveryWorker(provider).dispatchReady()
+        } finally {
+            Thread.interrupted()
+        }
+        assertEquals(2, run.scannedDeliveries)
+        assertEquals(listOf("first"), attempts)
+        assertEquals(listOf("first"), run.processedDeliveryIds)
+    }
+
     private fun result(deliveryId: String, status: NotificationDeliveryStatus): NotificationProviderDeliveryResult =
         NotificationProviderDeliveryResult(
             deliveryId = deliveryId,

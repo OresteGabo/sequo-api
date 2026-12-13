@@ -1,6 +1,8 @@
 package dev.orestegabo.sequo_api.domain.admin
 
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.ApiStatusException
+import dev.orestegabo.sequo_api.api.safeRequestMessage
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.catalog.*
 import dev.orestegabo.sequo_api.domain.commerce.*
@@ -108,17 +110,17 @@ class AdminCatalogMediaService(
     private fun change(id: String, actor: String, action: String, rawReason: String?, revision: Instant?, rawKey: String?, fields: List<String>, mutation: (ProductRecord) -> Unit): AdminCatalogMediaDto {
         val user = users.findById(actor).orElse(null)
         if (user == null || !user.active || !user.status.canAuthenticate() || user.roles.none { it in RoleGroups.AdminOnly })
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "An active SEQUO administrator is required.")
+            throw ApiStatusException(HttpStatus.FORBIDDEN, "An active SEQUO administrator is required.")
         val reason = ApiInputPolicy.requiredShortText(rawReason.orEmpty(), "reason", 1000)
         val key = ApiInputPolicy.requiredIdempotencyKey(rawKey.orEmpty())
         requireNotNull(revision) { "Read the current server revision before changing product media." }
         val product = product(id, true)
         val intent = sha256((listOf(actor, product.id, action, reason, revision.toString()) + fields).joinToString("\u0000").toByteArray())
         changes.findByIdempotencyKey(key)?.let {
-            if (it.intentHash != intent) throw ResponseStatusException(HttpStatus.CONFLICT, "This retry key belongs to a different catalog change.")
+            if (it.intentHash != intent) throw ApiStatusException(HttpStatus.CONFLICT, "This retry key belongs to a different catalog change.")
             return detail(product)
         }
-        if (product.updatedAt != revision) throw ResponseStatusException(HttpStatus.CONFLICT, "The product changed. Refresh and review before trying again.")
+        if (product.updatedAt != revision) throw ApiStatusException(HttpStatus.CONFLICT, "The product changed. Refresh and review before trying again.")
         val before = state(product)
         mutation(product)
         product.updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS)
@@ -130,7 +132,7 @@ class AdminCatalogMediaService(
     private fun product(id: String, lock: Boolean): ProductRecord {
         val safe = ApiInputPolicy.requiredIdentifier(id, "productId")
         return (if (lock) products.lockForCustomization(safe) else products.findById(safe).orElse(null))
-            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Product was not found.")
+            ?: throw ApiStatusException(HttpStatus.NOT_FOUND, "Product was not found.")
     }
     private fun state(p: ProductRecord) = "status=${p.status};image=${p.imageUrl.orEmpty()};cameraVerified=${p.cameraVerified};capturedAt=${p.capturedAtLabel.orEmpty()}"
     private fun detail(p: ProductRecord): AdminCatalogMediaDto {
@@ -159,8 +161,8 @@ class AdminCatalogMediaController(private val service: AdminCatalogMediaService)
         .body(mapOf("code" to "catalog_media_conflict", "message" to "A concurrent catalog change used this retry identity. Refresh and review before trying again."))
     @ExceptionHandler(ResponseStatusException::class)
     fun rejected(error: ResponseStatusException): ResponseEntity<Map<String, String>> =
-        ResponseEntity.status(error.statusCode).cacheControl(CacheControl.noStore()).body(mapOf(
-            "code" to "catalog_media_rejected", "message" to (error.reason ?: "The catalog media request was refused.")))
+        ResponseEntity.status(error.statusCode).headers(error.headers).cacheControl(CacheControl.noStore()).body(mapOf(
+            "code" to "catalog_media_rejected", "message" to safeRequestMessage(error, "Could not complete the catalog media request.")))
     @GetMapping fun get(@PathVariable productId: String, authentication: Authentication?) = access(authentication) { service.get(productId) }
     @PostMapping("/photos") fun generic(@PathVariable productId: String, authentication: Authentication?, @RequestBody request: AdminCatalogMediaRequest) =
         access(authentication) { service.generic(productId, request, requireNotNull(authentication).name) }

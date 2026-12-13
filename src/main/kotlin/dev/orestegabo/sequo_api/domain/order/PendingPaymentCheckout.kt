@@ -1,7 +1,11 @@
 package dev.orestegabo.sequo_api.domain.order
 
+import dev.orestegabo.sequo_api.domain.operations.ScheduledJob
+
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.api.ApiStatusException
+import dev.orestegabo.sequo_api.config.ApiRequestContext
 import dev.orestegabo.sequo_api.domain.payment.PaymentProviderId
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationResult
 import dev.orestegabo.sequo_api.domain.payment.PaymentWebhookAcceptedEvent
@@ -32,6 +36,8 @@ import dev.orestegabo.sequo_api.domain.auth.User
 import java.time.Instant
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.jpa.repository.JpaRepository
+import org.slf4j.LoggerFactory
+import org.springframework.http.HttpStatus
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
@@ -117,32 +123,81 @@ class PendingPaymentCheckoutService(
     private val entityManager: jakarta.persistence.EntityManager,
 ) {
     private val objectMapper = ObjectMapper()
+    private val logger = LoggerFactory.getLogger(javaClass)
 
-    @Transactional
+    @Transactional(rollbackFor = [Exception::class])
     fun recordAwaitingWebhook(
         request: OrderProcessingRequest,
         result: OrderProcessingResult.AwaitingPaymentValidation,
         createdAt: Instant = Instant.now(),
     ) {
-        val existing = pendingCheckouts.findById(request.checkoutId).orElse(null)
-        if (existing != null) {
-            require(existing.customerId == request.customerId) { "Pending checkout customer mismatch." }
-            require(existing.paymentProvider == request.paymentProvider.value) { "Pending checkout provider mismatch." }
-            require(existing.paymentReference == request.paymentReference) { "Pending checkout payment reference mismatch." }
-            require(existing.amountCfa == result.pricing.totalCfa) { "Pending checkout amount mismatch." }
-            return
-        }
-
-        recordCartCheckout(request, result.pricing, PendingPaymentCheckoutStatus.AWAITING_WEBHOOK, createdAt)
+        recordLegacySubmission(request, result, createdAt)
     }
 
+    @Transactional(readOnly = true)
+    fun replayLegacySubmission(request: OrderProcessingRequest): OrderProcessingResult? {
+        val existing = pendingCheckouts.findById(request.checkoutId).orElse(null)
+        if (existing == null) {
+            // Older paid orders may predate the durable checkout snapshot.
+            if (orders.findByCheckoutId(request.checkoutId) != null) throw checkoutConflict("missing_checkout_snapshot")
+            return null
+        }
+        if (existing.customerId != request.customerId || objectMapper.readPendingRequest(existing.requestPayload) != request) {
+            throw checkoutConflict("checkout_intent_mismatch")
+        }
+        val pricing = objectMapper.readPricingSnapshot(existing.pricingPayload)
+        return when (existing.status) {
+            PendingPaymentCheckoutStatus.AWAITING_WEBHOOK -> OrderProcessingResult.AwaitingPaymentValidation(
+                pricing, PaymentValidationResult.pending("Payment is still awaiting confirmation."), emptyList(),
+            )
+            PendingPaymentCheckoutStatus.COMPLETED -> request.toAcceptedForFulfillment(
+                pricing, existing.providerReference ?: existing.paymentReference,
+            )
+            PendingPaymentCheckoutStatus.FAILED, PendingPaymentCheckoutStatus.CANCELLED -> OrderProcessingResult.Rejected(
+                OrderRejectionReason("payment_not_validated", "Payment was not validated for this checkout."), emptyList(),
+            )
+        }
+    }
+
+    @Transactional(rollbackFor = [Exception::class])
+    fun recordLegacySubmission(
+        request: OrderProcessingRequest,
+        result: OrderProcessingResult,
+        now: Instant = Instant.now(),
+    ): OrderProcessingResult {
+        replayLegacySubmission(request)?.let { return it }
+        when (result) {
+            is OrderProcessingResult.AwaitingPaymentValidation ->
+                recordCartCheckout(request, result.pricing, PendingPaymentCheckoutStatus.AWAITING_WEBHOOK, now)
+            is OrderProcessingResult.AcceptedForFulfillment -> {
+                val reference = result.order.payment.providerReference?.takeIf { it.isNotBlank() }
+                    ?: throw checkoutConflict("missing_provider_reference")
+                val checkout = recordCartCheckout(request, result.order.pricing, PendingPaymentCheckoutStatus.COMPLETED, now)
+                if (!claimProviderTransaction(request.paymentProvider.value, reference, checkout.checkoutId, "legacy:${checkout.checkoutId}")) {
+                    throw checkoutConflict("provider_transaction_already_used")
+                }
+                checkout.providerReference = reference
+                fulfillmentPersistence.persistAcceptedOrder(request, result, now)
+            }
+            is OrderProcessingResult.Rejected -> Unit
+        }
+        return result
+    }
+
+    private fun checkoutConflict(reason: String): ApiStatusException {
+        logger.atWarn().addKeyValue("reason", reason).addKeyValue("requestId", ApiRequestContext.currentId())
+            .log("Legacy checkout could not be recorded")
+        return ApiStatusException(HttpStatus.CONFLICT, "This checkout is already in use or the payment could not be confirmed.")
+    }
+
+    @Transactional(rollbackFor = [Exception::class])
     internal fun recordCartCheckout(
         request: OrderProcessingRequest,
         pricing: OrderPricingSnapshot,
         status: PendingPaymentCheckoutStatus,
         now: Instant = Instant.now(),
     ): PendingPaymentCheckoutRecord =
-        pendingCheckouts.save(PendingPaymentCheckoutRecord(
+        PendingPaymentCheckoutRecord(
             checkoutId = request.checkoutId,
             customerId = request.customerId,
             paymentProvider = request.paymentProvider.value,
@@ -155,7 +210,7 @@ class PendingPaymentCheckoutService(
             updatedAt = now,
             completedAt = now.takeUnless { status == PendingPaymentCheckoutStatus.AWAITING_WEBHOOK },
             welcomeCreditAppliedCfa = pricing.welcomeCreditAppliedCfa,
-        ))
+        ).also(entityManager::persist)
 
     @Transactional(propagation = Propagation.REQUIRES_NEW, rollbackFor = [Exception::class])
     fun reconcile(event: PaymentWebhookAcceptedEvent, readyBefore: Instant? = null): PaymentReconciliationResult {
@@ -242,17 +297,8 @@ class PendingPaymentCheckoutService(
         }
 
         event.providerReference?.takeIf { it.isNotBlank() }?.let { reference ->
-            val claimId = paymentTransactionClaimId(event.provider.value, reference)
-            val existing = claims.findById(claimId).orElse(null)
-            if ((existing != null && existing.checkoutId != pending.checkoutId) || claims.paidReferenceExistsElsewhere(
-                    event.provider.value, reference, pending.checkoutId))
+            if (!claimProviderTransaction(event.provider.value, reference, pending.checkoutId, event.eventId)) {
                 return PaymentReconciliationResult.ReviewRequired("provider_transaction_reference_already_used")
-            if (existing == null) {
-                // Unique provider/reference constraint serializes competing checkouts. A racing loser
-                // rolls back; its durable receipt becomes ERROR and a verified retry sees the winner.
-                entityManager.persist(PaymentTransactionClaimRecord(claimId, event.provider.value, reference,
-                    pending.checkoutId, firstEventId = event.eventId, claimedAt = Instant.now()))
-                entityManager.flush()
             }
         }
 
@@ -270,6 +316,20 @@ class PendingPaymentCheckoutService(
 
         return PaymentReconciliationResult.Fulfilled(fulfilled)
     }
+
+    private fun claimProviderTransaction(provider: String, reference: String, checkoutId: String, sourceId: String): Boolean {
+        val claimId = paymentTransactionClaimId(provider, reference)
+        val existing = claims.findById(claimId).orElse(null)
+        if ((existing != null && existing.checkoutId != checkoutId) || claims.paidReferenceExistsElsewhere(provider, reference, checkoutId)) {
+            return false
+        }
+        if (existing == null) {
+            // The provider/reference uniqueness constraint also covers two transactions that both found no earlier claim.
+            entityManager.persist(PaymentTransactionClaimRecord(claimId, provider, reference, checkoutId,
+                firstEventId = sourceId, claimedAt = Instant.now()))
+        }
+        return true
+    }
 }
 
 @Component
@@ -278,6 +338,8 @@ class PaymentWebhookReconciliationListener(
     private val failureRecorder: PaymentReconciliationFailureRecorder,
     private val receipts: PaymentWebhookEventRepository,
 ) {
+    private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("payment-reconciliation")
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     fun onPaymentWebhookAccepted(event: PaymentWebhookAcceptedEvent) = reconcileSafely(event)
 
@@ -285,23 +347,40 @@ class PaymentWebhookReconciliationListener(
         initialDelayString = "\${sequo.payments.reconciliation.fixed-delay-ms:30000}",
         fixedDelayString = "\${sequo.payments.reconciliation.fixed-delay-ms:30000}",
     )
-    fun recoverVerifiedReceipts() = recoverVerifiedReceipts(Instant.now())
+    fun recoverVerifiedReceipts() = scheduledJob.run { recoverVerifiedReceipts(Instant.now()) }
 
     internal fun recoverVerifiedReceipts(at: Instant) {
         // Give the after-commit listener time to run. The locked recheck also skips a receipt
         // another worker recently attempted, even if both workers selected it.
         val readyBefore = at.minusSeconds(30)
-        receipts.findReadyForReconciliation(readyBefore, PageRequest.of(0, 32)).forEach {
-            reconcileSafely(it.toAcceptedEvent(), readyBefore)
+        for (receipt in receipts.findReadyForReconciliation(readyBefore, PageRequest.of(0, 32))) {
+            if (Thread.currentThread().isInterrupted) break
+            reconcileSafely(receipt.toAcceptedEvent(), readyBefore)
         }
     }
 
     private fun reconcileSafely(event: PaymentWebhookAcceptedEvent, readyBefore: Instant? = null) {
+        val receiptRef = paymentTransactionClaimId(event.provider.value, event.eventId)
         try {
-            pendingPaymentCheckouts.reconcile(event, readyBefore)
-        } catch (_: Exception) {
+            val result = pendingPaymentCheckouts.reconcile(event, readyBefore)
+            if (result is PaymentReconciliationResult.ReviewRequired) {
+                logger.atWarn().addKeyValue("provider", event.provider.value).addKeyValue("reason", result.reason)
+                    .addKeyValue("receiptRef", receiptRef).addKeyValue("requestId", ApiRequestContext.currentId())
+                    .log("Payment reconciliation requires review")
+            }
+        } catch (failure: Exception) {
             // Keep the durable verified receipt available for retry without exposing payment evidence.
-            failureRecorder.record(event)
+            logger.atWarn().addKeyValue("provider", event.provider.value).addKeyValue("errorType", failure.javaClass.simpleName)
+                .addKeyValue("receiptRef", receiptRef).addKeyValue("requestId", ApiRequestContext.currentId())
+                .log("Payment reconciliation failed")
+            try {
+                failureRecorder.record(event)
+            } catch (recordingFailure: Exception) {
+                logger.atError().addKeyValue("provider", event.provider.value)
+                    .addKeyValue("receiptRef", receiptRef)
+                    .addKeyValue("errorType", recordingFailure.javaClass.simpleName)
+                    .log("Could not record payment reconciliation failure")
+            }
         }
     }
 }

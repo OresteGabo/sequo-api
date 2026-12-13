@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.localfixture
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.auth.*
+import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
@@ -41,8 +42,10 @@ class LocalOperationalFixtureHttpTest @Autowired constructor(private val jdbc: J
         assertTrue(call("/seed", null, "{}").statusCode() in listOf(401, 403))
         assertEquals(404, call("/seed", token, "{}", origin = null).statusCode())
         assertEquals(404, call("/seed", token, "{}", forwarded = true).statusCode())
-        val forged = jwt.generateAccessToken(UserSession("other-fixture", null, AuthProvider.EMAIL, setOf(RoleCode.SUPER_ADMIN)))
-        assertEquals(404, call("/seed", forged, "{}").statusCode())
+        val otherAdmin = jwt.generateAccessToken(UserSession("other-fixture", null, AuthProvider.EMAIL, setOf(RoleCode.SUPER_ADMIN)))
+        assertEquals(403, call("/seed", otherAdmin, "{}").statusCode())
+        jdbc.ensureActiveFixtureActor("other-fixture", RoleCode.SUPER_ADMIN)
+        assertEquals(404, call("/seed", otherAdmin, "{}").statusCode())
         assertEquals(400, call("/seed", token, "{\"amountCfa\":1}").statusCode())
         val first = call("/seed", token, "{}")
         assertEquals(200, first.statusCode(), first.body())

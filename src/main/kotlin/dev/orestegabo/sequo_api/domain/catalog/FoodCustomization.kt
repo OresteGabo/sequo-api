@@ -1,5 +1,11 @@
 package dev.orestegabo.sequo_api.domain.catalog
 
+import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.requireApiInput
+
+internal const val MAX_CUSTOMIZATION_GROUPS = 20
+internal const val MAX_CUSTOMIZATION_OPTIONS_PER_GROUP = 50
+
 enum class FoodCustomizationGroupType {
     RequiredSingleChoice,
     OptionalSingleChoice,
@@ -62,6 +68,17 @@ data class FoodCustomizationSelection(
 ) {
     init {
         require(groupId.isNotBlank()) { "group id is required." }
+    }
+}
+
+internal fun List<FoodCustomizationSelection>.validatedCustomizationSelections(): List<FoodCustomizationSelection> {
+    requireApiInput(size <= MAX_CUSTOMIZATION_GROUPS) { "Too many option groups." }
+    return map { selection ->
+        requireApiInput(selection.optionIds.size <= MAX_CUSTOMIZATION_OPTIONS_PER_GROUP) { "Too many options in an option group." }
+        FoodCustomizationSelection(
+            ApiInputPolicy.requiredIdentifier(selection.groupId, "groupId"),
+            selection.optionIds.map { ApiInputPolicy.requiredIdentifier(it, "optionId") }.toSet(),
+        )
     }
 }
 

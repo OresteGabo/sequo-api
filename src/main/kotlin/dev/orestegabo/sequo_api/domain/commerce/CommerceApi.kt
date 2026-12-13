@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.api.ApiErrorResponse
+import dev.orestegabo.sequo_api.api.requireApiInput
+import dev.orestegabo.sequo_api.api.safeRequestMessage
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
@@ -25,6 +27,7 @@ import dev.orestegabo.sequo_api.domain.catalog.CatalogUnavailabilityCode
 import dev.orestegabo.sequo_api.domain.catalog.ProductMediaModerationStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductMediaSource
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
+import dev.orestegabo.sequo_api.domain.catalog.validatedCustomizationSelections
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CATALOG_CAPTURE_AGE_SECONDS
 import dev.orestegabo.sequo_api.domain.catalog.MAX_PUBLIC_JPEG_BYTES
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
@@ -84,6 +87,8 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.format.DateTimeParseException
 import java.util.UUID
+
+private const val MaxCartLines = 100
 
 @Entity
 @Table(name = "catalog_categories")
@@ -284,6 +289,7 @@ interface CatalogPromotionRepository : JpaRepository<CatalogPromotionRecord, Str
 }
 
 interface CustomerCartItemRepository : JpaRepository<CustomerCartItemRecord, String> {
+    fun countByUserId(userId: String): Long
     fun findByUserIdOrderByUpdatedAtDesc(userId: String): List<CustomerCartItemRecord>
     fun findByUserIdOrderByCreatedAtDescIdAsc(userId: String): List<CustomerCartItemRecord>
     fun findByUserIdAndSavedForLaterFalseOrderByCreatedAtDescIdAsc(userId: String): List<CustomerCartItemRecord>
@@ -663,14 +669,14 @@ class CommerceService(
 
     @Transactional(readOnly = true)
     fun listMerchants(category: String?, subcategory: String?, area: String?, sort: String?): List<MerchantStorefrontDto> {
-        val sortMode = sort?.lowercase()
+        val sortMode = sort?.lowercase() ?: "delivery"
+        requireApiInput(sortMode in setOf("delivery", "fastest", "rating")) { "sort must be delivery, fastest, or rating." }
         val filtered = home(category, subcategory).merchants.filter { merchant ->
             area == null || merchant.area?.contains(area, ignoreCase = true) == true || merchant.name.contains(area, ignoreCase = true)
         }
         return when (sortMode) {
             "fastest" -> filtered.sortedBy { it.eta?.filter(Char::isDigit)?.toIntOrNull() ?: Int.MAX_VALUE }
             "rating" -> filtered.sortedByDescending { it.rating?.toDoubleOrNull() ?: 0.0 }
-            "delivery" -> filtered.sortedBy { it.distanceKm ?: Double.MAX_VALUE }
             else -> filtered.sortedBy { it.distanceKm ?: Double.MAX_VALUE }
         }
     }
@@ -839,7 +845,7 @@ class CommerceService(
             require(merchants.existsById(it)) { "merchantId does not reference an existing merchant." }
         }
         val price = request.basePriceCfa
-        require(price == null || price >= 0) { "basePriceCfa must be non-negative." }
+        requireApiInput(price == null || price >= 0) { "basePriceCfa must be non-negative." }
         request.originalPriceCfa?.let { require(it >= 0) { "originalPriceCfa must be non-negative." } }
         request.bargainFloorCfa?.let { require(it >= 0) { "bargainFloorCfa must be non-negative." } }
         request.unitDeliveryWeightGrams?.let { require(it > 0) { "unitDeliveryWeightGrams must be positive." } }
@@ -938,7 +944,7 @@ class CommerceService(
         request.subcategory?.let { product.subcategory = ApiInputPolicy.optionalShortText(it, "subcategory", 128) }
         request.detail?.let { product.detail = ApiInputPolicy.optionalLongText(it, "detail", 500) }
         request.basePriceCfa?.let {
-            require(it >= 0) { "basePriceCfa must be non-negative." }
+            requireApiInput(it >= 0) { "basePriceCfa must be non-negative." }
             product.basePriceCfa = it
         }
         request.optionHint?.let { product.optionHint = ApiInputPolicy.optionalShortText(it, "optionHint", 240) }
@@ -1246,13 +1252,17 @@ class CommerceService(
                 platformCommerce.quoteCustomizations(product.id, QuoteProductCustomizationsRequest(selections), checkStoreAvailability = false)
                     .takeIf { it.unitPriceCfa.toLong() * item.quantity <= Int.MAX_VALUE }
             } catch (error: IllegalArgumentException) {
-                unavailableReason = error.message
                 availabilityIssue = error as? CatalogPurchaseUnavailable
+                unavailableReason = availabilityIssue?.publicMessage
+                    ?: safeRequestMessage(error, "Review the options for this product and try again.")
                 null
             }
             val negotiated = item.bargainingThreadId?.takeIf { price != null }?.let { id ->
                 try { bargaining.acceptedPrice(userId, product, id) }
-                catch (error: IllegalArgumentException) { unavailableReason = error.message; null }
+                catch (error: IllegalArgumentException) {
+                    unavailableReason = safeRequestMessage(error, "This negotiated price is unavailable. Review the offer and try again.")
+                    null
+                }
             }
             val available = price != null && (item.bargainingThreadId == null || negotiated != null)
             val basePrice = if (negotiated != null && price != null)
@@ -1288,43 +1298,49 @@ class CommerceService(
 
     @Transactional
     fun putCartItem(userId: String, request: UpsertCartItemRequest): CommerceCartDto {
-        require(users.lockCheckoutOwner(userId)?.active == true) { "Customer account is unavailable." }
         val productId = ApiInputPolicy.requiredIdentifier(request.productId, "productId")
-        require(request.quantity in 1..99) { "quantity must be between 1 and 99." }
-        val product = requireNotNull(products.lockForCustomization(productId)) { "Product is unavailable." }
+        requireApiInput(request.quantity in 1..99) { "quantity must be between 1 and 99." }
+        val bargainingThreadId = request.bargainingThreadId?.let { ApiInputPolicy.requiredIdentifier(it, "bargainingThreadId") }
         val preparationNote = normalizeFoodPreparationNote(request.preparationNote)
-        product.requirePreparationNotesAllowed(preparationNote)
-        val selections = request.selections.orEmpty().sortedBy { it.groupId }
+        val selections = request.selections.orEmpty().validatedCustomizationSelections().sortedBy { it.groupId }
             .map { it.copy(optionIds = it.optionIds.toSortedSet()) }
+        require(users.lockCheckoutOwner(userId)?.active == true) { "Customer account is unavailable." }
+        val product = requireNotNull(products.lockForCustomization(productId)) { "Product is unavailable." }
+        product.requirePreparationNotesAllowed(preparationNote)
         val price = platformCommerce.quoteCustomizations(productId, QuoteProductCustomizationsRequest(selections))
-        request.bargainingThreadId?.let { bargaining.acceptedPrice(userId, product, it) }
+        bargainingThreadId?.let { bargaining.acceptedPrice(userId, product, it) }
         require(price.unitPriceCfa.toLong() * request.quantity <= Int.MAX_VALUE) { "Cart line total is too large." }
         val json = cartSelectionsMapper.writeValueAsString(selections)
         val configurationIdentity = when {
-            preparationNote != null -> cartSelectionsMapper.writeValueAsString(listOf(selections, request.bargainingThreadId, preparationNote))
-            request.bargainingThreadId != null -> cartSelectionsMapper.writeValueAsString(listOf(selections, request.bargainingThreadId))
+            preparationNote != null -> cartSelectionsMapper.writeValueAsString(listOf(selections, bargainingThreadId, preparationNote))
+            bargainingThreadId != null -> cartSelectionsMapper.writeValueAsString(listOf(selections, bargainingThreadId))
             else -> json
         }
-        val configurationKey = if (selections.isEmpty() && request.bargainingThreadId == null && preparationNote == null) "" else
+        val configurationKey = if (selections.isEmpty() && bargainingThreadId == null && preparationNote == null) "" else
             MessageDigest.getInstance("SHA-256").digest(configurationIdentity.toByteArray()).toHexString()
 
-        cartItems.findByUserIdAndProductIdAndConfigurationKey(userId, productId, configurationKey)?.also {
-            it.quantity = request.quantity
-            it.bargainingThreadId = request.bargainingThreadId
-            it.savedForLater = false
-            it.updatedAt = Instant.now()
-        } ?: cartItems.save(
-            CustomerCartItemRecord(
+        val existing = cartItems.findByUserIdAndProductIdAndConfigurationKey(userId, productId, configurationKey)
+        if (existing != null) {
+            existing.quantity = request.quantity
+            existing.bargainingThreadId = bargainingThreadId
+            existing.savedForLater = false
+            existing.updatedAt = Instant.now()
+        } else {
+            // The account row lock serializes new lines, including different configurations of one product.
+            requireApiInput(cartItems.countByUserId(userId) < MaxCartLines) {
+                "Your basket and saved items are full. Remove an item to add another."
+            }
+            cartItems.save(CustomerCartItemRecord(
                 id = UUID.randomUUID().toString(),
                 userId = userId,
                 productId = productId,
                 quantity = request.quantity,
                 configurationKey = configurationKey,
                 selectionsJson = json,
-                bargainingThreadId = request.bargainingThreadId,
+                bargainingThreadId = bargainingThreadId,
                 preparationNote = preparationNote,
-            )
-        )
+            ))
+        }
         return cart(userId)
     }
 
@@ -1350,7 +1366,7 @@ class CommerceService(
 
     @Transactional
     fun setCartItemsSavedForLater(userId: String, itemIds: List<String?>, savedForLater: Boolean): CommerceCartDto {
-        require(itemIds.isNotEmpty()) { "At least one cart item is required." }
+        requireApiInput(itemIds.size in 1..MaxCartLines) { "Select between 1 and $MaxCartLines cart items." }
         val safeItemIds = itemIds.map { ApiInputPolicy.requiredIdentifier(it.orEmpty(), "itemId") }.toSet()
         require(users.lockCheckoutOwner(userId)?.active == true) { "Customer account is unavailable." }
         val items = cartItems.findByUserIdAndIdIn(userId, safeItemIds)

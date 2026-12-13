@@ -57,24 +57,49 @@ class StartupSecurityChecksTest {
     }
 
     @Test
-    fun productionProfileCanBypassStrictnessWithExplicitDevelopmentAllowance() {
-        val findings = StartupSecurityChecks.unsafeProductionFindings(
-            secureSettings(
-                activeProfiles = setOf("prod"),
-                allowDevDefaults = true,
-                jwtSecret = "sequo_compose_dev_secret_key_2026_change_before_prod",
-                notificationTokenEncryptionSecret = "sequo_compose_notification_token_secret_2026_change_before_prod",
-                googleClientId = "google_docker_dev_client_id",
-                facebookAppId = "facebook_docker_dev_app_id",
-                appleClientId = "apple_docker_dev_client_id",
-                datasourceUrl = "jdbc:h2:mem:sequodb",
-                datasourcePassword = "sequo_dev_password",
-                hibernateDdlAuto = "update",
-                h2ConsoleEnabled = true,
+    fun deployedProfilesRejectDevelopmentDefaultsEvenWithDockerActive() {
+        for (profile in listOf("prod", "production", "stage", "staging", "demo")) {
+            val findings = StartupSecurityChecks.unsafeProductionFindings(
+                secureSettings(
+                    activeProfiles = setOf(profile, "docker"),
+                    allowDevDefaults = true,
+                    jwtSecret = "sequo_compose_dev_secret_key_2026_change_before_prod",
+                    h2ConsoleEnabled = true,
+                )
             )
-        )
 
-        assertTrue(findings.isEmpty())
+            assertTrue(findings.any { it.contains("sequo.security.allow-dev-defaults") }, profile)
+            assertTrue(findings.any { it.contains("sequo.auth.jwt.secret") }, profile)
+            assertTrue(findings.any { it.contains("spring.h2.console.enabled") }, profile)
+        }
+    }
+
+    @Test
+    fun productionProfileRejectsDebugAndWebDiagnosticOverrides() {
+        val findings = StartupSecurityChecks.unsafeProductionFindings(secureSettings().copy(
+            debugMode = true,
+            traceMode = true,
+            publicErrorDetails = true,
+            actuatorWebExposure = setOf("health", "env", "*"),
+            actuatorHealthDetailsExposed = true,
+            actuatorHealthComponentsExposed = true,
+        ))
+
+        assertTrue(findings.any { it.contains("debug and trace") })
+        assertTrue(findings.any { it.contains("spring.web.error") })
+        assertTrue(findings.any { it.contains("management.endpoints.web.exposure.include") })
+        assertTrue(findings.any { it.contains("management.endpoint.health.show-details") })
+        assertTrue(findings.any { it.contains("management.endpoint.health.show-components") })
+    }
+
+    @Test
+    fun productionProfileRefusesMissingDatabaseCredentials() {
+        val findings = StartupSecurityChecks.unsafeProductionFindings(secureSettings().copy(
+            datasourceUsername = "",
+            datasourcePassword = null,
+        ))
+
+        assertTrue(findings.any { it.contains("spring.datasource.username and spring.datasource.password") })
     }
 
     @Test
@@ -232,7 +257,7 @@ class StartupSecurityChecksTest {
             activeProfiles = setOf("local"), adminCodeEncryptionSecret = null,
         )).isEmpty())
         assertTrue(StartupSecurityChecks.unsafeProductionFindings(secureSettings(
-            activeProfiles = setOf("prod"), allowDevDefaults = true,
+            activeProfiles = setOf("docker"), allowDevDefaults = true,
             adminCodeEncryptionSecret = "sequo_admin_auth_code_secret_2026_change_before_prod",
         )).isEmpty())
     }

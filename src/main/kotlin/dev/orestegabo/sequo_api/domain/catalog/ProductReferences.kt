@@ -1,5 +1,8 @@
 package dev.orestegabo.sequo_api.domain.catalog
 
+import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.requireApiInput
+import dev.orestegabo.sequo_api.api.safeRequestMessage
 import jakarta.persistence.*
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Modifying
@@ -8,6 +11,7 @@ import java.security.MessageDigest
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.*
+import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import java.text.Normalizer
 
@@ -28,6 +32,7 @@ class ProductReferenceRecord(
 data class ProductReferenceDto(val id: String, val name: String, val category: String, val aliases: List<String>, val essential: Boolean = false)
 interface ProductReferenceRepository : JpaRepository<ProductReferenceRecord, String> {
     fun findByEssentialTrueOrderByCategoryAscNameAsc(): List<ProductReferenceRecord>
+    fun findByCanonicalReferenceIdIsNull(): List<ProductReferenceRecord>
     @Modifying
     @Query(value = "INSERT INTO catalog_product_references(id,name,category,aliases,essential) VALUES (:id,:name,:category,'',FALSE) ON CONFLICT DO NOTHING", nativeQuery = true)
     fun insertIfMissing(id: String, name: String, category: String): Int
@@ -63,9 +68,10 @@ class ProductReferenceService(private val repository: ProductReferenceRepository
     private val postgres by lazy { dataSource.connection.use { it.metaData.databaseProductName == "PostgreSQL" } }
     @Transactional(readOnly = true)
     fun suggestions(query: String, limit: Int): List<ProductReferenceDto> {
-        require(query.length <= 180) { "q must be at most 180 characters." }
-        require(limit in 1..12) { "limit must be between 1 and 12." }
-        return suggestProductReferences(repository.findAll().filter { it.canonicalReferenceId == null }.map { it.dto() }, query, limit)
+        requireApiInput(limit in 1..12) { "limit must be between 1 and 12." }
+        val term = ApiInputPolicy.optionalShortText(query, "q", 180) ?: return emptyList()
+        if (normalizeProductName(term).length < 2) return emptyList()
+        return suggestProductReferences(repository.findByCanonicalReferenceIdIsNull().map { it.dto() }, term, limit)
     }
     @Transactional(readOnly = true)
     fun essentials(): List<ProductReferenceDto> = repository.findByEssentialTrueOrderByCategoryAscNameAsc().map { it.dto() }
@@ -123,5 +129,8 @@ class ProductReferenceController(private val service: ProductReferenceService) {
     @GetMapping
     fun suggestions(@RequestParam(defaultValue = "") q: String, @RequestParam(defaultValue = "6") limit: Int): ResponseEntity<Any> =
         try { ResponseEntity.ok(service.suggestions(q, limit)) }
-        catch (invalid: IllegalArgumentException) { ResponseEntity.badRequest().body(mapOf("message" to invalid.message)) }
+        catch (invalid: IllegalArgumentException) {
+            ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+                .body(mapOf("message" to safeRequestMessage(invalid, "Check the product search and try again.")))
+        }
 }

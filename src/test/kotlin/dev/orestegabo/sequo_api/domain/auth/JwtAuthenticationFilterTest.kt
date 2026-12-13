@@ -41,8 +41,9 @@ class JwtAuthenticationFilterTest {
             merchantScopeIds = setOf("merchant-for-courier"),
             sessionId = "refresh-session-1",
         )
-        `when`(accountAccess.allows(session)).thenReturn(true)
         val tokens = jwtService.generateTokens(session)
+        val parsed = assertNotNull(jwtService.parseAccessToken(tokens.accessToken))
+        `when`(accountAccess.allows(parsed)).thenReturn(true)
         val request = MockHttpServletRequest().apply {
             addHeader("Authorization", "Bearer ${tokens.accessToken}")
         }

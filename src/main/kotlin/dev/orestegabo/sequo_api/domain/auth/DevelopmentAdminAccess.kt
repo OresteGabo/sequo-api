@@ -8,10 +8,10 @@ import org.springframework.http.ResponseEntity
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
-import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestMethod
 import org.springframework.web.bind.annotation.RestController
 import java.net.URI
 
@@ -147,7 +147,8 @@ class DevelopmentAdminAccessController(
     data class AccessResponse(val enabled: Boolean, val mode: String?)
     data class SessionRequest(val deviceId: String? = null, val deviceLabel: String? = null, val browserInfo: String? = null)
 
-    @GetMapping("/development-access")
+    // The local Relay page uses POST so the browser sends its actual Origin through the same-origin proxy.
+    @RequestMapping("/development-access", method = [RequestMethod.GET, RequestMethod.POST])
     fun access(request: HttpServletRequest): ResponseEntity<AccessResponse> {
         val enabled = policy.allows(request)
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())

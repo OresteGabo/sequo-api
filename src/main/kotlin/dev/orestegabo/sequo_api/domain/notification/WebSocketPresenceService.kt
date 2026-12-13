@@ -13,8 +13,8 @@ data class WebSocketPresenceSnapshot(
 )
 
 @Service
-class WebSocketPresenceService {
-    private val states = ConcurrentHashMap<PresenceKey, MutableMap<String, SessionPresence>>()
+class WebSocketPresenceService(private val sessionAccess: RealtimeSessionAccess) {
+    private val states = ConcurrentHashMap<PresenceKey, Map<String, SessionPresence>>()
 
     fun connected(
         userId: String,
@@ -24,8 +24,9 @@ class WebSocketPresenceService {
     ): WebSocketPresenceSnapshot {
         validate(userId, sessionId)
         val key = PresenceKey(userId, appFamily)
-        val sessions = states.computeIfAbsent(key) { mutableMapOf() }
-        sessions[sessionId] = SessionPresence(connectedAt = connectedAt)
+        val sessions = states.compute(key) { _, current ->
+            current.orEmpty() + (sessionId to SessionPresence(connectedAt = connectedAt))
+        }.orEmpty()
         return key.toSnapshot(sessions)
     }
 
@@ -37,15 +38,16 @@ class WebSocketPresenceService {
     ): WebSocketPresenceSnapshot {
         validate(userId, sessionId)
         val key = PresenceKey(userId, appFamily)
-        val sessions = states[key] ?: return key.toSnapshot(emptyMap(), lastDisconnectedAt = disconnectedAt)
-        sessions.remove(sessionId)
-        if (sessions.isEmpty()) states.remove(key)
+        val sessions = states.computeIfPresent(key) { _, current ->
+            (current - sessionId).takeIf { it.isNotEmpty() }
+        }.orEmpty()
         return key.toSnapshot(sessions, lastDisconnectedAt = disconnectedAt)
     }
 
-    fun activeSessionCount(userId: String, appFamily: NotificationAppFamily): Int {
+    fun activeSessionCount(userId: String, appFamily: NotificationAppFamily, now: Instant = Instant.now()): Int {
         require(userId.isNotBlank()) { "userId cannot be blank." }
-        return states[PresenceKey(userId, appFamily)]?.size ?: 0
+        val sessions = states[PresenceKey(userId, appFamily)].orEmpty()
+        return sessions.keys.count { sessionAccess.isAllowed(it, now) }
     }
 
     private fun validate(userId: String, sessionId: String) {

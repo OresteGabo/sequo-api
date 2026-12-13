@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.order
 
 import dev.orestegabo.sequo_api.support.persistentJson
 import dev.orestegabo.sequo_api.support.assertPersistentJsonEquals
+import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
 import dev.orestegabo.sequo.reference.HumanReference
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import com.fasterxml.jackson.databind.JsonNode
@@ -12,6 +13,8 @@ import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceProductRepository
+import dev.orestegabo.sequo_api.domain.commerce.CustomerCartItemRecord
+import dev.orestegabo.sequo_api.domain.commerce.CustomerCartItemRepository
 import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRecord
 import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRepository
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
@@ -74,6 +77,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
     private val users: UserRepository,
     private val jwt: JwtService,
     private val products: CommerceProductRepository,
+    private val cartItems: CustomerCartItemRepository,
     private val merchants: CommerceMerchantRepository,
     private val storefronts: MerchantStorefrontRepository,
     private val addresses: CustomerAddressRepository,
@@ -273,8 +277,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         val fixture = fixture()
         val product = products.findById(fixture.productId).orElseThrow()
         val merchantId = requireNotNull(product.merchantId)
-        val merchant = jwt.generateAccessToken(UserSession("measure-seller-${fixture.userId}", null,
-            AuthProvider.EMAIL, setOf(RoleCode.MERCHANT_OWNER), setOf(merchantId)))
+        val merchant = fixtureToken("measure-seller-${fixture.userId}", RoleCode.MERCHANT_OWNER, merchantId)
         val response = call("PUT", "/api/merchant/catalog/products/${product.id}/customizations?merchantId=$merchantId", merchant,
             """{"groups":[{"name":"Weight","type":"MEASURE","unit":"KG","minChoices":1,"maxChoices":1,"options":[{"name":"0.5 kg","measureAmount":"0.5"}]}]}""")
         assertEquals(200, response.statusCode(), response.body())
@@ -325,8 +328,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         val shirt = "demo-v1-essentiels-91"
         val pack = "demo-v1-essentiels-92"
         val measure = "demo-v1-essentiels-93"
-        val vendor = jwt.generateAccessToken(UserSession("selling-options-owner", null, AuthProvider.EMAIL,
-            setOf(RoleCode.MERCHANT_OWNER), setOf(shop)))
+        val vendor = fixtureToken("selling-options-owner", RoleCode.MERCHANT_OWNER, shop)
         merchants.saveAndFlush(MerchantRecord(id = shop, name = "[TEST] Selling options shop"))
         for ((id, category, price) in listOf(Triple(shirt, "fashion", 5000), Triple(pack, "general", 900), Triple(measure, "grocery", 1003))) {
             products.saveAndFlush(ProductRecord(id = id, merchantId = shop, name = "[TEST] $id", category = category,
@@ -531,8 +533,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         products.saveAndFlush(ProductRecord(id = product, merchantId = shop, name = "[TEST] Fixture offer", category = "general",
             kind = CatalogProductKind.GenericSealedItem, basePriceCfa = 2000, imageUrl = "https://fixture.invalid/test.jpg",
             bargainingEnabled = true, bargainFloorCfa = 1500))
-        val vendor = jwt.generateAccessToken(UserSession("availability-fixture-owner", null, AuthProvider.EMAIL,
-            setOf(RoleCode.MERCHANT_OWNER), setOf(shop)))
+        val vendor = fixtureToken("availability-fixture-owner", RoleCode.MERCHANT_OWNER, shop)
         val productPath = "/api/merchant/catalog/products/$product"
         val public = "/api/catalog/products/$product"
         val optionsPath = "$productPath/customizations?merchantId=$shop"
@@ -662,8 +663,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         val customer = fixture()
         val shop = "demo-v1-shop-bistro"
         val meal = "demo-v1-bistro-91"
-        val vendor = jwt.generateAccessToken(UserSession("food-preparation-owner", null, AuthProvider.EMAIL,
-            setOf(RoleCode.MERCHANT_OWNER), setOf(shop)))
+        val vendor = fixtureToken("food-preparation-owner", RoleCode.MERCHANT_OWNER, shop)
         merchants.saveAndFlush(MerchantRecord(id = shop, name = "[TEST] Preparation shop"))
         products.saveAndFlush(ProductRecord(id = meal, merchantId = shop, name = "[TEST] Meal", category = "food",
             kind = CatalogProductKind.SellerSpecific, basePriceCfa = 1800))
@@ -798,8 +798,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
             Triple("PREPARATION", "Extras", "Sauce"),
         )
         part.path("lines").forEach { assertEquals(expectedPacking, paidOptionLabels(it)) }
-        val otherVendor = jwt.generateAccessToken(UserSession("other-food-shop-owner", null, AuthProvider.EMAIL,
-            setOf(RoleCode.MERCHANT_OWNER), setOf("other-food-shop")))
+        val otherVendor = fixtureToken("other-food-shop-owner", RoleCode.MERCHANT_OWNER, "other-food-shop")
         val partPath = "/api/merchant/sub-orders/$partId?merchantId=$shop"
         assertEquals(403, call("GET", partPath, otherVendor).statusCode())
         assertEquals(404, call("GET", "/api/orders/$orderId", otherCustomer.token).statusCode())
@@ -923,14 +922,10 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
     fun paidBasketReachesScopedMerchantPreparationAndDispatchWithQuantitiesAndReplaySafeActions() {
         val fixture = fixture()
         val merchantId = requireNotNull(products.findById(fixture.productId).orElseThrow().merchantId)
-        val merchant = jwt.generateAccessToken(UserSession(
-            "preparer-${fixture.userId}", null, AuthProvider.EMAIL, setOf(RoleCode.MERCHANT_OWNER), setOf(merchantId),
-        ))
+        val merchant = fixtureToken("preparer-${fixture.userId}", RoleCode.MERCHANT_OWNER, merchantId)
         val otherFixture = fixture()
         val otherMerchantId = requireNotNull(products.findById(otherFixture.productId).orElseThrow().merchantId)
-        val otherMerchant = jwt.generateAccessToken(UserSession(
-            "other-preparer", null, AuthProvider.EMAIL, setOf(RoleCode.MERCHANT_STAFF), setOf(otherMerchantId),
-        ))
+        val otherMerchant = fixtureToken("other-preparer", RoleCode.MERCHANT_STAFF, otherMerchantId)
         val foodId = "food-${fixture.userId}"
         products.save(ProductRecord(
             id = foodId, merchantId = merchantId, name = "Rice plate", category = "food", basePriceCfa = 1500,
@@ -987,7 +982,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         assertEquals(400, call("POST", "$actionPath/mark-packed", merchant, """{"merchantId":"$merchantId","packageCount":3}""").statusCode())
         val sla = read("GET", "$actionPath/sla?merchantId=$merchantId", merchant)
         assertEquals(queued["packingDueAt"], sla["packingDueAt"])
-        val admin = jwt.generateAccessToken(UserSession("fixture-operations", null, AuthProvider.EMAIL, setOf(RoleCode.ADMIN)))
+        val admin = fixtureToken("fixture-operations", RoleCode.ADMIN)
         assertEquals(canonicalMerchant(ready), canonicalMerchant(read("GET", actionPath, admin)))
         assertEquals(403, call("POST", "/api/delivery/missions/dispatch-ready", merchant).statusCode())
         val dispatched = call("POST", "/api/delivery/missions/dispatch-ready", admin)
@@ -1442,7 +1437,6 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         waiting.updatedAt = requireNotNull(waiting.assignedAt)
         deliveryMissions.saveAndFlush(waiting)
         assertEquals(200, call("POST", "/api/delivery/missions/$missionId/offer", journey.admin).statusCode())
-        val offerTime = deliveryMissions.findById(missionId).orElseThrow().updatedAt
         val queuePath = "/api/rider/missions?summary=true"
 
         fun expireAt(evaluatedAt: Instant): JsonNode {
@@ -1451,11 +1445,17 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
             assertEquals(200, response.statusCode(), "Expiry response code: ${json.readTree(response.body()).path("code").asText()}")
             return json.readTree(response.body())
         }
-        assertTrue(expireAt(offerTime.plusSeconds(60)).none { it["id"].asText() == missionId })
+        val future = call("POST", "/api/delivery/missions/expire-stale", journey.admin,
+            """{"evaluatedAt":"${Instant.now().plusSeconds(1200)}"}""")
+        assertEquals(400, future.statusCode())
+        assertTrue(expireAt(Instant.now()).none { it["id"].asText() == missionId })
         assertTrue(read("GET", queuePath, journey.rider).any {
             it["id"].asText() == missionId && it["status"].asText() == "OFFERED_TO_COURIER"
         })
-        assertTrue(expireAt(offerTime.plusSeconds(20 * 60L)).any { it["id"].asText() == missionId })
+        val agedOffer = deliveryMissions.findById(missionId).orElseThrow()
+        agedOffer.updatedAt = Instant.now().minusSeconds(1201)
+        deliveryMissions.saveAndFlush(agedOffer)
+        assertTrue(expireAt(Instant.now()).any { it["id"].asText() == missionId })
         val expiredQueueEntry = read("GET", queuePath, journey.rider).single { it["id"].asText() == missionId }
         assertEquals("PROBLEM_REPORTED", expiredQueueEntry["status"].asText())
         assertTrue(expiredQueueEntry["homeDestination"].isNull)
@@ -2867,7 +2867,8 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         assertEquals("READY", original["credentialState"].asText())
         assertTrue(original["numericCode"].asText().matches(Regex("[0-9]{6}")))
         assertEquals(original, read("GET", path, journey.customer.token).single())
-        for (token in listOf(fixture().token, journey.admin, site.operator)) assertEquals(404, call("GET", path, token).statusCode())
+        assertEquals(404, call("GET", path, fixture().token).statusCode())
+        for (token in listOf(journey.admin, site.operator)) assertEquals(403, call("GET", path, token).statusCode())
         val rows = original["qrModules"].map { it.asText() }; val size = rows.size
         val pixels = IntArray(size * size) { if (rows[it / size][it % size] == '1') 0xff000000.toInt() else 0xffffffff.toInt() }
         val bitmap = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(com.google.zxing.RGBLuminanceSource(size, size, pixels)))
@@ -3327,6 +3328,37 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
     }
 
     @Test
+    fun boundsNewCartLinesAndBatchSelectionsWhileExistingItemsRemainEditable() {
+        val customer = fixture()
+        val other = fixture()
+        val cart = read("GET", "/api/cart", customer.token)
+        val existingId = cart["items"].single()["id"].asText()
+        val excessiveGroups = json.writeValueAsString(mapOf("selections" to List(21) { index ->
+            mapOf("groupId" to "group-$index", "optionIds" to emptyList<String>())
+        }))
+        val invalidQuote = call("POST", "/api/catalog/products/${customer.productId}/customizations/quote", body = excessiveGroups)
+        assertEquals(400, invalidQuote.statusCode(), invalidQuote.body())
+        assertTrue(invalidQuote.body().contains("Too many option groups."))
+
+        cartItems.saveAllAndFlush(List(99) { index ->
+            CustomerCartItemRecord(UUID.randomUUID().toString(), customer.userId, customer.productId,
+                quantity = 1, configurationKey = "fixture-$index", savedForLater = true)
+        })
+        val excessiveBatch = json.writeValueAsString(mapOf("itemIds" to List(101) { existingId }, "savedForLater" to true))
+        val batch = call("PUT", "/api/cart/items/saved-for-later", customer.token, excessiveBatch)
+        assertEquals(400, batch.statusCode(), batch.body())
+        assertFalse(cartItems.findById(existingId).orElseThrow().savedForLater)
+
+        val denied = call("PUT", "/api/cart/items", customer.token, """{"productId":"${other.productId}","quantity":1}""")
+        assertEquals(400, denied.statusCode(), denied.body())
+        assertTrue(denied.body().contains("Your basket and saved items are full."))
+        val edited = call("PUT", "/api/cart/items", customer.token, """{"productId":"${customer.productId}","quantity":3}""")
+        assertEquals(200, edited.statusCode(), edited.body())
+        assertEquals(100L, cartItems.countByUserId(customer.userId))
+        assertEquals(3, cartItems.findById(existingId).orElseThrow().quantity)
+    }
+
+    @Test
     fun mixedCartExplainsRestrictionsAndCanStageEitherDeliveryAtomically() {
         val customer = fixture()
         val site = relayFixture()
@@ -3396,10 +3428,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         val secondProductOwner = fixture()
         val secondProduct = products.findById(secondProductOwner.productId).orElseThrow()
         val secondMerchantId = requireNotNull(secondProduct.merchantId)
-        val seller = jwt.generateAccessToken(UserSession(
-            "saved-cart-seller-${customer.userId}", null, AuthProvider.EMAIL,
-            setOf(RoleCode.MERCHANT_OWNER), setOf(secondMerchantId),
-        ))
+        val seller = fixtureToken("saved-cart-seller-${customer.userId}", RoleCode.MERCHANT_OWNER, secondMerchantId)
         val customizations = call(
             "PUT", "/api/merchant/catalog/products/${secondProduct.id}/customizations?merchantId=$secondMerchantId", seller,
             """{"groups":[{"name":"Size","type":"SIZE","minChoices":1,"maxChoices":1,"options":[{"name":"M","priceDeltaCfa":500}]}]}""",
@@ -3471,6 +3500,11 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
     }
 
     private data class Fixture(val userId: String, val token: String, val productId: String, val addressId: String)
+
+    private fun fixtureToken(id: String, role: RoleCode, merchantId: String? = null): String {
+        jdbc.ensureActiveFixtureActor(id, role)
+        return jwt.generateAccessToken(UserSession(id, null, AuthProvider.EMAIL, setOf(role), setOfNotNull(merchantId)))
+    }
 
     private fun fixture(): Fixture {
         val suffix = UUID.randomUUID().toString()

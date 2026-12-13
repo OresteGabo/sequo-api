@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.order
 
+import dev.orestegabo.sequo_api.api.ApiInputException
+import dev.orestegabo.sequo_api.domain.commerce.CommerceProductRepository
 import dev.orestegabo.sequo_api.domain.payment.MoovAfricaPaymentMethod
 import dev.orestegabo.sequo_api.domain.payment.PaymentProcessor
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationRequest
@@ -8,11 +10,36 @@ import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
 import dev.orestegabo.sequo_api.domain.payment.SequoPaymentProviders
 import dev.orestegabo.sequo_api.domain.payment.YasTogoPaymentMethod
 import dev.orestegabo.sequo_api.domain.pricing.DeliveryPricingService
+import dev.orestegabo.sequo_api.domain.testaccess.TEST_ORDER_REFERENCE
+import org.mockito.Mockito
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class OrderProcessingTest {
+
+    @Test
+    fun legacyOrderValidatesItsInputBeforeLookingUpProductsOrPayments() {
+        val products = Mockito.mock(CommerceProductRepository::class.java)
+        val controller = OrderController(
+            paymentProcessorReturning { error("Payment should follow validation.") },
+            DeliveryPricingService(),
+            Mockito.mock(OrderFulfillmentPersistenceService::class.java),
+            Mockito.mock(PendingPaymentCheckoutService::class.java),
+            Mockito.mock(CustomerPickupConfirmationService::class.java),
+            products,
+        )
+        val request = sampleRequest(OrderServiceLevel.Regular)
+        val invalid = listOf(
+            request.copy(lines = List(101) { sampleLine() }),
+            request.copy(lines = listOf(sampleLine().copy(productName = "x".repeat(256)))),
+            request.copy(deliveryDistanceKm = Double.NaN),
+            request.copy(paymentReference = TEST_ORDER_REFERENCE + request.checkoutId),
+        )
+        invalid.forEach { assertFailsWith<ApiInputException> { controller.processOrder(request.customerId, it) } }
+        Mockito.verifyNoInteractions(products)
+    }
 
     @Test
     fun regularOrderRunsSharedFlowAndKeepsStandardDeliveryPricing() {

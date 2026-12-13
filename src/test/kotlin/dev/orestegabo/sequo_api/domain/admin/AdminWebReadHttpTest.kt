@@ -1,6 +1,8 @@
 package dev.orestegabo.sequo_api.domain.admin
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
+import org.springframework.jdbc.core.JdbcTemplate
 import dev.orestegabo.sequo_api.domain.auth.AuthProvider
 import dev.orestegabo.sequo_api.domain.auth.JwtService
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
@@ -37,6 +39,7 @@ import org.springframework.boot.test.web.server.LocalServerPort
 )
 class AdminWebReadHttpTest @Autowired constructor(
     private val jwt: JwtService,
+    private val jdbc: JdbcTemplate,
     private val returns: ReturnRequestRecordRepository,
     private val references: PublicReferenceRegistry,
     private val users: UserRepository,
@@ -75,7 +78,7 @@ class AdminWebReadHttpTest @Autowired constructor(
                 createdAt = early.plusSeconds(index + 1L))
         })
         val oldMerchant = merchants.saveAndFlush(MerchantRecord("directory-old", ownerUserId = oldUser.id,
-            name = "Older Market", createdAt = early))
+            name = "Older Market! O'Neil_Stand", createdAt = early))
         merchants.saveAllAndFlush(List(51) { index ->
             MerchantRecord("directory-later-$index", name = "Later market $index", createdAt = early.plusSeconds(index + 1L))
         })
@@ -102,11 +105,13 @@ class AdminWebReadHttpTest @Autowired constructor(
         }
         assertTrue(search("users", "old_jose", "&role=SUPER_ADMIN")["items"].isEmpty)
         assertTrue(search("users", "later-%")["items"].isEmpty)
-        for (query in listOf("older market", merchantRef, userRef)) {
+        for (query in listOf("older market", "market! O'Neil_", merchantRef, userRef)) {
             assertEquals(merchantRef, search("merchants", query)["items"].single()["publicReference"].asText())
         }
+        assertTrue(search("merchants", "older_market")["items"].isEmpty)
         assertTrue(mapper.readTree(get("/api/admin/web/users", owner).body()).isArray)
         assertEquals(400, get("/api/admin/web/users/search?page=-1", owner).statusCode())
+        assertEquals(400, get("/api/admin/web/merchants/search?page=1001", owner).statusCode())
     }
 
     @Test
@@ -140,7 +145,11 @@ class AdminWebReadHttpTest @Autowired constructor(
         assertEquals(setOf("id", "orderId", "status", "requestedRefundCfa", "relayPointId", "updatedAt", "publicReference", "orderReference", "relayReference"), row.fieldNames().asSequence().toSet())
     }
 
-    private fun session(role: RoleCode) = UserSession("fixture-$role", null, AuthProvider.EMAIL, setOf(role))
+    private fun session(role: RoleCode): UserSession {
+        val id = "fixture-$role"
+        jdbc.ensureActiveFixtureActor(id, role)
+        return UserSession(id, null, AuthProvider.EMAIL, setOf(role))
+    }
 
     private fun get(path: String, token: String? = null): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI.create("http://localhost:$port$path"))

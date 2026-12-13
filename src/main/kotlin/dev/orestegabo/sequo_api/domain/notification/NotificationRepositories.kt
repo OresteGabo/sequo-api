@@ -112,6 +112,10 @@ interface NotificationDeliveryRepository : JpaRepository<NotificationDelivery, S
 
 interface NotificationOutboxRepository : JpaRepository<NotificationOutbox, String> {
     fun findByEventId(eventId: String): NotificationOutbox?
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select event from NotificationOutbox event where event.eventId = :eventId")
+    fun lockByEventId(eventId: String): NotificationOutbox?
     fun countByStatusIn(statuses: Collection<NotificationOutboxStatus>): Long
     fun findTop20ByStatusInOrderByUpdatedAtAsc(statuses: Collection<NotificationOutboxStatus>): List<NotificationOutbox>
 

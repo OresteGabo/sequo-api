@@ -36,14 +36,14 @@ docker compose ps
 docker compose logs -f api
 ```
 
-Default production bindings expose the API publicly while keeping database/admin tools local:
+Default production bindings serve public requests through the TLS reverse proxy and publish the containers on host loopback:
 
 | Service | URL |
 | --- | --- |
 | Public API | `https://api.sequoservice.com` |
 | Public API health | `https://api.sequoservice.com/actuator/health` |
-| Direct API bind | `http://0.0.0.0:8080` / `http://vps-d4bc6ae7.vps.ovh.net:8080` |
-| Direct API readiness | `http://vps-d4bc6ae7.vps.ovh.net:8080/actuator/health/readiness` |
+| API from host | `http://127.0.0.1:8080` |
+| API readiness from host | `http://127.0.0.1:8080/actuator/health/readiness` |
 | PostgreSQL from host | `127.0.0.1:5432` |
 | PostgreSQL from API container | `postgres:5432` |
 | Adminer, optional | `http://127.0.0.1:8081` |
@@ -52,7 +52,7 @@ Put a TLS reverse proxy in front of the API for public traffic. See `DEPLOYMENT.
 
 ## Local Compose Runtime
 
-For local development, set these values in `.env` if you want to keep using known development placeholders:
+For local development, set these values in `.env` if you use development placeholders. For device testing, set `SEQUO_API_BIND` to the local development machine’s private network address explicitly.
 
 ```dotenv
 SPRING_PROFILES_ACTIVE=docker
@@ -130,7 +130,7 @@ Important variables:
 | Variable | Purpose |
 | --- | --- |
 | `SEQUO_API_PORT` | Host port mapped to the API container. |
-| `SEQUO_API_BIND` | Host interface for the API. Defaults to `0.0.0.0` for direct mobile testing. |
+| `SEQUO_API_BIND` | Host interface for the API. Defaults to `127.0.0.1`. |
 | `SEQUO_POSTGRES_PORT` | Host port mapped to PostgreSQL. Defaults to `5432`; use `5433` locally to avoid colliding with host PostgreSQL. |
 | `SEQUO_ADMINER_PORT` | Host port mapped to optional Adminer database UI. |
 | `POSTGRES_DB` | Local database name. |
@@ -155,13 +155,14 @@ docker build -t sequo-api:local .
 Run the built image manually against an existing PostgreSQL instance:
 
 ```bash
-docker run --rm -p 8080:8080 \
-  -e SPRING_PROFILES_ACTIVE=prod \
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e SPRING_PROFILES_ACTIVE=docker \
+  -e SEQUO_ALLOW_DEV_DEFAULTS=true \
   -e SPRING_DATASOURCE_URL=jdbc:postgresql://host.docker.internal:5432/sequo \
   -e SPRING_DATASOURCE_USERNAME=sequo \
   -e SPRING_DATASOURCE_PASSWORD=sequo_dev_password \
-  -e JWT_SECRET=replace_this_with_a_strong_local_secret \
-  -e NOTIFICATION_TOKEN_ENCRYPTION_SECRET=replace_this_with_a_strong_local_secret \
+  -e JWT_SECRET=replace_this_with_a_32_character_local_secret \
+  -e NOTIFICATION_TOKEN_ENCRYPTION_SECRET=replace_this_with_a_distinct_32_character_local_secret \
   sequo-api:local
 ```
 

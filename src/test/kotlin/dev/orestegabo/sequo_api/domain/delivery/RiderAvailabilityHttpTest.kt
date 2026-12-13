@@ -769,6 +769,9 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         assertEquals(collected["pickupAt"], read(call("POST", pickupPath, renewed, currentProof))["pickupAt"])
         val legacyProof = currentProof - "expectedAssignmentAt" - "receivedPackageCount"
         assertEquals(collected["pickupAt"], read(call("POST", legacyPickupPath, renewed, legacyProof))["pickupAt"])
+        assertRejected("idempotency_key_conflict", call("POST", pickupPath, renewed, currentProof + ("receivedPackageCount" to 3)))
+        assertRejected("idempotency_key_conflict", call("POST", legacyPickupPath, renewed,
+            legacyProof + ("expectedAssignmentAt" to firstAssignment["acceptedAt"].asText())))
         assertEquals(1, jdbc.queryForObject("select count(*) from delivery_mission_idempotency_keys where mission_id=?",
             Int::class.java, mission.id))
     }
@@ -830,6 +833,38 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         assertNull(missions.findById(missionId).orElseThrow().acceptedAt)
         val accepted = read(call("POST", "$path/accept", nextRider))
         assertStoredAcceptance(missionId, nextProfile.id, before.version + 1, nextRider, admin, accepted)
+    }
+
+    @Test
+    fun legacyRiderReadsUseTheSameClosedMissionPrivacyAsRiderDetail() {
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val other = user(RoleCode.COURIER).also { profile(it) }
+        val dispatcher = token(user(RoleCode.ADMIN))
+        val courier = profile(account)
+        val id = newPaidMission().id
+        val proof = "Fixture custody notes"
+        missions.findById(id).orElseThrow().let {
+            it.courierId = courier.id
+            it.status = DeliveryMissionRecordStatus.DELIVERED_TO_CUSTOMER
+            it.deliveredAt = Instant.now()
+            it.dropoffProofMetadata = proof
+            it.dropoffProofActorId = account.id
+            it.assignmentReason = "Fixture dispatch notes"
+            missions.saveAndFlush(it)
+        }
+
+        assertEquals(403, call("GET", "$operationsPath/$id", token(other)).statusCode())
+        val adminView = read(call("GET", "$operationsPath/$id", dispatcher))
+        assertEquals(proof, adminView["dropoffProofMetadata"].asText())
+        val listEntry = read(call("GET", "$operationsPath?status=DELIVERED_TO_CUSTOMER", rider))
+            .single { it["id"].asText() == id }
+        for (response in listOf(listEntry, read(call("GET", "$operationsPath/$id", rider)), read(call("GET", "$missionsPath/$id", rider)))) {
+            assertEquals("DELIVERED_TO_CUSTOMER", response["status"].asText())
+            for (field in listOf("dropoffProofMetadata", "dropoffProofActorId", "assignmentReason")) {
+                assertFalse(response.hasNonNull(field), "$field must be hidden on a closed rider mission")
+            }
+        }
     }
 
     @Test

@@ -253,6 +253,9 @@ class RelayParcelService(
                 it.actorUserId == command.actorUserId && command.parcel.relayPointId == command.relayPointId
         }
         if (existingEvent != null && command.parcel.status == RelayParcelStatus.PickedUp) {
+            if (existingEvent.id != command.eventId || command.pickupCode.usedAt != existingEvent.createdAt ||
+                (command.pickupCode.identityCheckRequired && !command.identityDocumentMatched) || !credentialMatches(command)
+            ) return relayRetryConflict(command.parcel.id, RelayCustodyEventType.RelayRelease)
             return RelayParcelServiceResult.Accepted(
                 RelayParcelAccepted(command.parcel, command.pickupCode, existingEvent)
             )

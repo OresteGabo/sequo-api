@@ -44,6 +44,9 @@ import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationOption
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationResult
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationService
+import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_GROUPS
+import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_OPTIONS_PER_GROUP
+import dev.orestegabo.sequo_api.domain.catalog.validatedCustomizationSelections
 import dev.orestegabo.sequo_api.domain.referral.customerSignupReferralId
 import dev.orestegabo.sequo_api.domain.store.MerchantStoreService
 import org.springframework.transaction.annotation.Isolation
@@ -741,7 +744,7 @@ class PlatformCommerceService(
             requireNotNull(products.lockMerchantProduct(safeId, merchantId)) { "Product does not belong to the authenticated merchant." }
         }
         require(request.expectedRevision == null || request.expectedRevision >= 0) { "expectedRevision must be non-negative." }
-        require(request.groups.size <= 20) { "Too many option groups." }
+        require(request.groups.size <= MAX_CUSTOMIZATION_GROUPS) { "Too many option groups." }
         val existing = customizationGroups.findByProductIdInOrderBySortOrderAscIdAsc(listOf(safeId))
         val existingOptions = if (existing.isEmpty()) emptyMap() else customizationOptions
             .findByGroupIdInOrderBySortOrderAscIdAsc(existing.map { it.id }).groupBy { it.groupId }
@@ -791,7 +794,7 @@ class PlatformCommerceService(
             val singleVariant = type in setOf(ProductOptionType.SIZE, ProductOptionType.COLOR, ProductOptionType.MEASURE)
             val min = input.minChoices ?: if (singleVariant) 1 else 0
             val max = input.maxChoices ?: 1
-            require(input.options.size in 1..50 && min in 0..minOf(max, input.options.size) && max <= 50) {
+            require(input.options.size in 1..MAX_CUSTOMIZATION_OPTIONS_PER_GROUP && min in 0..minOf(max, input.options.size) && max <= MAX_CUSTOMIZATION_OPTIONS_PER_GROUP) {
                 "Invalid option group constraints."
             }
             if (singleVariant) require(min == 1 && max == 1) { "Choose exactly one size, color or measurement." }
@@ -1005,7 +1008,7 @@ class ProductCustomizationController(private val service: PlatformCommerceServic
 
     @PostMapping("/quote")
     fun quote(@PathVariable productId: String, @RequestBody request: QuoteProductCustomizationsRequest): ResponseEntity<Any> =
-        platformSafe { service.quoteCustomizations(productId, request) }
+        platformSafe { service.quoteCustomizations(productId, request.copy(selections = request.selections.validatedCustomizationSelections())) }
 
     @PutMapping
     fun replace(authentication: Authentication?, @PathVariable productId: String, @RequestBody request: ReplaceProductCustomizationsRequest): ResponseEntity<Any> =

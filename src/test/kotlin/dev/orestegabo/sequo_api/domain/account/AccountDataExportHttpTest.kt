@@ -298,6 +298,6 @@ class AccountDataExportHttpTest @Autowired constructor(private val jdbc: JdbcTem
     }
     @Test fun inactiveAccountCannotExportWithALegacyToken() {
         val own = account(); jdbc.update("update users set is_active=false where id=?", own.first)
-        assertEquals(401, call("data-export", own.second, emptyMap<String, Any>()).statusCode())
+        assertEquals(403, call("data-export", own.second, emptyMap<String, Any>()).statusCode())
     }
 }

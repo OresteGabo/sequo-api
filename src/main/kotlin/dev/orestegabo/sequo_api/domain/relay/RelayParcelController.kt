@@ -172,16 +172,18 @@ class RelayParcelController(
         authentication: Authentication?,
         @PathVariable parcelId: String,
         @RequestBody request: PickupCodeRequest,
-    ): ResponseEntity<Any> = parcelRequired(authentication, parcelId) {
+    ): ResponseEntity<Any> = parcelRequired(authentication, parcelId) { actor ->
         require(request.identityCheckRequired) { "Identity validation is required for relay pickup." }
-        service.createPickupCode(
-            parcelId = ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"),
-            codeId = ApiInputPolicy.requiredIdentifier(request.codeId, "codeId"),
-            rawNumericCode = ApiInputPolicy.requiredShortText(request.rawNumericCode, "rawNumericCode", 32),
-            rawQrNonce = ApiInputPolicy.optionalShortText(request.rawQrNonce, "rawQrNonce", 256),
-            identityCheckRequired = request.identityCheckRequired,
-            expiresAt = request.expiresAt,
-        ).toResponse(references)
+        operations.mutateAsCurrentOperator(ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"), actor) { parcel ->
+            service.createPickupCode(
+                parcelId = parcel.id,
+                codeId = ApiInputPolicy.requiredIdentifier(request.codeId, "codeId"),
+                rawNumericCode = ApiInputPolicy.requiredShortText(request.rawNumericCode, "rawNumericCode", 32),
+                rawQrNonce = ApiInputPolicy.optionalShortText(request.rawQrNonce, "rawQrNonce", 256),
+                identityCheckRequired = request.identityCheckRequired,
+                expiresAt = request.expiresAt,
+            ).toResponse(references)
+        }
     }
 
     @PostMapping("/{parcelId}/release")
@@ -190,11 +192,10 @@ class RelayParcelController(
         @PathVariable parcelId: String,
         @RequestBody request: ReleaseRequest,
     ): ResponseEntity<Any> = parcelRequired(authentication, parcelId) { authenticated ->
-        if (!access.permits(authenticated, request.relayPointId) || service.getParcel(parcelId)?.relayPointId != request.relayPointId) return@parcelRequired ResponseEntity.status(403).build()
         operations.release(
             parcelId = ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"),
             relayPointId = ApiInputPolicy.requiredIdentifier(request.relayPointId, "relayPointId"),
-            actorUserId = authenticated.name,
+            actor = authenticated,
             rawNumericCode = ApiInputPolicy.optionalShortText(request.rawNumericCode, "rawNumericCode", 32),
             rawQrNonce = ApiInputPolicy.optionalShortText(request.rawQrNonce, "rawQrNonce", 256),
             identityDocumentMatched = request.identityDocumentMatched,
@@ -209,13 +210,15 @@ class RelayParcelController(
         @PathVariable parcelId: String,
         @RequestBody request: ProblemRequest,
     ): ResponseEntity<Any> = parcelRequired(authentication, parcelId) { authenticated ->
-        service.reportProblem(
-            ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"),
-            authenticated.name,
-            ApiInputPolicy.requiredIdentifier(request.eventId, "eventId"),
-            ApiInputPolicy.requiredIdempotencyKey(request.idempotencyKey),
-            ApiInputPolicy.requiredLongText(request.metadata, "metadata"),
-        ).toResponse(references)
+        operations.mutateAsCurrentOperator(ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"), authenticated) { parcel ->
+            service.reportProblem(
+                parcel.id,
+                authenticated.name,
+                ApiInputPolicy.requiredIdentifier(request.eventId, "eventId"),
+                ApiInputPolicy.requiredIdempotencyKey(request.idempotencyKey),
+                ApiInputPolicy.requiredLongText(request.metadata, "metadata"),
+            ).toResponse(references)
+        }
     }
 
     @PostMapping("/{parcelId}/return-to-seller")
@@ -224,15 +227,14 @@ class RelayParcelController(
         @PathVariable parcelId: String,
         @RequestBody request: ReturnToSellerRequest,
     ): ResponseEntity<Any> = roleRequired(authentication, RoleGroups.AdminOnly) { authenticated ->
-        val returnedAt = request.returnedAt ?: Instant.now()
-        require(!returnedAt.isAfter(Instant.now())) { "returnedAt cannot be in the future." }
+        require(request.returnedAt?.isAfter(Instant.now()) != true) { "returnedAt cannot be in the future." }
         operations.returnToSeller(
             parcelId = ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"),
             actorUserId = authenticated.name,
             eventId = ApiInputPolicy.requiredIdentifier(request.eventId, "eventId"),
             idempotencyKey = ApiInputPolicy.requiredIdempotencyKey(request.idempotencyKey),
             metadata = ApiInputPolicy.requiredLongText(request.metadata, "metadata"),
-            returnedAt = returnedAt,
+            returnedAt = request.returnedAt,
         ).toResponse(references)
     }
 
@@ -274,13 +276,13 @@ class RelayParcelController(
         roleRequired(authentication, RoleGroups.RelayOperators) { actor ->
             val site = ApiInputPolicy.requiredIdentifier(request["relayPointId"].orEmpty(), "relayPointId")
             if (!access.permits(actor, site)) return@roleRequired ResponseEntity.status(403).build()
-            ResponseEntity.ok(service.evaluateDelayed(site, Instant.now()).map { toResponse(it, references) })
+            ResponseEntity.ok(service.evaluateDelayed(site, Instant.now(), actor).map { toResponse(it, references) })
         }
 
     @PostMapping("/{parcelId}/review")
     fun review(authentication: Authentication?, @PathVariable parcelId: String, @RequestBody request: ProblemRequest): ResponseEntity<Any> =
         parcelRequired(authentication, parcelId) { actor ->
-            operations.review(parcelId, actor.name, ApiInputPolicy.requiredIdentifier(request.eventId, "eventId"),
+            operations.review(ApiInputPolicy.requiredIdentifier(parcelId, "parcelId"), actor, ApiInputPolicy.requiredIdentifier(request.eventId, "eventId"),
                 ApiInputPolicy.requiredIdempotencyKey(request.idempotencyKey), ApiInputPolicy.requiredLongText(request.metadata, "metadata")).toResponse(references)
         }
 
@@ -314,7 +316,8 @@ private fun RelayParcelServiceResult.toResponse(references: PublicReferenceRegis
             eventId = value.event?.id,
         )
     )
-    is RelayParcelServiceResult.Rejected -> ResponseEntity.badRequest().body(RelayParcelController.ErrorResponse(rejection.code, rejection.message))
+    is RelayParcelServiceResult.Rejected -> ResponseEntity.status(if (rejection.code == "relay_retry_conflict") 409 else 400)
+        .body(RelayParcelController.ErrorResponse(rejection.code, rejection.message))
 }
 
 private fun toResponse(

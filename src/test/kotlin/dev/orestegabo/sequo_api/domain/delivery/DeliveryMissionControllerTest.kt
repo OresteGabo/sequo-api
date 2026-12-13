@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
+import dev.orestegabo.sequo_api.api.ApiInputException
+import dev.orestegabo.sequo_api.api.ApiStatusException
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.toGrantedAuthority
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
@@ -13,6 +15,7 @@ import java.time.Duration
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -192,6 +195,39 @@ class DeliveryMissionControllerTest @Autowired constructor(
         val pin = created.bodyAs<DeliveryPinSnapshot>()
         assertTrue(pinRepository.findById(pin.id).orElseThrow().pinHash.startsWith("sha256:"))
         assertEquals(HttpStatus.BAD_REQUEST, relayRejected.statusCode)
+    }
+
+    @Test
+    fun manualMissionRequiresTheMerchantSubOrderToBelongToItsOrder() {
+        val admin = auth("admin-manual-mission", RoleCode.ADMIN)
+        saveCustomerOrder("manual-order-first", "manual-customer-first")
+        saveCustomerOrder("manual-order-second", "manual-customer-second")
+        val subOrder = merchantFulfillment.create(CreateMerchantSubOrderCommand(
+            subOrderCode = "manual-sub-order", orderId = "manual-order-first", merchantId = "manual-merchant",
+            itemSubtotalCfa = 2_000, commissionCfa = 300, merchantNetCfa = 1_700,
+        ))
+        val command = CreateDeliveryMissionCommand(
+            deliveryCode = "manual-mission", orderId = "manual-order-first", merchantSubOrderId = subOrder.id,
+            deliveryMode = DeliveryMissionRecordMode.STANDARD,
+            destinationType = DeliveryMissionRecordDestination.CUSTOMER_ADDRESS,
+        )
+
+        val created = controller.create(admin, command)
+        assertEquals(HttpStatus.OK, created.statusCode)
+        val mission = created.bodyAs<DeliveryMissionSnapshot>()
+        assertEquals(subOrder.id, mission.merchantSubOrderId)
+        val replay = controller.create(admin, command)
+        assertEquals(mission.id, replay.bodyAs<DeliveryMissionSnapshot>().id)
+        assertEquals(HttpStatus.CONFLICT, assertFailsWith<ApiStatusException> {
+            controller.create(admin, command.copy(courierFeeCfa = 100))
+        }.statusCode)
+        assertEquals(HttpStatus.CONFLICT, assertFailsWith<ApiStatusException> {
+            controller.create(admin, command.copy(deliveryCode = "another-manual-mission"))
+        }.statusCode)
+        val error = assertFailsWith<ApiInputException> {
+            controller.create(admin, command.copy(deliveryCode = "unrelated-mission", orderId = "manual-order-second"))
+        }
+        assertEquals("The merchant sub-order does not belong to this order.", error.publicMessage)
     }
 
     @Test

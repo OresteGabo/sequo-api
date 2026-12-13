@@ -12,6 +12,7 @@ import jakarta.persistence.FetchType
 import jakarta.persistence.ForeignKey
 import jakarta.persistence.Id
 import jakarta.persistence.JoinColumn
+import jakarta.persistence.LockModeType
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
 import jakarta.persistence.Version
@@ -22,6 +23,7 @@ import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
 import java.time.Instant
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Lock
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -91,7 +93,8 @@ interface MerchantPayoutAccrualRecordRepository : JpaRepository<MerchantPayoutAc
         status: MerchantPayoutStatus,
     ): List<MerchantPayoutAccrualRecord>
     fun countByStatusIn(statuses: Collection<MerchantPayoutStatus>): Long
-    fun findByStatusAndPayoutEligibleAtLessThanEqualOrderByPayoutEligibleAtAsc(
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    fun findByStatusAndPayoutEligibleAtLessThanEqualOrderByPayoutEligibleAtAscIdAsc(
         status: MerchantPayoutStatus,
         evaluatedAt: Instant,
     ): List<MerchantPayoutAccrualRecord>
@@ -183,8 +186,8 @@ class SettlementPersistenceService(
 
     @Transactional
     fun evaluateEligible(evaluatedAt: Instant = Instant.now()): List<MerchantPayoutAccrual> =
-        payouts.findByStatusAndPayoutEligibleAtLessThanEqualOrderByPayoutEligibleAtAsc(MerchantPayoutStatus.Accrued, evaluatedAt)
-            .filter { !it.activeReturnHold && !it.activeDisputeHold }
+        payouts.findByStatusAndPayoutEligibleAtLessThanEqualOrderByPayoutEligibleAtAscIdAsc(MerchantPayoutStatus.Accrued, evaluatedAt)
+            .filter { it.status == MerchantPayoutStatus.Accrued && !it.activeReturnHold && !it.activeDisputeHold }
             .map { record ->
                 record.status = MerchantPayoutStatus.Eligible
                 record.updatedAt = evaluatedAt

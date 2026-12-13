@@ -162,6 +162,8 @@ class FirstShopPublicationHttpTest @Autowired constructor(
         assertEquals(canonical, home.path("merchants").single { it.path("id").asText() == shopId })
         assertEquals(publicProduct, home.path("products").single { it.path("id").asText() == productId })
         assertEquals(canonical, ok(call("GET", "/api/catalog/merchants?category=fashion&area=Tokoin")).single())
+        assertEquals(canonical, ok(call("GET", "/api/catalog/merchants?category=fashion&area=Tokoin&sort=RATING")).single())
+        assertEquals(400, call("GET", "/api/catalog/merchants?sort=unknown").statusCode())
         val firstPublished = ok(call("GET", readiness, next))
         assertEquals(canonical, firstPublished.path("storefront"))
         assertTrue(firstPublished.path("storefrontVisible").asBoolean())

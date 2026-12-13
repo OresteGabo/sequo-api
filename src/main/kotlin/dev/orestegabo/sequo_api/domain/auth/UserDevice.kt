@@ -13,6 +13,7 @@ import jakarta.persistence.JoinColumn
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
 import jakarta.persistence.UniqueConstraint
+import java.time.Duration
 import java.time.Instant
 
 @Entity
@@ -72,6 +73,14 @@ class UserDevice(
         require(refreshTokenHash.isNotBlank()) { "refreshTokenHash is required." }
     }
 }
+
+internal val ADMIN_WEB_SESSION_LIFETIME: Duration = Duration.ofHours(24)
+
+internal fun UserDevice.authenticationExpiresAt(): Instant =
+    if (appSource == AppSource.SEQUO_ADMIN) minOf(expiresAt, createdAt.plus(ADMIN_WEB_SESSION_LIFETIME)) else expiresAt
+
+internal fun UserDevice.isAuthenticationSessionActive(now: Instant): Boolean =
+    revokedAt == null && authenticationExpiresAt().isAfter(now)
 
 @Entity
 @Table(name = "auth_challenges")

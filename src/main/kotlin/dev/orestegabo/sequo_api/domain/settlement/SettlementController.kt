@@ -56,7 +56,7 @@ class SettlementController(
         authentication: Authentication?,
         @RequestParam(required = false) evaluatedAt: Instant?,
     ): ResponseEntity<Any> = authenticated(authentication, RoleGroups.AdminOnly) {
-        ResponseEntity.ok(service.evaluateEligible(evaluatedAt ?: Instant.now()).map { it.toResponse(references) })
+        ResponseEntity.ok(service.evaluateEligible(ApiInputPolicy.evaluationTime(evaluatedAt)).map { it.toResponse(references) })
     }
 
     private fun Authentication.canReadMerchantPayouts(merchantId: String): Boolean =

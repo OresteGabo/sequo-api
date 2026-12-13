@@ -123,8 +123,8 @@ class NotificationOutboxWorkerTest @Autowired constructor(
         val futureRetryIds = List(20) { index -> "worker-future-retry-$index" }
         for (id in futureRetryIds) {
             enqueue(id, now.minusSeconds(10))
-            outboxService.claim(id, "worker-a", now.minusSeconds(5))
-            outboxService.markFailed(id, "worker-a", now.minusSeconds(4))
+            val claimed = requireNotNull(outboxService.claim(id, "worker-a", now.minusSeconds(5)))
+            outboxService.markFailed(id, "worker-a", claimed.attemptCount, now.minusSeconds(4))
         }
         enqueue("worker-ready", now)
         assertEquals(listOf("worker-ready"), outboxService.listReady(now = now).map { it.eventId })

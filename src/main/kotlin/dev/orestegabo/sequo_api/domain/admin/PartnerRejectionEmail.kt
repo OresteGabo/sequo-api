@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.AdminEmailTransport
+import dev.orestegabo.sequo_api.domain.operations.ScheduledJob
 import jakarta.annotation.PreDestroy
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
@@ -12,7 +13,6 @@ import jakarta.persistence.Enumerated
 import jakarta.persistence.Id
 import jakarta.persistence.LockModeType
 import jakarta.persistence.Table
-import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Pageable
@@ -27,6 +27,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class PartnerRejectionEmailStatus { QUEUED, SENT, FAILED, NO_EMAIL, NOT_QUEUED }
@@ -175,23 +176,26 @@ class PartnerRejectionEmailWorker(
     private val outbox: PartnerRejectionEmailOutbox,
     private val mailer: PartnerRejectionMailer,
 ) {
-    private val logger = LoggerFactory.getLogger(javaClass)
     private val running = AtomicBoolean()
+    private val scheduledJob = ScheduledJob("partner-rejection-email")
     private val executor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "partner-rejection-email").apply { isDaemon = true }
     }
 
     @Scheduled(fixedDelay = 30_000)
     fun scheduledDelivery() {
-        if (!mailer.enabled || !running.compareAndSet(false, true)) return
-        executor.execute {
-            try {
-                deliverReady()
-            } catch (_: Exception) {
-                logger.warn("Partner rejection email queue processing did not finish.")
-            } finally {
-                running.set(false)
+        if (!mailer.enabled || executor.isShutdown || !running.compareAndSet(false, true)) return
+        try {
+            executor.execute {
+                try {
+                    scheduledJob.run { deliverReady() }
+                } finally {
+                    running.set(false)
+                }
             }
+        } catch (_: RejectedExecutionException) {
+            // The context can close between the earlier shutdown check and submission.
+            running.set(false)
         }
     }
 
@@ -203,6 +207,7 @@ class PartnerRejectionEmailWorker(
     fun deliverReady(clock: () -> Instant = Instant::now) {
         if (!mailer.enabled) return
         for (operationId in outbox.due(clock(), limit = 10)) {
+            if (Thread.currentThread().isInterrupted) break
             val claim = outbox.claim(operationId, clock()) ?: continue
             val sent = try {
                 mailer.send(claim)

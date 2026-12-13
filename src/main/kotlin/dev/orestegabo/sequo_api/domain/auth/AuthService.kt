@@ -90,23 +90,17 @@ class LoggingCrossDevicePushSender : CrossDevicePushSender {
 }
 
 interface PasskeyVerifier {
+    val configured: Boolean get() = true
     fun verifyRegistration(challenge: String, credentialPublicKey: String): Boolean
     fun verifyAssertion(challenge: String, identity: UserIdentity, assertion: PasskeyAssertion): Boolean
 }
 
 @Service
 class ExtensionPointPasskeyVerifier : PasskeyVerifier {
-    override fun verifyRegistration(challenge: String, credentialPublicKey: String): Boolean =
-        challenge.isNotBlank() && credentialPublicKey.isNotBlank()
-
-    override fun verifyAssertion(challenge: String, identity: UserIdentity, assertion: PasskeyAssertion): Boolean =
-        challenge.isNotBlank() &&
-            identity.provider == AuthProvider.PASSKEY &&
-            assertion.credentialId == identity.providerUserId &&
-            assertion.signature.isNotBlank() &&
-            assertion.clientDataJson.isNotBlank() &&
-            assertion.authenticatorData.isNotBlank() &&
-            assertion.signCount >= identity.signCount
+    // The extension point cannot establish a WebAuthn credential or verify a signature.
+    override val configured = false
+    override fun verifyRegistration(challenge: String, credentialPublicKey: String): Boolean = false
+    override fun verifyAssertion(challenge: String, identity: UserIdentity, assertion: PasskeyAssertion): Boolean = false
 }
 
 @Service
@@ -239,14 +233,13 @@ class AuthService(
     @Transactional
     fun verifyWhatsAppOtp(phoneNumber: String, code: String, device: DeviceBinding, referralCode: String? = null): AuthTokens? {
         val normalizedPhone = normalizePhone(phoneNumber)
-        val challenge = authChallengeRepository.findAll()
-            .asSequence()
-            .filter { it.purpose == AuthChallengePurpose.WHATSAPP_OTP && it.subject == normalizedPhone }
-            .filter { it.consumedAt == null && it.expiresAt.isAfter(Instant.now()) }
-            .maxByOrNull { it.createdAt }
-            ?: return null
+        val challenge = authChallengeRepository.findFirstByPurposeAndSubjectAndConsumedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(
+            AuthChallengePurpose.WHATSAPP_OTP, normalizedPhone, Instant.now(),
+        ) ?: return null
+        val now = Instant.now()
+        if (challenge.consumedAt != null || !challenge.expiresAt.isAfter(now)) return null
         if (!tokenService.matches(code.trim(), challenge.challengeHash)) return null
-        challenge.consumedAt = Instant.now()
+        challenge.consumedAt = now
         authChallengeRepository.save(challenge)
 
         val user = userRepository.findByPhoneNumber(normalizedPhone) ?: userRepository.save(
@@ -263,6 +256,7 @@ class AuthService(
 
     @Transactional
     fun createPasskeyRegistrationChallenge(userId: String): PasskeyRegistrationChallenge? {
+        if (!passkeyVerifier.configured) return null
         val user = userRepository.findById(userId).orElse(null) ?: return null
         if (!user.canAuthenticate()) return null
         val raw = randomChallenge()
@@ -285,6 +279,7 @@ class AuthService(
 
     @Transactional
     fun finishPasskeyRegistration(userId: String, challengeId: String, credentialId: String, credentialPublicKey: String): Boolean {
+        if (!passkeyVerifier.configured) return false
         val user = lockAuthenticationUser(userId) ?: return false
         if (!user.canAuthenticate()) return false
         val challenge = authChallengeRepository.findByIdAndPurpose(challengeId, AuthChallengePurpose.PASSKEY_REGISTRATION)
@@ -307,6 +302,7 @@ class AuthService(
 
     @Transactional
     fun createPasskeyAuthenticationChallenge(credentialId: String): PasskeyAuthenticationChallenge? {
+        if (!passkeyVerifier.configured) return null
         val identity = userIdentityRepository.findByProviderAndProviderUserId(AuthProvider.PASSKEY, credentialId) ?: return null
         val raw = randomChallenge()
         val challenge = authChallengeRepository.save(
@@ -327,7 +323,8 @@ class AuthService(
 
     @Transactional
     fun finishPasskeyAuthentication(challengeId: String, assertion: PasskeyAssertion, device: DeviceBinding): AuthTokens? {
-        val challenge = authChallengeRepository.findByIdAndPurpose(challengeId, AuthChallengePurpose.PASSKEY_AUTHENTICATION)
+        if (!passkeyVerifier.configured) return null
+        val challenge = authChallengeRepository.lockForAuthentication(challengeId, AuthChallengePurpose.PASSKEY_AUTHENTICATION)
             ?: return null
         if (challenge.subject != assertion.credentialId || challenge.consumedAt != null || challenge.expiresAt.isBefore(Instant.now())) return null
         val identity = userIdentityRepository.findByProviderAndProviderUserId(AuthProvider.PASSKEY, assertion.credentialId) ?: return null
@@ -349,6 +346,7 @@ class AuthService(
         val userId = requireNotNull(user.id)
         val now = Instant.now()
         val activeDevices = userDeviceRepository.findAllByUserIdAndRevokedAtIsNullAndExpiresAtAfter(userId, now)
+            .filter { it.isAuthenticationSessionActive(now) }
             .filter { it.fcmToken?.isNotBlank() == true && it.deviceId != requestingDevice.deviceId }
         if (activeDevices.isEmpty()) return null
 
@@ -372,15 +370,17 @@ class AuthService(
     @Transactional
     fun resolveCrossDeviceLogin(challengeId: String, approvingUserId: String, localBiometricVerified: Boolean, targetDevice: DeviceBinding): AuthTokens? {
         if (!localBiometricVerified) return null
-        val challenge = authChallengeRepository.findByIdAndPurpose(challengeId, AuthChallengePurpose.CROSS_DEVICE_LOGIN)
+        val challenge = authChallengeRepository.lockForAuthentication(challengeId, AuthChallengePurpose.CROSS_DEVICE_LOGIN)
             ?: return null
-        if (challenge.subject != approvingUserId || challenge.consumedAt != null || challenge.expiresAt.isBefore(Instant.now())) return null
+        val now = Instant.now()
+        if (challenge.subject != approvingUserId || challenge.consumedAt != null || !challenge.expiresAt.isAfter(now) ||
+            challenge.requestingDeviceId != targetDevice.deviceId || challenge.requestingAppSource != targetDevice.appSource) return null
         val user = userRepository.findById(approvingUserId).orElse(null) ?: return null
         if (!user.canAuthenticate()) return null
+        val tokens = issueTokensForUser(user, AuthProvider.EMAIL, targetDevice) ?: return null
         challenge.approvedUserId = approvingUserId
-        challenge.consumedAt = Instant.now()
-        authChallengeRepository.save(challenge)
-        return issueTokensForUser(user, AuthProvider.EMAIL, targetDevice)
+        challenge.consumedAt = now
+        return tokens
     }
 
     @Transactional
@@ -392,7 +392,7 @@ class AuthService(
         if (!user.canAuthenticate()) return null
         val device = userDeviceRepository.lockByRefreshTokenHashAndUserId(hash, userId) ?: return null
         val now = Instant.now()
-        if (device.deviceId != deviceId || device.refreshTokenHash != hash || !device.isActive(now)) return null
+        if (device.deviceId != deviceId || device.refreshTokenHash != hash || !device.isAuthenticationSessionActive(now)) return null
         val refresh = tokenService.generate()
         device.rotate(refresh.tokenHash, now)
         return tokensForSession(user, user.provider, device, refresh.rawToken)
@@ -414,6 +414,7 @@ class AuthService(
         lockAuthenticationUser(userId) ?: return 0
         val now = Instant.now()
         val revoked = userDeviceRepository.revokeActiveForUser(userId, now)
+        userRepository.rotateAuthorizationVersion(userId, java.util.UUID.randomUUID().toString())
         pushDevices.revokeMerchantDevices(userId, now)
         return revoked
     }
@@ -427,7 +428,7 @@ class AuthService(
                 browserInfo = it.browserInfo,
                 createdAt = it.createdAt,
                 lastUsedAt = it.lastActiveAt,
-                expiresAt = it.expiresAt,
+                expiresAt = it.authenticationExpiresAt(),
                 revokedAt = it.revokedAt,
             )
         }
@@ -483,7 +484,7 @@ class AuthService(
             ?: userDeviceRepository.lockByDeviceId(device.deviceId)
         existing?.let(entityManager::refresh)
         val now = Instant.now()
-        val active = existing?.takeIf { it.isActive(now) }
+        val active = existing?.takeIf { it.isAuthenticationSessionActive(now) }
         if (existing != null && existing.appSource != device.appSource) rejectDeviceSwitch("different_app_source")
         val proof = device.previousRefreshToken
         if (proof != null && (active == null || !RefreshTokenPolicy.isPlausible(proof) ||
@@ -492,7 +493,8 @@ class AuthService(
 
         val refresh = tokenService.generate()
         // A bearer issued before Admin web authentication must never inherit the new proof.
-        val persistedDevice = if (active != null && active.userId == userId && active.adminWebAuthenticated == adminWebAuthenticated) {
+        val persistedDevice = if (active != null && active.userId == userId &&
+            active.adminWebAuthenticated == adminWebAuthenticated && device.appSource != AppSource.SEQUO_ADMIN) {
             active.rotate(refresh.tokenHash, now)
             active.fcmToken = device.fcmToken ?: active.fcmToken
             active.deviceLabel = device.deviceLabel ?: active.deviceLabel
@@ -521,7 +523,8 @@ class AuthService(
             deviceLabel = device.deviceLabel,
             browserInfo = device.browserInfo,
             refreshTokenHash = hash,
-            expiresAt = now.plus(DeviceRefreshLifetime),
+            expiresAt = now.plus(if (device.appSource == AppSource.SEQUO_ADMIN) ADMIN_WEB_SESSION_LIFETIME else DeviceRefreshLifetime),
+            createdAt = now,
             lastActiveAt = now,
             adminWebAuthenticated = adminWebAuthenticated,
         ))
@@ -540,11 +543,11 @@ class AuthService(
         throw DeviceSessionConflict()
     }
 
-    private fun UserDevice.isActive(now: Instant): Boolean = revokedAt == null && expiresAt.isAfter(now)
-
     private fun UserDevice.rotate(hash: String, now: Instant) {
         refreshTokenHash = hash
-        expiresAt = now.plus(DeviceRefreshLifetime)
+        expiresAt = if (appSource == AppSource.SEQUO_ADMIN) {
+            authenticationExpiresAt()
+        } else now.plus(DeviceRefreshLifetime)
         lastActiveAt = now
     }
 

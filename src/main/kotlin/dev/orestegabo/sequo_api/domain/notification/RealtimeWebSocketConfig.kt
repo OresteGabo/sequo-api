@@ -7,8 +7,12 @@ import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.UserSession
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.auth.toGrantedAuthority
+import dev.orestegabo.sequo_api.config.ApiRequestContext
 import java.security.Principal
+import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.event.EventListener
@@ -22,6 +26,7 @@ import org.springframework.messaging.simp.stomp.StompCommand
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor
 import org.springframework.messaging.support.ChannelInterceptor
 import org.springframework.messaging.support.MessageHeaderAccessor
+import org.springframework.messaging.support.MessageBuilder
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Component
@@ -29,6 +34,7 @@ import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBr
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer
 import org.springframework.web.socket.messaging.SessionDisconnectEvent
+import org.springframework.web.socket.messaging.StompSubProtocolErrorHandler
 
 @Configuration
 @EnableWebSocketMessageBroker
@@ -39,6 +45,8 @@ class RealtimeWebSocketConfig(
     override fun registerStompEndpoints(registry: StompEndpointRegistry) {
         val origins = corsAllowedOrigins.map { it.trim() }.filter { it.isNotBlank() }.toTypedArray()
         registry.addEndpoint("/ws").setAllowedOrigins(*origins)
+        registry.setPreserveReceiveOrder(true)
+        registry.setErrorHandler(RealtimeClientErrorHandler())
     }
 
     override fun configureMessageBroker(registry: MessageBrokerRegistry) {
@@ -50,7 +58,7 @@ class RealtimeWebSocketConfig(
     override fun configureClientInboundChannel(registration: ChannelRegistration) {
         registration.interceptors(
             sessionAccess,
-            StompSubscriptionAuthorizationInterceptor(RealtimeSubscriptionAuthorizationService()),
+            StompSubscriptionAuthorizationInterceptor(RealtimeSubscriptionAuthorizationService(), sessionAccess),
         )
     }
 
@@ -62,12 +70,38 @@ class RealtimeWebSocketConfig(
     }
 }
 
+internal class RealtimeClientErrorHandler : StompSubProtocolErrorHandler() {
+    private val logger = LoggerFactory.getLogger(javaClass)
+
+    override fun handleClientMessageProcessingError(clientMessage: Message<ByteArray>?, ex: Throwable): Message<ByteArray> {
+        val receipt = clientMessage?.let { StompHeaderAccessor.wrap(it).receipt }
+        val requestId = UUID.randomUUID().toString()
+        logger.warn("Realtime request failed requestId={}", requestId, ex)
+        return errorFrame(receipt, requestId)
+    }
+
+    override fun handleErrorMessageToClient(errorMessage: Message<ByteArray>): Message<ByteArray> {
+        val receipt = StompHeaderAccessor.wrap(errorMessage).receiptId
+        val requestId = UUID.randomUUID().toString()
+        logger.warn("Realtime server sent an error frame requestId={}", requestId)
+        return errorFrame(receipt, requestId)
+    }
+
+    private fun errorFrame(receipt: String?, requestId: String): Message<ByteArray> {
+        val headers = StompHeaderAccessor.create(StompCommand.ERROR)
+        headers.message = "Live updates were interrupted. Reconnect to try again."
+        if (receipt != null) headers.receiptId = receipt
+        headers.setNativeHeader(ApiRequestContext.HEADER, requestId)
+        return MessageBuilder.createMessage(ByteArray(0), headers.messageHeaders)
+    }
+}
+
 @Component
 class RealtimeSessionAccess(
     private val jwtService: JwtService,
     private val accountAccess: AccountAccessPolicy,
 ) : ChannelInterceptor {
-    private val sessions = ConcurrentHashMap<String, UserSession>()
+    private val sessions = ConcurrentHashMap<String, Connection>()
 
     override fun preSend(message: Message<*>, channel: MessageChannel): Message<*>? {
         val accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor::class.java) ?: return message
@@ -75,6 +109,8 @@ class RealtimeSessionAccess(
             if (accessor.command in ProtectedCommands && !isAllowed(accessor.sessionId)) {
                 throw RealtimeAuthenticationException()
             }
+            // This channel delivers server events. Writes use their authorized HTTP endpoints.
+            if (accessor.command == StompCommand.SEND) throw RealtimeAuthorizationException()
             return message
         }
 
@@ -98,13 +134,14 @@ class RealtimeSessionAccess(
             webAuthenticationDetails = null,
             sessionId = session.sessionId,
             merchantScopeIds = session.merchantScopeIds,
+            authorizationVersion = session.authorizationVersion,
         )
         val appFamily = accessor.getFirstNativeHeader(WebSocketPresenceEventListener.NotificationAppFamilyHeader)
             ?.let(::parseAppFamily)
             ?: NotificationAppFamily.SEQUO_CUSTOMER
+        if (sessions.putIfAbsent(connectionId, Connection(session)) != null) throw RealtimeAuthenticationException()
         accessor.sessionAttributes?.put(WebSocketPresenceEventListener.NotificationAppFamilyAttribute, appFamily)
         accessor.user = authentication
-        sessions[connectionId] = session
         return message
     }
 
@@ -118,23 +155,52 @@ class RealtimeSessionAccess(
         sessions.remove(event.sessionId)
     }
 
-    private fun isAllowed(connectionId: String?): Boolean =
-        connectionId?.let(sessions::get)?.let(accountAccess::allows) == true
+    internal fun isAllowed(connectionId: String?, now: Instant = Instant.now()): Boolean =
+        connectionId?.let(sessions::get)?.session?.let { session ->
+            session.accessTokenExpiresAt?.isAfter(now) == true && accountAccess.allows(session)
+        } == true
+
+    internal fun addSubscription(connectionId: String, id: String, destination: String) {
+        val connection = sessions[connectionId] ?: throw RealtimeAuthenticationException()
+        synchronized(connection) {
+            val subscriptions = connection.subscriptions
+            if (subscriptions.size >= MaxSubscriptions || id in subscriptions || destination in subscriptions.values) {
+                throw RealtimeAuthorizationException()
+            }
+            subscriptions[id] = destination
+        }
+    }
+
+    internal fun removeSubscription(connectionId: String, id: String) {
+        val connection = sessions[connectionId] ?: return
+        synchronized(connection) { connection.subscriptions.remove(id) }
+    }
 
     private fun parseAppFamily(rawValue: String): NotificationAppFamily? =
         NotificationAppFamily.entries.firstOrNull { it.name == rawValue.trim().uppercase() }
 
+    private class Connection(val session: UserSession, val subscriptions: MutableMap<String, String> = mutableMapOf())
+
     private companion object {
+        const val MaxSubscriptions = 4
         val ProtectedCommands = setOf(StompCommand.SUBSCRIBE, StompCommand.SEND)
     }
 }
 
 class StompSubscriptionAuthorizationInterceptor(
     private val authorization: RealtimeSubscriptionAuthorizationService,
+    private val sessionAccess: RealtimeSessionAccess,
 ) : ChannelInterceptor {
     override fun preSend(message: Message<*>, channel: MessageChannel): Message<*>? {
         val accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor::class.java) ?: return message
-        if (accessor.command != StompCommand.SUBSCRIBE) return message
+        if (accessor.command !in SubscriptionCommands) return message
+
+        val connectionId = accessor.sessionId ?: throw RealtimeAuthenticationException()
+        val id = accessor.subscriptionId?.takeIf(SubscriptionIdPattern::matches) ?: throw RealtimeAuthorizationException()
+        if (accessor.command == StompCommand.UNSUBSCRIBE) {
+            sessionAccess.removeSubscription(connectionId, id)
+            return message
+        }
 
         val authentication = accessor.user as? Authentication
             ?: throw RealtimeAuthenticationException()
@@ -142,7 +208,13 @@ class StompSubscriptionAuthorizationInterceptor(
             ?: throw RealtimeAuthorizationException()
         val decision = authorization.authorize(authentication, destination)
         if (!decision.allowed) throw RealtimeAuthorizationException()
+        sessionAccess.addSubscription(connectionId, id, destination)
         return message
+    }
+
+    private companion object {
+        val SubscriptionCommands = setOf(StompCommand.SUBSCRIBE, StompCommand.UNSUBSCRIBE)
+        val SubscriptionIdPattern = Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
     }
 }
 

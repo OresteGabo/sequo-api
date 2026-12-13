@@ -93,6 +93,7 @@ class JwtService(
                 merchantScopeIds = parseStringSet(claims["merchant_scope_ids"]) ?: return null,
                 sessionId = parseSessionId(claims["sid"]),
                 authorizationVersion = authorizationVersion,
+                accessTokenExpiresAt = claims.expiration.toInstant(),
             )
         } catch (e: Exception) {
             null
@@ -156,7 +157,7 @@ class JwtService(
             .parseSignedClaims(token)
             .payload
 
-        if (claims.issuer != issuer || !audienceMatches(claims)) {
+        if (claims.expiration == null || claims.issuer != issuer || !audienceMatches(claims)) {
             null
         } else {
             claims

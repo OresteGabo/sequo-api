@@ -6,6 +6,8 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.springframework.transaction.annotation.Transactional
+import java.time.Duration
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -26,6 +28,7 @@ class RefreshSessionSecurityTest {
     @Autowired private lateinit var userIdentityRepository: UserIdentityRepository
     @Autowired private lateinit var authChallengeRepository: AuthChallengeRepository
     @Autowired private lateinit var merchantMembershipRepository: MerchantMembershipRepository
+    @Autowired private lateinit var tokenService: PasswordResetTokenService
 
     @MockitoBean
     private lateinit var googleVerifier: GoogleTokenVerifier
@@ -155,6 +158,107 @@ class RefreshSessionSecurityTest {
 
         assertNull(authService.refreshTokens(refreshed.refreshToken, "admin-web-session"))
         assertNotNull(requireNotNull(userDeviceRepository.findByDeviceId("admin-web-session")).revokedAt)
+    }
+
+    @Test
+    fun adminRefreshKeepsItsAbsoluteDeadlineAndReauthenticationReplacesTheSession() {
+        val owner = userRepository.save(User(email = "absolute-admin@sequo.test", roles = mutableSetOf(RoleCode.ADMIN)))
+        val binding = DeviceBinding("absolute-admin-device", AppSource.SEQUO_ADMIN, null)
+        val first = requireNotNull(authService.issueAdminWebTokensForExistingUser(owner.id!!, owner.provider, binding))
+        val originalDevice = requireNotNull(userDeviceRepository.findByDeviceId(binding.deviceId))
+        val firstSessionId = originalDevice.id
+        val deadline = originalDevice.expiresAt
+        assertEquals(ADMIN_WEB_SESSION_LIFETIME, Duration.between(originalDevice.createdAt, deadline))
+
+        assertNotNull(authService.refreshTokens(first.refreshToken, binding.deviceId))
+        assertEquals(deadline, userDeviceRepository.findByDeviceId(binding.deviceId)?.expiresAt)
+        val signedBackIn = requireNotNull(authService.issueAdminWebTokensForExistingUser(owner.id!!, owner.provider, binding))
+        assertNotEquals(firstSessionId, jwtService.parseAccessToken(signedBackIn.accessToken)?.sessionId)
+    }
+
+    @Test
+    fun olderAdminRefreshTokensHonorTheNewDeadlineEvenWhenPreviouslyStoredExpiryIsLater() {
+        val owner = userRepository.save(User(email = "legacy-admin-window@sequo.test", roles = mutableSetOf(RoleCode.ADMIN)))
+        val refresh = tokenService.generate()
+        val now = Instant.now()
+        val device = userDeviceRepository.saveAndFlush(UserDevice(
+            userId = owner.id!!,
+            deviceId = "legacy-admin-window-device",
+            appSource = AppSource.SEQUO_ADMIN,
+            refreshTokenHash = refresh.tokenHash,
+            expiresAt = now.plus(Duration.ofDays(30)),
+            createdAt = now.minus(ADMIN_WEB_SESSION_LIFETIME).minusSeconds(1),
+        ))
+
+        assertNull(authService.refreshTokens(refresh.rawToken, device.deviceId))
+        val listed = authService.listSessions(owner.id!!).single()
+        assertEquals(listed.createdAt.plus(ADMIN_WEB_SESSION_LIFETIME), listed.expiresAt)
+        assertEquals(refresh.tokenHash, userDeviceRepository.findByDeviceId(device.deviceId)?.refreshTokenHash)
+    }
+
+    @Test
+    fun crossDeviceApprovalIsBoundToTheRequestingInstallationAndSingleUse() {
+        val approver = userRepository.save(User(email = "cross-device@sequo.test"))
+        val accountId = approver.id!!
+        val requested = DeviceBinding("requesting-app", AppSource.SEQUO_APP, null)
+        val challenge = authChallengeRepository.saveAndFlush(AuthChallenge(
+            purpose = AuthChallengePurpose.CROSS_DEVICE_LOGIN,
+            subject = accountId,
+            challengeHash = tokenService.generate().tokenHash,
+            requestingDeviceId = requested.deviceId,
+            requestingAppSource = requested.appSource,
+            expiresAt = Instant.now().plusSeconds(120),
+        ))
+
+        assertNull(authService.resolveCrossDeviceLogin(challenge.id!!, accountId, true, requested.copy(deviceId = "different-device")))
+        assertNull(authService.resolveCrossDeviceLogin(challenge.id!!, accountId, true, requested.copy(appSource = AppSource.SEQUO_HUB)))
+        assertNull(authService.resolveCrossDeviceLogin(challenge.id!!, accountId, false, requested))
+        assertNull(challenge.consumedAt)
+        val approved = assertNotNull(authService.resolveCrossDeviceLogin(challenge.id!!, accountId, true, requested))
+        assertEquals(accountId, jwtService.validateAccessToken(approved.accessToken))
+        assertNull(authService.resolveCrossDeviceLogin(challenge.id!!, accountId, true, requested))
+    }
+
+    @Test
+    fun whatsAppVerificationUsesTheChallengeForTheMatchingPhoneOnlyOnce() {
+        val person = userRepository.save(User(phoneNumber = "+15551236780"))
+        val code = "674158"
+        authChallengeRepository.saveAndFlush(AuthChallenge(
+            purpose = AuthChallengePurpose.WHATSAPP_OTP,
+            subject = person.phoneNumber!!,
+            challengeHash = tokenService.hash(code),
+            expiresAt = Instant.now().plusSeconds(120),
+        ))
+
+        assertNull(authService.verifyWhatsAppOtp("+15551236781", code, device("other-phone")))
+        assertNotNull(authService.verifyWhatsAppOtp(person.phoneNumber!!, code, device("matching-phone")))
+        assertNull(authService.verifyWhatsAppOtp(person.phoneNumber!!, code, device("matching-phone")))
+    }
+
+    @Test
+    fun unfinishedPasskeyVerifierDoesNotIssueChallengesOrAcceptAssertions() {
+        val person = userRepository.save(User(email = "passkey-disabled@sequo.test"))
+        val credentialId = "disabled-fixture-credential"
+        userIdentityRepository.save(UserIdentity(
+            userId = person.id!!,
+            provider = AuthProvider.PASSKEY,
+            providerUserId = credentialId,
+            credentialPublicKey = "fixture-key",
+        ))
+        val pending = authChallengeRepository.saveAndFlush(AuthChallenge(
+            purpose = AuthChallengePurpose.PASSKEY_AUTHENTICATION,
+            subject = credentialId,
+            challengeHash = tokenService.generate().tokenHash,
+            expiresAt = Instant.now().plusSeconds(120),
+        ))
+
+        assertNull(authService.createPasskeyRegistrationChallenge(person.id!!))
+        assertNull(authService.createPasskeyAuthenticationChallenge(credentialId))
+        assertNull(authService.finishPasskeyAuthentication(
+            pending.id!!, PasskeyAssertion(credentialId, "fixture", "fixture", "fixture", signCount = 1),
+            device("passkey-disabled-device"),
+        ))
+        assertNull(pending.consumedAt)
     }
 
     @Test

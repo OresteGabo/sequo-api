@@ -182,7 +182,10 @@ private fun NotificationDelivery.applyProviderResult(
             status = NotificationDeliveryStatus.FAILED_RETRYABLE
             failureCode = result.failureCode
             failureMessage = result.failureMessage.take(500)
-            nextAttemptAt = now.plus(result.retryAfter)
+            val maximumDelay = Duration.ofHours(1)
+            val initialDelay = result.retryAfter.coerceIn(Duration.ofSeconds(1), maximumDelay)
+            val multiplier = 1L shl (attemptCount.coerceIn(1, 13) - 1)
+            nextAttemptAt = now.plus(initialDelay.multipliedBy(multiplier).coerceAtMost(maximumDelay))
         }
         is NotificationProviderSendResult.FinalFailure -> {
             status = NotificationDeliveryStatus.FAILED_FINAL

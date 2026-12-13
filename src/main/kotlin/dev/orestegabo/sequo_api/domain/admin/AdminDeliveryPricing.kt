@@ -1,6 +1,9 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import dev.orestegabo.sequo_api.api.ApiErrorResponse
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.ApiStatusException
+import dev.orestegabo.sequo_api.api.safeRequestMessage
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.pricing.*
 import jakarta.persistence.EntityManager
@@ -49,7 +52,7 @@ class AdminDeliveryPricingService(private val prices: DeliveryPricingSettingsRep
         val user = users.lockCheckoutOwner(actor) ?: throw ResponseStatusException(HttpStatus.FORBIDDEN)
         entities.refresh(user)
         if (!user.active || !user.status.canAuthenticate() || user.roles.none { it in RoleGroups.AdminOnly })
-            throw ResponseStatusException(HttpStatus.FORBIDDEN, "Current administrator authority is required.")
+            throw ApiStatusException(HttpStatus.FORBIDDEN, "Current administrator authority is required.")
         val minimum = requireNotNull(request.minimumDeliveryFeeCfa) { "Minimum delivery price is required." }
         val extra = requireNotNull(request.extraKmFeeCfa) { "Additional kilometer price is required." }
         val included = requireNotNull(request.includedKm) { "Included kilometers are required." }
@@ -61,11 +64,11 @@ class AdminDeliveryPricingService(private val prices: DeliveryPricingSettingsRep
         val intent = hash(listOf(actor, minimum, extra, included, approval, reason, expected).joinToString("\u0000"))
         changes.findByIdempotencyKey(key)?.let {
             if (it.domain != "DELIVERY_PRICING" || it.actorUserId != actor || it.intentHash != intent)
-                throw ResponseStatusException(HttpStatus.CONFLICT, "The retry key belongs to a different reviewed change.")
+                throw ApiStatusException(HttpStatus.CONFLICT, "The retry key belongs to a different reviewed change.")
             return AdminPartyMutationDto(state(), operation(it))
         }
         val before = state()
-        if (expected != before.revision) throw ResponseStatusException(HttpStatus.CONFLICT, "Delivery settings changed. Refresh and review the current prices.")
+        if (expected != before.revision) throw ApiStatusException(HttpStatus.CONFLICT, "Delivery settings changed. Refresh and review the current prices.")
         val now = Instant.now().truncatedTo(ChronoUnit.MICROS)
         prices.saveAndFlush(DeliveryPricingSettingsRecord("admin-price-${UUID.randomUUID()}", "SEQUO_APPROVED",
             minimum, extra, included, true, now, now))
@@ -94,9 +97,10 @@ class AdminDeliveryPricingController(private val service: AdminDeliveryPricingSe
         adminControlRead(authentication) { ok(service.update(requireNotNull(authentication).name, request)) }
     @ExceptionHandler(ResponseStatusException::class)
     fun rejected(error: ResponseStatusException): ResponseEntity<Any> = ResponseEntity.status(error.statusCode)
-        .cacheControl(CacheControl.noStore()).body(dev.orestegabo.sequo_api.api.ApiErrorResponse("delivery_pricing_rejected", error.reason ?: "Delivery price change was refused."))
+        .headers(error.headers).cacheControl(CacheControl.noStore())
+        .body(ApiErrorResponse("delivery_pricing_rejected", safeRequestMessage(error, "Could not update delivery prices.")))
     @ExceptionHandler(DataIntegrityViolationException::class)
     fun concurrent(): ResponseEntity<Any> = ResponseEntity.status(409).cacheControl(CacheControl.noStore())
-        .body(dev.orestegabo.sequo_api.api.ApiErrorResponse("delivery_pricing_conflict", "A concurrent change won. Refresh the current prices and history before retrying."))
+        .body(ApiErrorResponse("delivery_pricing_conflict", "A concurrent change won. Refresh the current prices and history before retrying."))
     private fun ok(value: Any): ResponseEntity<Any> = ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(value)
 }

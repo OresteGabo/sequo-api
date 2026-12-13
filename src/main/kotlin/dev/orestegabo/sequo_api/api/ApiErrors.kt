@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.api
 
+import dev.orestegabo.sequo_api.config.ApiRequestContext
 import dev.orestegabo.sequo_api.domain.auth.AccountLinkRequiredException
 import dev.orestegabo.sequo_api.domain.auth.AuthProvider
 import dev.orestegabo.sequo_api.domain.auth.AuthProviderRequiredException
@@ -18,9 +19,11 @@ import dev.orestegabo.sequo_api.domain.commerce.BargainingUnavailable
 import dev.orestegabo.sequo_api.domain.commerce.MerchantCatalogStaleProduct
 import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationFailure
 import dev.orestegabo.sequo_api.domain.store.MerchantNotAcceptingOrders
+import org.slf4j.LoggerFactory
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
+import org.springframework.http.HttpStatusCode
 import org.springframework.http.ResponseEntity
 import org.springframework.http.converter.HttpMessageNotReadableException
 import org.springframework.web.bind.MissingServletRequestParameterException
@@ -28,6 +31,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
 import org.springframework.web.multipart.MaxUploadSizeExceededException
+import org.springframework.web.server.ResponseStatusException
 
 data class ApiErrorResponse(
     val code: String,
@@ -35,11 +39,32 @@ data class ApiErrorResponse(
     val details: Map<String, Any?> = emptyMap(),
 )
 
+/** An intentionally public message authored by our request validation, rather than exception diagnostics. */
+internal class ApiInputException(val publicMessage: String) : IllegalArgumentException(publicMessage)
+
+internal inline fun requireApiInput(condition: Boolean, message: () -> String) {
+    if (!condition) throw ApiInputException(message())
+}
+
+internal class ApiStatusException(status: HttpStatusCode, val publicMessage: String) :
+    ResponseStatusException(status, publicMessage)
+
+private val responseLogger = LoggerFactory.getLogger(ApiExceptionHandler::class.java)
+
+internal fun safeRequestMessage(error: Exception, fallback: String): String = when (error) {
+    is ApiInputException -> error.publicMessage
+    is ApiStatusException -> error.publicMessage
+    else -> {
+        responseLogger.warn("Request rejected requestId={}", ApiRequestContext.currentId(), error)
+        fallback
+    }
+}
+
 @RestControllerAdvice
 class ApiExceptionHandler {
     @ExceptionHandler(CatalogPurchaseUnavailable::class)
     internal fun purchaseUnavailable(error: CatalogPurchaseUnavailable): ResponseEntity<ApiErrorResponse> =
-        errorResponse(HttpStatus.BAD_REQUEST, error.reason.apiCode, requireNotNull(error.message),
+        errorResponse(HttpStatus.BAD_REQUEST, error.reason.apiCode, error.publicMessage,
             mapOf("productId" to error.productId, "optionIds" to error.optionIds))
 
     @ExceptionHandler(MerchantNotAcceptingOrders::class)
@@ -68,8 +93,10 @@ class ApiExceptionHandler {
         errorResponse(HttpStatus.CONFLICT, "camera_photo_conflict", "This photo changed before the upload could be saved.")
 
     @ExceptionHandler(CatalogCameraStorageUnavailable::class)
-    fun cameraStorageUnavailable(): ResponseEntity<ApiErrorResponse> =
-        errorResponse(HttpStatus.SERVICE_UNAVAILABLE, "camera_storage_unavailable", "Photo storage is temporarily unavailable.")
+    internal fun cameraStorageUnavailable(error: CatalogCameraStorageUnavailable): ResponseEntity<ApiErrorResponse> {
+        responseLogger.error("Photo storage request failed requestId={}", ApiRequestContext.currentId(), error)
+        return errorResponse(HttpStatus.SERVICE_UNAVAILABLE, "camera_storage_unavailable", "Photo storage is temporarily unavailable.")
+    }
 
     @ExceptionHandler(dev.orestegabo.sequo_api.domain.payment.PaymentWebhookReceiptConflict::class)
     fun paymentWebhookConflict(error: dev.orestegabo.sequo_api.domain.payment.PaymentWebhookReceiptConflict): ResponseEntity<ApiErrorResponse> =
@@ -97,7 +124,8 @@ class ApiExceptionHandler {
 
     @ExceptionHandler(IllegalArgumentException::class)
     fun illegalArgument(error: IllegalArgumentException): ResponseEntity<ApiErrorResponse> =
-        errorResponse(HttpStatus.BAD_REQUEST, "invalid_request", error.message ?: "Invalid request.")
+        errorResponse(HttpStatus.BAD_REQUEST, "invalid_request",
+            safeRequestMessage(error, "Check the information you entered and try again."))
 
     @ExceptionHandler(MaxUploadSizeExceededException::class)
     fun uploadTooLarge(): ResponseEntity<ApiErrorResponse> =
@@ -119,6 +147,7 @@ class ApiExceptionHandler {
     fun rateLimited(error: RateLimitExceededException): ResponseEntity<ApiErrorResponse> =
         ResponseEntity
             .status(HttpStatus.TOO_MANY_REQUESTS)
+            .cacheControl(CacheControl.noStore())
             .header(HttpHeaders.RETRY_AFTER, error.retryAfterSeconds.toString())
             .body(
                 ApiErrorResponse(
@@ -173,7 +202,7 @@ class ApiExceptionHandler {
         message: String,
         details: Map<String, Any?> = emptyMap(),
     ): ResponseEntity<ApiErrorResponse> =
-        ResponseEntity.status(status).body(ApiErrorResponse(code, message, details))
+        ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(ApiErrorResponse(code, message, details))
 
     private fun providerLabel(provider: AuthProvider): String =
         when (provider) {

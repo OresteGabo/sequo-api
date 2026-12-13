@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.localfixture
 
+import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.toGrantedAuthority
 import dev.orestegabo.sequo_api.domain.hub.*
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
@@ -8,6 +10,7 @@ import dev.orestegabo.sequo_api.domain.returns.*
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.test.context.ActiveProfiles
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
@@ -111,12 +114,14 @@ class LocalReturnRelayFixtureSeederTest @Autowired constructor(
         assertTrue(parcels.listStorageFeeAssessments(context.relayPointIds[1]).isEmpty())
 
         val code = scenes.first { it.id == context.id("scene-parcel-fresh") }.credentials.getValue("pickupCode")
-        assertIs<RelayParcelServiceResult.Rejected>(release.release(freshId, context.relayPointIds[1], context.relayOperatorIds[1],
+        val relayOperator = UsernamePasswordAuthenticationToken(context.relayOperatorIds[1], null,
+            listOf(RoleCode.RELAY_PARTNER.toGrantedAuthority()))
+        assertIs<RelayParcelServiceResult.Rejected>(release.release(freshId, context.relayPointIds[1], relayOperator,
             code, null, false, context.id("test-missing-identity"), context.id("test-missing-identity")))
         val releaseKey = context.id("test-release")
-        assertIs<RelayParcelServiceResult.Accepted>(release.release(freshId, context.relayPointIds[1], context.relayOperatorIds[1], code, null, true, releaseKey, releaseKey))
+        assertIs<RelayParcelServiceResult.Accepted>(release.release(freshId, context.relayPointIds[1], relayOperator, code, null, true, releaseKey, releaseKey))
         val releasedEvents = custody.count()
-        assertIs<RelayParcelServiceResult.Accepted>(release.release(freshId, context.relayPointIds[1], context.relayOperatorIds[1], code, null, true, releaseKey, releaseKey))
+        assertIs<RelayParcelServiceResult.Accepted>(release.release(freshId, context.relayPointIds[1], relayOperator, code, null, true, releaseKey, releaseKey))
         assertEquals(releasedEvents, custody.count())
         assertEquals(HubLockerStatus.AVAILABLE, lockers.findById(context.id("slot-2-1")).orElseThrow().status)
         assertIs<PersistedReturnResult.Accepted>(returns.recordInspection(PersistedReturnInspectionCommand(

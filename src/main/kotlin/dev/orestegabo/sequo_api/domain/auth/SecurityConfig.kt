@@ -1,7 +1,11 @@
 package dev.orestegabo.sequo_api.domain.auth
 
+import dev.orestegabo.sequo_api.config.AccountApiRateLimitFilter
+import dev.orestegabo.sequo_api.config.ApiBoundaryErrors
 import dev.orestegabo.sequo_api.config.ApiContentTypeFilter
+import dev.orestegabo.sequo_api.config.ApiRequestContext
 import dev.orestegabo.sequo_api.config.ApiRequestRateLimitFilter
+import dev.orestegabo.sequo_api.config.isApiRequest
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.beans.factory.annotation.Value
@@ -11,11 +15,15 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity
 import org.springframework.security.config.http.SessionCreationPolicy
+import org.springframework.security.web.AuthenticationEntryPoint
 import org.springframework.security.web.SecurityFilterChain
+import org.springframework.security.web.access.AccessDeniedHandlerImpl
+import org.springframework.security.web.access.intercept.AuthorizationFilter
 import org.springframework.security.web.authentication.DelegatingAuthenticationEntryPoint
 import org.springframework.security.web.authentication.Http403ForbiddenEntryPoint
-import org.springframework.security.web.authentication.HttpStatusEntryPoint
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter
+import org.springframework.security.web.firewall.HttpStatusRequestRejectedHandler
+import org.springframework.security.web.firewall.RequestRejectedHandler
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher
 import org.springframework.security.web.util.matcher.OrRequestMatcher
 import org.springframework.web.cors.CorsConfiguration
@@ -28,12 +36,22 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource
 class SecurityConfig(
     private val jwtAuthenticationFilter: JwtAuthenticationFilter,
     private val inMemoryRateLimiter: InMemoryRateLimiter,
+    private val rateLimitClientSubjects: RateLimitClientSubjects,
     @Value("\${sequo.security.cors.allowed-origins:}")
     private val corsAllowedOrigins: List<String>
 ) {
     @Bean
     fun securityFilterChain(http: HttpSecurity): SecurityFilterChain {
         val paths = PathPatternRequestMatcher.withDefaults()
+        val publicHealthPaths = arrayOf("/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness")
+        val publicAuthPostRoutes = listOf("/api/auth", "/api/v1/auth").flatMap { prefix ->
+            listOf(
+                "/apple/challenge", "/apple/link", "/social/{provider}",
+                "/whatsapp/request", "/whatsapp/verify",
+                "/passkey/authenticate/challenge", "/passkey/authenticate/finish",
+                "/cross-device/initiate", "/refresh", "/logout",
+            ).map { prefix + it }
+        }.toTypedArray()
         val renewableSessionPaths = OrRequestMatcher(
             paths.matcher("/api/auth/me"),
             paths.matcher("/api/v1/auth/me"),
@@ -60,29 +78,40 @@ class SecurityConfig(
             paths.matcher("/api/notifications/devices/**"),
             paths.matcher("/api/notifications/preferences/**"),
         )
+        val defaultEntryPoint = Http403ForbiddenEntryPoint()
         val entryPoint = DelegatingAuthenticationEntryPoint(
-            linkedMapOf(renewableSessionPaths to HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
-        ).apply { setDefaultEntryPoint(Http403ForbiddenEntryPoint()) }
+            linkedMapOf(renewableSessionPaths to AuthenticationEntryPoint { _, response, _ ->
+                ApiBoundaryErrors.respond(response, HttpStatus.UNAUTHORIZED.value())
+            })
+        ).apply {
+            setDefaultEntryPoint { request, response, denied ->
+                if (request.isApiRequest()) ApiBoundaryErrors.respond(response, HttpStatus.FORBIDDEN.value())
+                else defaultEntryPoint.commence(request, response, denied)
+            }
+        }
+        val defaultDeniedHandler = AccessDeniedHandlerImpl()
         http
-            .exceptionHandling { it.authenticationEntryPoint(entryPoint) }
+            .exceptionHandling {
+                it.authenticationEntryPoint(entryPoint).accessDeniedHandler { request, response, denied ->
+                    if (request.isApiRequest()) ApiBoundaryErrors.respond(response, HttpStatus.FORBIDDEN.value())
+                    else defaultDeniedHandler.handle(request, response, denied)
+                }
+            }
             .cors { }
             .csrf { it.disable() }
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests { auth ->
                 auth
                     .requestMatchers(HttpMethod.GET, "/relay-operator.html", "/relay-operator.js", "/api/demo/images/*").permitAll()
-                    .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+                    .requestMatchers(HttpMethod.GET, *publicHealthPaths).permitAll()
+                    .requestMatchers(HttpMethod.HEAD, *publicHealthPaths).permitAll()
+                    .requestMatchers("/actuator/health/**").denyAll()
                     .requestMatchers(HttpMethod.POST, "/api/admin-auth/apple-link").authenticated()
-                    .requestMatchers("/api/v1/auth/logout-all").authenticated()
-                    .requestMatchers("/api/v1/auth/me", "/api/v1/auth/me/display-email", "/api/v1/auth/sessions/**").authenticated()
-                    .requestMatchers("/api/v1/auth/passkey/register/**").authenticated()
-                    .requestMatchers("/api/v1/auth/cross-device/resolve").authenticated()
-                    .requestMatchers("/api/v1/auth/**").permitAll()
-                    .requestMatchers("/api/auth/logout-all").authenticated()
-                    .requestMatchers("/api/auth/me", "/api/auth/me/display-email", "/api/auth/sessions/**").authenticated()
-                    .requestMatchers("/api/auth/passkey/register/**").authenticated()
-                    .requestMatchers("/api/auth/cross-device/resolve").authenticated()
-                    .requestMatchers("/api/auth/**").permitAll()
+                    .requestMatchers(HttpMethod.POST, *publicAuthPostRoutes).permitAll()
+                    .requestMatchers(HttpMethod.GET, "/api/auth/development-access", "/api/auth/test-accounts").permitAll()
+                    .requestMatchers(
+                        HttpMethod.POST, "/api/auth/development-session", "/api/auth/demo/session", "/api/auth/test-accounts/session",
+                    ).permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/partner-applications").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/admin-auth/login-requests").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/admin-auth/login-requests/*").permitAll()
@@ -90,8 +119,17 @@ class SecurityConfig(
                     .requestMatchers(HttpMethod.POST, "/api/admin-auth/email-codes").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/admin-auth/email-codes/verify").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/admin-auth/development-access").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/admin-auth/development-access").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/admin-auth/development-session").permitAll()
                     .requestMatchers("/api/admin-auth/mobile/**").authenticated()
+                    .requestMatchers(
+                        "/api/cart/**",
+                        "/api/orders/**",
+                        "/api/customer/profile",
+                        "/api/customer/addresses/**",
+                        "/api/subscriptions/me",
+                        "/api/referrals/credits",
+                    ).hasRole(RoleCode.CUSTOMER.name)
                     .requestMatchers(HttpMethod.POST, "/api/payments/webhooks/yas_togo", "/api/payments/webhooks/moov_africa", "/api/payments/kkiapay/webhook", "/api/payments/kkiapay/complete").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/catalog/products/*/customizations/quote").permitAll()
                     .requestMatchers(
@@ -116,11 +154,16 @@ class SecurityConfig(
                     .anyRequest().authenticated()
             }
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter::class.java)
-            .addFilterAfter(ApiContentTypeFilter(), JwtAuthenticationFilter::class.java)
-            .addFilterAfter(ApiRequestRateLimitFilter(inMemoryRateLimiter), ApiContentTypeFilter::class.java)
+            .addFilterBefore(ApiRequestRateLimitFilter(inMemoryRateLimiter, rateLimitClientSubjects), JwtAuthenticationFilter::class.java)
+            .addFilterAfter(AccountApiRateLimitFilter(inMemoryRateLimiter), AuthorizationFilter::class.java)
+            .addFilterAfter(ApiContentTypeFilter(), AccountApiRateLimitFilter::class.java)
         
         return http.build()
     }
+
+    @Bean
+    fun requestRejectedHandler(): RequestRejectedHandler =
+        HttpStatusRequestRejectedHandler(HttpStatus.FORBIDDEN.value())
 
     @Bean
     fun corsConfigurationSource(): CorsConfigurationSource {
@@ -129,7 +172,7 @@ class SecurityConfig(
             allowedOrigins = origins
             allowedMethods = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
             allowedHeaders = listOf("Authorization", "Content-Type", "Accept", "X-Requested-With")
-            exposedHeaders = listOf("Retry-After")
+            exposedHeaders = listOf("Retry-After", ApiRequestContext.HEADER)
             allowCredentials = true
             maxAge = 3600
         }

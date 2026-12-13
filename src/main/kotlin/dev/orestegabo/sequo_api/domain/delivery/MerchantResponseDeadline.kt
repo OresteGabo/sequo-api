@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
+import dev.orestegabo.sequo_api.domain.operations.ScheduledJob
+
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
@@ -172,8 +174,10 @@ class MerchantResponseDeadlineService(
 @Component
 @ConditionalOnProperty(prefix = "sequo.merchant-fulfillment.response-deadline.scheduler", name = ["enabled"], havingValue = "true", matchIfMissing = true)
 class MerchantResponseDeadlineScheduler(private val deadlines: MerchantResponseDeadlineService) {
+    private val scheduledJob = ScheduledJob("merchant-response-deadline")
+
     @Scheduled(fixedDelayString = "\${sequo.merchant-fulfillment.response-deadline.scheduler.fixed-delay-ms:15000}")
-    fun run() { deadlines.enforce() }
+    fun run() = scheduledJob.run { deadlines.enforce() }
 }
 
 @RestController

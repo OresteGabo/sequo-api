@@ -319,11 +319,12 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
         assertEquals(403, send("PUT", "couriers/actual-courier/workforce", workforce(revision, "inactive-admin")).statusCode())
         assertEquals(0L, changes.count())
         lockers.save(RelayLockerRecord("real-slot", "site-a", relayLockerGridId = "fixture-grid", lockerCode = "A01", status = HubLockerStatus.AVAILABLE))
-        val slots = tree(get("relay-sites/site-a/slots"))
+        val activeAdmin = token(secondAdmin)
+        val slots = tree(get("relay-sites/site-a/slots", activeAdmin))
         assertEquals(1, slots.size())
         assertEquals("real-slot", slots[0]["id"].asText())
-        assertEquals(0, tree(get("relay-sites/site-b/slots")).size())
-        assertEquals(404, get("relay-sites/guessed-site/slots").statusCode())
+        assertEquals(0, tree(get("relay-sites/site-b/slots", activeAdmin)).size())
+        assertEquals(404, get("relay-sites/guessed-site/slots", activeAdmin).statusCode())
     }
 
     @Test

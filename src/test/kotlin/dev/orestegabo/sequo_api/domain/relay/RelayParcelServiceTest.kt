@@ -3,6 +3,7 @@ package dev.orestegabo.sequo_api.domain.relay
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -181,14 +182,22 @@ class RelayParcelServiceTest {
             verificationCommand(
                 parcel = released.value.parcel,
                 pickupCode = requireNotNull(released.value.pickupCode),
-                rawNumericCode = "000000",
-                identityDocumentMatched = false,
+                rawNumericCode = "123456",
+                identityDocumentMatched = true,
             )
         )
 
         assertTrue(duplicate is RelayParcelServiceResult.Accepted)
         assertEquals(released.value.parcel, duplicate.value.parcel)
         assertEquals(released.value.event, duplicate.value.event)
+
+        val altered = service.verifyPickup(verificationCommand(
+            parcel = released.value.parcel,
+            pickupCode = requireNotNull(released.value.pickupCode),
+            rawNumericCode = "000000",
+            identityDocumentMatched = false,
+        ))
+        assertEquals("relay_retry_conflict", assertIs<RelayParcelServiceResult.Rejected>(altered).rejection.code)
     }
 
     @Test

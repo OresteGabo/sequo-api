@@ -147,6 +147,20 @@ class PaymentWebhookService(
         return persistVerified(command)
     }
 
+    /** Re-drive unfinished reconciliation from the first accepted evidence without asking the provider again. */
+    @Transactional
+    internal fun replayVerifiedKkiapayPayment(checkoutId: String, reference: String): Boolean {
+        val provider = SequoPaymentProviders.Kkiapay
+        val receipt = events.findByProviderAndEventId(provider.value, "$reference:success") ?: return false
+        check(receipt.checkoutId == checkoutId && receipt.providerReference == reference &&
+            receipt.status == PaymentWebhookProviderStatus.VALIDATED) { "Stored payment evidence is inconsistent." }
+        if (receipt.reconciliationStatus == PaymentWebhookReconciliationStatus.PENDING ||
+            receipt.reconciliationStatus == PaymentWebhookReconciliationStatus.ERROR) {
+            publisher.publishEvent(receipt.toAcceptedEvent(provider))
+        }
+        return true
+    }
+
     private fun persistVerified(command: PaymentWebhookCommand): PaymentWebhookResult {
         val payloadHash = sha256(command.rawPayload)
         val existing = events.findByProviderAndEventId(command.provider.value, command.eventId)

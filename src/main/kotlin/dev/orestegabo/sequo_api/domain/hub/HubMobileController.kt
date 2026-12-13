@@ -133,7 +133,7 @@ class HubMobileController(
                         expectedAvailableAt = request.expectedAvailableAt,
                         updatedByUserId = authenticated.name,
                     ),
-                    operatorInitiated = true,
+                    operator = authenticated,
                 )
             )
         }
@@ -153,7 +153,7 @@ class HubMobileController(
         authentication: Authentication?,
         @RequestBody request: SaveOpeningHoursRequest,
     ): ResponseEntity<Any> =
-        hubAccessRequired(authentication, request.relayPointId) {
+        hubAccessRequired(authentication, request.relayPointId) { authenticated ->
             ResponseEntity.ok(
                 service.saveOpeningHours(
                     SaveHubOpeningHoursCommand(
@@ -178,7 +178,8 @@ class HubMobileController(
                             )
                         },
                         idempotencyKey = ApiInputPolicy.optionalIdempotencyKey(request.idempotencyKey),
-                    )
+                    ),
+                    operator = authenticated,
                 )
             )
         }

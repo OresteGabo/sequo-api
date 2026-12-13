@@ -11,13 +11,13 @@ Available auth flows today:
 | Flow | Existing route | Notes |
 | --- | --- | --- |
 | Social login | `POST /api/auth/social/{provider}` | Supports `GOOGLE`, `FACEBOOK`, and `APPLE` through provider verifiers. Social users are provisioned as customers by default when no existing account exists. |
-| WhatsApp OTP | `POST /api/auth/whatsapp/request`, `POST /api/auth/whatsapp/verify` | Uses an `AuthChallenge` with hashed code and 5-minute expiry. Current sender is a logging extension point. |
-| Passkey registration | `POST /api/auth/passkey/register/challenge`, `POST /api/auth/passkey/register/finish` | Requires authenticated user. Current verifier is an extension point, not a complete production WebAuthn stack. |
-| Passkey login | `POST /api/auth/passkey/authenticate/challenge`, `POST /api/auth/passkey/authenticate/finish` | Uses stored `UserIdentity` and challenge records. |
-| Cross-device login | `POST /api/auth/cross-device/initiate`, `POST /api/auth/cross-device/resolve` | Existing phone/device approval flow is phone-number based and requires local biometric confirmation in the resolving request. It issues normal user tokens. |
-| Refresh | `POST /api/auth/refresh` | Requires `refreshToken` and `deviceId`; refresh token is rotated by revoking the previous `UserDevice` session and issuing a new one. |
+| WhatsApp OTP | `POST /api/auth/whatsapp/request`, `POST /api/auth/whatsapp/verify` | The hashed code expires after five minutes. Verification consumes the phone's current challenge under a database lock. The sender remains a logging extension point. |
+| Passkey registration | `POST /api/auth/passkey/register/challenge`, `POST /api/auth/passkey/register/finish` | Requires an authenticated account and a configured verifier that performs WebAuthn validation. The default verifier disables registration. |
+| Passkey login | `POST /api/auth/passkey/authenticate/challenge`, `POST /api/auth/passkey/authenticate/finish` | The default verifier disables passkey sign-in. |
+| Cross-device login | `POST /api/auth/cross-device/initiate`, `POST /api/auth/cross-device/resolve` | The approving account must match the pending request. It issues normal tokens for the initiating device and app family, and consumes the request once. The request's local biometric confirmation flag describes the client's check. |
+| Refresh | `POST /api/auth/refresh` | Requires `refreshToken` and `deviceId`. The current refresh hash is replaced under a database lock. |
 | Logout | `POST /api/auth/logout` | Revokes the refresh session matching the provided refresh token. |
-| Logout all | `POST /api/auth/logout-all` | Revokes active refresh sessions for the authenticated user. |
+| Logout all | `POST /api/auth/logout-all` | Revokes active device sessions and invalidates outstanding bearer credentials for the authenticated user. |
 | Sessions | `GET /api/auth/sessions`, `DELETE /api/auth/sessions/{sessionId}` | Lists/revokes refresh sessions without exposing token hashes. |
 | Current user | `GET /api/auth/me` | Returns safe profile fields including roles. |
 
@@ -32,7 +32,9 @@ Available auth flows today:
 
 `JwtService` stores role information, merchant scopes, provider, email, and session id in the JWT session model. Protected routes use `Authorization: Bearer <accessToken>`.
 
-Refresh tokens are rotated: `refreshTokens` finds the hashed refresh token, validates device id, revokes the old device session, then issues a replacement token for the same device id/app source.
+Admin browser device sessions expire 24 hours after sign-in. Refresh rotates the token within that window. Native clients retain their existing device lifetime. The API checks the active account and session when accepting a bearer token.
+
+The Admin browser stores its bearer credentials in tab-scoped storage. Its auth flow uses the Authorization header. JavaScript on the Admin origin can read those credentials. [OWASP session storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#html5-web-storage-api)
 
 ## Roles And Authorization
 
@@ -45,13 +47,14 @@ Roles are defined in `AuthModels.kt`:
 - `RELAY_PARTNER`
 - `SUPPORT_AGENT`
 - `ADMIN`
+- `STAFF_MANAGER`
 - `SUPER_ADMIN`
 
 Useful role groups are defined in `RoleAuthorities.kt`:
 
-- `RoleGroups.AdminOnly = ADMIN, SUPER_ADMIN`
-- `RoleGroups.AdminOperations = SUPPORT_AGENT, ADMIN, SUPER_ADMIN`
-- `RoleGroups.MerchantOperators = MERCHANT_OWNER, MERCHANT_STAFF, ADMIN, SUPER_ADMIN`
+- `RoleGroups.AdminOnly` allows Operations, Staff managers, and Owners.
+- `RoleGroups.AdminReaders` also allows legacy Support accounts on supported read routes.
+- `RoleGroups.MerchantOperators` includes the administrator tiers and merchant roles. Merchant requests still require access to the specific merchant.
 
 `AuthorizationPolicy` allows `SUPER_ADMIN` broadly, allows `ADMIN` for non-delete operational actions, and allows `SUPPORT_AGENT` to read administrative monitoring operations.
 

@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.payment
 
+import dev.orestegabo.sequo_api.api.ApiInputException
 import dev.orestegabo.sequo_api.domain.DomainConfig
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -18,6 +19,27 @@ class PaymentWebhookServiceTest {
     private val fixtureSecrets = mapOf(SequoPaymentProviders.YasTogo to "yas-secret", SequoPaymentProviders.MoovAfrica to "moov-secret")
     private val service = PaymentWebhookService(repository, publisher, NormalizedPaymentWebhookFixtureVerifier(fixtureSecrets), entityManager)
     private val receivedAt = Instant.parse("2026-09-09T10:05:00Z")
+
+    @Test
+    fun normalizedWebhookRejectsMalformedJsonAndInvalidFieldsBeforeCallingTheService() {
+        val service = Mockito.mock(PaymentWebhookService::class.java)
+        val controller = PaymentWebhookController(service)
+        val now = Instant.now()
+        val valid = """{"eventId":"event-1","checkoutId":"checkout-1","paymentReference":"payment-1","providerReference":"provider-1","amountCfa":4000,"status":"VALIDATED","occurredAt":"$now"}"""
+        val invalidPayloads = listOf(
+            "[]",
+            "null",
+            "$valid{}",
+            valid.replace("\"status\":", "\"status\":\"PENDING\",\"status\":"),
+            valid.replace("\"provider-1\"", "42"),
+            valid.replace(now.toString(), "invalid-time"),
+        )
+        for (payload in invalidPayloads) {
+            assertFailsWith<ApiInputException> { controller.receive("yas_togo", now.epochSecond, "fixture", payload) }
+        }
+        assertFailsWith<ApiInputException> { controller.receive("yas_togo", Long.MAX_VALUE, "fixture", valid) }
+        Mockito.verifyNoInteractions(service)
+    }
 
     @Test
     fun acceptsSignedWebhookAndReplaysItIdempotently() {

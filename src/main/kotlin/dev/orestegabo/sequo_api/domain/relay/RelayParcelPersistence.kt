@@ -31,6 +31,7 @@ import org.springframework.context.ApplicationEventPublisher
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Query
+import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -151,6 +152,10 @@ interface RelayParcelRecordRepository : JpaRepository<RelayParcelRecord, String>
 
     fun findByOrderIdOrderByCreatedAtAsc(orderId: String): List<RelayParcelRecord>
     fun findByDeliveryMissionId(deliveryMissionId: String): List<RelayParcelRecord>
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from RelayParcelRecord p where p.deliveryMissionId = :missionId order by p.id")
+    fun lockForMissionAction(missionId: String): List<RelayParcelRecord>
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select p from RelayParcelRecord p where p.id = :id")
     fun lockForPickup(id: String): RelayParcelRecord?
@@ -331,6 +336,7 @@ class RelayParcelApplicationService(
     private val publisher: ApplicationEventPublisher,
     private val lockers: dev.orestegabo.sequo_api.domain.hub.RelayLockerRepository,
     private val eligibility: RelayOrderEligibilityService,
+    private val access: RelayOperatorAccess,
     private val orders: dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository? = null,
 ) {
     private val storageFeeService = RelayStorageFeeService()
@@ -443,8 +449,10 @@ class RelayParcelApplicationService(
     )
 
     @Transactional
-    fun evaluateDelayed(relayPointId: String, evaluatedAt: java.time.Instant): List<RelayParcel> =
-        persistence.lockReviewParcels(relayPointId).mapNotNull { parcel ->
+    fun evaluateDelayed(relayPointId: String, evaluatedAt: java.time.Instant, operator: Authentication? = null): List<RelayParcel> {
+        val parcels = persistence.lockReviewParcels(relayPointId)
+        if (operator != null) access.requireCurrentOperator(operator, relayPointId)
+        return parcels.mapNotNull { parcel ->
             val updated = domain.markDelayedIfNeeded(parcel, evaluatedAt)
             if (updated.status !in delayedNotificationStatuses || updated.status == parcel.status) return@mapNotNull null
             val type = if (updated.status == RelayParcelStatus.ReturnToSellerReview) RelayCustodyEventType.Review else RelayCustodyEventType.Delay
@@ -454,6 +462,7 @@ class RelayParcelApplicationService(
             publishRelayDelayEvent(updated)
             updated
         }
+    }
 
     @Transactional
     fun evaluateDelayedForAllRelayPoints(evaluatedAt: java.time.Instant): List<RelayParcel> =
@@ -493,9 +502,7 @@ class RelayParcelApplicationService(
         require(metadata.isNotBlank()) { "Problem metadata is required." }
         val parcel = persistence.lockParcel(parcelId)
             ?: return RelayParcelServiceResult.Rejected(RelayParcelRejection("parcel_not_found", "Relay parcel was not found."))
-        parcel.custodyEvents.firstOrNull { it.type == RelayCustodyEventType.Problem && it.idempotencyKey == idempotencyKey }?.let {
-            return RelayParcelServiceResult.Accepted(RelayParcelAccepted(parcel, event = it))
-        }
+        parcel.replayCustody(RelayCustodyEventType.Problem, idempotencyKey, eventId, actorUserId, metadata)?.let { return it }
         if (parcel.status.hasClearedRelayCustody) {
             return RelayParcelServiceResult.Rejected(RelayParcelRejection("parcel_not_reportable", "Resolved parcel cannot be reported as a problem."))
         }
@@ -514,7 +521,7 @@ class RelayParcelApplicationService(
         eventId: String,
         idempotencyKey: String,
         metadata: String,
-        returnedAt: java.time.Instant = java.time.Instant.now(),
+        returnedAt: java.time.Instant? = null,
     ): RelayParcelServiceResult {
         require(actorUserId.isNotBlank() && eventId.isNotBlank() && idempotencyKey.isNotBlank()) {
             "Actor, event id, and idempotency key are required."
@@ -522,13 +529,10 @@ class RelayParcelApplicationService(
         require(metadata.isNotBlank()) { "Return metadata is required." }
         val parcel = persistence.lockParcel(parcelId)
             ?: return RelayParcelServiceResult.Rejected(RelayParcelRejection("parcel_not_found", "Relay parcel was not found."))
-        parcel.custodyEvents.firstOrNull {
-            it.type == RelayCustodyEventType.ReturnDropoff && it.idempotencyKey == idempotencyKey
-        }?.let { existing ->
-            return RelayParcelServiceResult.Accepted(RelayParcelAccepted(parcel, event = existing))
-        }
+        parcel.replayCustody(RelayCustodyEventType.ReturnDropoff, idempotencyKey, eventId, actorUserId, metadata, returnedAt)?.let { return it }
+        val recordedAt = (returnedAt ?: java.time.Instant.now()).truncatedTo(java.time.temporal.ChronoUnit.MICROS)
         if (persistence.hasActiveRiderPickup(parcel)) return reservedForRider()
-        if (!domain.canReturnToSeller(parcel, returnedAt)) {
+        if (!domain.canReturnToSeller(parcel, recordedAt)) {
             return RelayParcelServiceResult.Rejected(
                 RelayParcelRejection("return_review_required", "Parcel must be due for return-to-seller review before it can be returned."),
             )
@@ -541,12 +545,12 @@ class RelayParcelApplicationService(
             type = RelayCustodyEventType.ReturnDropoff,
             metadata = metadata,
             idempotencyKey = idempotencyKey,
-            createdAt = returnedAt,
+            createdAt = recordedAt,
         )
         val returned = parcel.copy(
             status = RelayParcelStatus.ReturnedToSeller,
-            collectedAt = returnedAt,
-            updatedAt = returnedAt,
+            collectedAt = recordedAt,
+            updatedAt = recordedAt,
             custodyEvents = parcel.custodyEvents + event,
         )
         persistence.saveReturnToSeller(returned, event)

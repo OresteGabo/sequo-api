@@ -1,6 +1,8 @@
 package dev.orestegabo.sequo_api.domain.admin
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
+import org.springframework.jdbc.core.JdbcTemplate
 import dev.orestegabo.sequo_api.domain.auth.AuthProvider
 import dev.orestegabo.sequo_api.domain.auth.JwtService
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
@@ -33,6 +35,7 @@ import org.springframework.boot.test.web.server.LocalServerPort
 ])
 class AdminBusinessParameterInventoryHttpTest @Autowired constructor(
     private val jwt: JwtService,
+    private val jdbc: JdbcTemplate,
     private val plans: SubscriptionPlanRepository,
     private val pricingRecords: DeliveryPricingSettingsRepository,
     private val pricing: DeliveryPricingService,
@@ -96,7 +99,11 @@ class AdminBusinessParameterInventoryHttpTest @Autowired constructor(
 
     private fun get(path: String, role: RoleCode?): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI.create("http://localhost:$port$path"))
-        role?.let { request.header("Authorization", "Bearer ${jwt.generateAccessToken(UserSession("inventory-$it", null, AuthProvider.EMAIL, setOf(it)))}") }
+        role?.let {
+            val id = "inventory-$it"
+            jdbc.ensureActiveFixtureActor(id, it)
+            request.header("Authorization", "Bearer ${jwt.generateAccessToken(UserSession(id, null, AuthProvider.EMAIL, setOf(it)))}")
+        }
         return http.send(request.GET().build(), HttpResponse.BodyHandlers.ofString())
     }
 }

@@ -2,11 +2,21 @@ package dev.orestegabo.sequo_api.domain.relay
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.auth.*
+import dev.orestegabo.sequo_api.domain.delivery.CreateDeliveryMissionCommand
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordDestination
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordMode
+import dev.orestegabo.sequo_api.domain.hub.HubLockerAvailabilityReason
+import dev.orestegabo.sequo_api.domain.hub.HubLockerStatus
+import dev.orestegabo.sequo_api.domain.hub.HubMobileService
+import dev.orestegabo.sequo_api.domain.hub.LockerAvailabilityCommand
+import dev.orestegabo.sequo_api.domain.hub.SaveHubOpeningHoursCommand
+import dev.orestegabo.sequo_api.domain.hub.WeeklyOpeningHourCommand
 import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.DayOfWeek
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -14,6 +24,8 @@ import kotlin.test.*
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
+import org.springframework.web.server.ResponseStatusException
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = ["spring.datasource.url=jdbc:h2:mem:relay_operator_http;DB_CLOSE_DELAY=-1"])
@@ -24,6 +36,8 @@ class RelayOperatorHttpTest @Autowired constructor(
     private val credentials: RelayPickupCodeRecordRepository,
     private val missions: dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionService,
     private val legacyParcels: RelayParcelApplicationService,
+    private val pickupOperations: RelayPickupOperations,
+    private val hubs: HubMobileService,
 ) {
     @LocalServerPort private var port = 0
     private val client = HttpClient.newHttpClient()
@@ -45,12 +59,89 @@ class RelayOperatorHttpTest @Autowired constructor(
     }
 
     // Historical/manual records remain supported reads. New HTTP writes must use guided custody.
-    private fun legacyParcel(site: String, actor: String, at: Instant = Instant.now()): String {
+    private fun legacyParcel(site: String, actor: String, at: Instant = Instant.now(), missionId: String? = null): String {
         val id = "parcel-${UUID.randomUUID()}"
         assertIs<RelayParcelServiceResult.Accepted>(legacyParcels.createParcel(RelayParcelCreateCommand(id, site,
-            orderId = "isolated-order", category = RelayParcelCategory.GeneralGoods, depositCode = "deposit-$id",
+            orderId = "isolated-order", deliveryMissionId = missionId, category = RelayParcelCategory.GeneralGoods, depositCode = "deposit-$id",
             availableLockers = listOf(RelayLocker("slot-$id", site, true, false)), createdAt = at), actor))
         return id
+    }
+
+    @Test fun transactionalHubAndMissionWritesUseCurrentRelayScope() {
+        val originalId = token(RoleCode.RELAY_PARTNER).first
+        val replacementId = token(RoleCode.RELAY_PARTNER).first
+        val authorities = listOf(RoleCode.RELAY_PARTNER.toGrantedAuthority())
+        val original = UsernamePasswordAuthenticationToken(originalId, null, authorities)
+        val replacement = UsernamePasswordAuthenticationToken(replacementId, null, authorities)
+        val siteId = "site-${UUID.randomUUID()}"
+        val site = points.saveAndFlush(RelayPointRecord(id = siteId, operatorUserId = originalId, name = "Reassignment fixture"))
+        val locker = LockerAvailabilityCommand("slot-${UUID.randomUUID()}", siteId, HubLockerStatus.AVAILABLE,
+            null, updatedByUserId = replacementId)
+        hubs.updateLockerAvailability(locker)
+        val hours = SaveHubOpeningHoursCommand(siteId, "Africa/Lome", listOf(WeeklyOpeningHourCommand(DayOfWeek.MONDAY, false)))
+        hubs.saveOpeningHours(hours, operator = original)
+        val mission = missions.create(CreateDeliveryMissionCommand("RELAY-${UUID.randomUUID()}", "isolated-order",
+            deliveryMode = DeliveryMissionRecordMode.RELAY, destinationType = DeliveryMissionRecordDestination.RELAY_POINT))
+        legacyParcel(siteId, originalId, missionId = mission.id)
+
+        site.operatorUserId = replacementId
+        points.saveAndFlush(site)
+        val maintenance = locker.copy(status = HubLockerStatus.MAINTENANCE, reason = HubLockerAvailabilityReason.JAMMED_LOCK)
+        val changedHours = hours.copy(weeklyHours = listOf(WeeklyOpeningHourCommand(DayOfWeek.TUESDAY, false)))
+        assertEquals(403, assertFailsWith<ResponseStatusException> {
+            hubs.updateLockerAvailability(maintenance, operator = original)
+        }.statusCode.value())
+        assertEquals(403, assertFailsWith<ResponseStatusException> {
+            hubs.saveOpeningHours(changedHours, operator = original)
+        }.statusCode.value())
+        assertEquals(403, assertFailsWith<ResponseStatusException> {
+            pickupOperations.mutateMissionAsCurrentOperator(mission.id, original) { error("Denied mutations must not run.") }
+        }.statusCode.value())
+        assertEquals(403, assertFailsWith<ResponseStatusException> {
+            pickupOperations.mutateMissionAsCurrentOperator(mission.id, replacement, requiresCustomerHandoff = true) {
+                error("A deposited parcel cannot be released before its handoff.")
+            }
+        }.statusCode.value())
+
+        assertEquals(HubLockerStatus.AVAILABLE, hubs.lockers(siteId).single().status)
+        assertEquals(DayOfWeek.MONDAY, hubs.getOpeningHours(siteId).weeklyHours.single().dayOfWeek)
+        assertEquals(HubLockerStatus.MAINTENANCE, hubs.updateLockerAvailability(maintenance, operator = replacement).status)
+        assertEquals(DayOfWeek.TUESDAY, hubs.saveOpeningHours(changedHours, operator = replacement).weeklyHours.single().dayOfWeek)
+        assertEquals(mission.id, pickupOperations.mutateMissionAsCurrentOperator(mission.id, replacement) { mission.id })
+    }
+
+    @Test fun transactionalCustodyMutationsRequireTheCurrentlyAssignedOperator() {
+        val original = token(RoleCode.RELAY_PARTNER)
+        val replacement = token(RoleCode.RELAY_PARTNER)
+        val siteId = "site-${UUID.randomUUID()}"
+        val site = points.saveAndFlush(RelayPointRecord(id = siteId, operatorUserId = original.first, name = "Reassignment fixture"))
+        val parcelId = legacyParcel(siteId, original.first, Instant.now().minusSeconds(31L * 86400))
+        val authorities = listOf(RoleCode.RELAY_PARTNER.toGrantedAuthority())
+        val oldOperator = UsernamePasswordAuthenticationToken(original.first, null, authorities)
+        val newOperator = UsernamePasswordAuthenticationToken(replacement.first, null, authorities)
+
+        site.operatorUserId = replacement.first
+        points.saveAndFlush(site)
+        val releaseFailure = assertFailsWith<ResponseStatusException> {
+            pickupOperations.release(parcelId, siteId, oldOperator, null, null, true,
+                UUID.randomUUID().toString(), UUID.randomUUID().toString())
+        }
+        assertEquals(403, releaseFailure.statusCode.value())
+        val reviewFailure = assertFailsWith<ResponseStatusException> {
+            pickupOperations.review(parcelId, oldOperator, UUID.randomUUID().toString(), UUID.randomUUID().toString(), "Fixture review")
+        }
+        assertEquals(403, reviewFailure.statusCode.value())
+        assertEquals(403, assertFailsWith<ResponseStatusException> {
+            legacyParcels.evaluateDelayed(siteId, Instant.now(), oldOperator)
+        }.statusCode.value())
+        assertFailsWith<ResponseStatusException> { pickupOperations.mutateAsCurrentOperator(parcelId, oldOperator) { error("Denied mutations must not run.") } }
+        assertTrue(legacyParcels.getParcel(parcelId)?.custodyEvents.orEmpty().none { it.type == RelayCustodyEventType.Review })
+
+        assertIs<RelayParcelServiceResult.Accepted>(pickupOperations.review(
+            parcelId, newOperator, UUID.randomUUID().toString(), UUID.randomUUID().toString(), "Fixture review",
+        ))
+        assertEquals(replacement.first, legacyParcels.getParcel(parcelId)?.custodyEvents
+            ?.single { it.type == RelayCustodyEventType.Review }?.actorUserId)
     }
 
     @Test fun overdueDecisionsExposeStoredActorsAndRequireAuthorizedCurrentCustody() {
@@ -62,6 +153,10 @@ class RelayOperatorHttpTest @Autowired constructor(
         points.save(RelayPointRecord(id = site, operatorUserId = operator.first, name = "Decision fixture"))
         points.save(RelayPointRecord(id = otherSite, operatorUserId = other.first, name = "Other decision fixture"))
         val parcel = legacyParcel(site, operator.first, Instant.now().minusSeconds(31L * 86400))
+        val slotId = "slot-$parcel"
+        val occupiedSlot = LockerAvailabilityCommand(slotId, site, HubLockerStatus.OCCUPIED,
+            HubLockerAvailabilityReason.SYSTEM_OCCUPIED, updatedByUserId = admin.first)
+        hubs.updateLockerAvailability(occupiedSlot)
         val path = "/api/relay/parcels/$parcel"
         val review = mapOf("eventId" to UUID.randomUUID().toString(), "idempotencyKey" to UUID.randomUUID().toString(),
             "metadata" to "Keep parcel pending SEQUO collection.")
@@ -82,6 +177,14 @@ class RelayOperatorHttpTest @Autowired constructor(
         assertEquals(403, call("POST", "$path/return-to-seller", operator.second, disposition).statusCode())
         val returned = (1..2).map { CompletableFuture.supplyAsync { call("POST", "$path/return-to-seller", admin.second, disposition) } }.map { it.join() }
         returned.forEach { assertEquals(200, it.statusCode(), it.body()) }
+        assertEquals(HubLockerStatus.AVAILABLE, hubs.lockers(site).single { it.lockerId == slotId }.status)
+        // The same space can be assigned again after the first parcel leaves custody.
+        hubs.updateLockerAvailability(occupiedSlot)
+        assertEquals(200, call("POST", "$path/return-to-seller", admin.second, disposition).statusCode())
+        assertEquals(HubLockerStatus.OCCUPIED, hubs.lockers(site).single { it.lockerId == slotId }.status)
+        assertEquals(409, call("POST", "$path/return-to-seller", admin.second, disposition + ("metadata" to "Changed instructions.")).statusCode())
+        assertEquals(200, call("POST", "$path/review", operator.second, review).statusCode())
+        assertEquals(409, call("POST", "$path/review", operator.second, review + ("metadata" to "Changed review.")).statusCode())
         val readback = stored()
         assertEquals("ReturnedToSeller", readback["status"].asText())
         val savedReturn = readback["history"].single { it["type"].asText() == "ReturnDropoff" }

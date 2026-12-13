@@ -106,9 +106,10 @@ class ResendAdminEmailCodeSenderTest {
         try {
             val transport = ResendAdminEmailTransport(HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build(), URI.create("http://127.0.0.1:${server.address.port}/emails"))
             assertTrue(transport.send(key, "{}", "test-idempotency"))
-            responseBody = "{}"; assertFalse(transport.send(key, "{}", "test-idempotency"))
+            responseBody = "{}"; assertFailsWith<AdminEmailTransportUncertainException> { transport.send(key, "{}", "test-idempotency") }
             status = 422; assertFalse(transport.send(key, "{}", "test-idempotency"))
-            status = 302; assertFalse(transport.send(key, "{}", "test-idempotency"))
+            status = 503; assertFailsWith<AdminEmailTransportUncertainException> { transport.send(key, "{}", "test-idempotency") }
+            status = 302; assertFailsWith<AdminEmailTransportUncertainException> { transport.send(key, "{}", "test-idempotency") }
             assertEquals(0, forwardedRequests)
         } finally { server.stop(0) }
     }

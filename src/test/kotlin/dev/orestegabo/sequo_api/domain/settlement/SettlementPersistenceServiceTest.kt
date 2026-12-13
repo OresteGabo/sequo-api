@@ -1,6 +1,9 @@
 package dev.orestegabo.sequo_api.domain.settlement
 
 import java.time.Instant
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -56,7 +59,18 @@ class SettlementPersistenceServiceTest @Autowired constructor(
         )
 
         assertEquals(0, service.evaluateEligible(receivedAt.minusSeconds(1)).size)
-        assertEquals(1, service.evaluateEligible(receivedAt.plusSeconds(1)).size)
-        assertEquals(MerchantPayoutStatus.Eligible, payouts.findById("payout-eligible-1").orElseThrow().status)
+        val start = CyclicBarrier(2)
+        val eligibleAt = receivedAt.plusSeconds(1)
+        val attempts = (1..2).map {
+            CompletableFuture.supplyAsync {
+                start.await(5, TimeUnit.SECONDS)
+                service.evaluateEligible(eligibleAt)
+            }
+        }
+        assertEquals(listOf(0, 1), attempts.map { it.get(5, TimeUnit.SECONDS).size }.sorted())
+        assertTrue(service.evaluateEligible(eligibleAt.plusSeconds(1)).isEmpty())
+        val payout = payouts.findById("payout-eligible-1").orElseThrow()
+        assertEquals(MerchantPayoutStatus.Eligible, payout.status)
+        assertEquals(eligibleAt, payout.updatedAt)
     }
 }

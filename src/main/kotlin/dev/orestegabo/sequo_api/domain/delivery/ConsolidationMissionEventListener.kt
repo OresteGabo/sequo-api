@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
+import dev.orestegabo.sequo_api.config.ApiRequestContext
 import java.time.Instant
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
@@ -29,12 +30,9 @@ class ConsolidationMissionEventListener(
                 actor = event.actorUserId,
             )
         }.onFailure { error ->
-            logger.warn(
-                "Could not synchronize consolidation collection for order {} and sub-order {}: {}",
-                event.orderId,
-                event.subOrderId,
-                error.message,
-            )
+            logger.atWarn().addKeyValue("orderId", event.orderId).addKeyValue("subOrderId", event.subOrderId)
+                .addKeyValue("errorType", error.javaClass.simpleName).addKeyValue("requestId", ApiRequestContext.currentId())
+                .log("Consolidation pickup history update failed")
         }
     }
 }

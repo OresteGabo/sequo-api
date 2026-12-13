@@ -152,7 +152,7 @@ class AccountSessionHttpTest @Autowired constructor(
     @Test
     fun savedContactAndDestinationStayWithTheirOwner() {
         val customer = token(account("contact-owner", RoleCode.CUSTOMER), AppSource.SEQUO_APP)
-        val other = token(account("contact-other", RoleCode.COURIER), AppSource.SEQUO_RIDER)
+        val other = token(account("contact-other", RoleCode.CUSTOMER), AppSource.SEQUO_APP)
         val addresses = "/api/customer/addresses"
         val destination = """{"kind":"HOME","label":"Home","recipientName":"Fixture Recipient","phoneNumber":"+22890000001","city":"Lome","streetHint":"Fixture landmark"}"""
         val address = read(request("POST", addresses, customer, destination))

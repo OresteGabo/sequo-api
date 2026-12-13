@@ -177,6 +177,14 @@ class RelayParcelPersistenceServiceTest @Autowired constructor(
         val replay = application.returnToSeller(
             parcelId = "parcel-return-review-1",
             actorUserId = actorId,
+            eventId = "return-dropoff-1",
+            idempotencyKey = "return-review-1",
+            metadata = "Seller received the parcel.",
+            returnedAt = now,
+        )
+        val conflict = application.returnToSeller(
+            parcelId = "parcel-return-review-1",
+            actorUserId = actorId,
             eventId = "different-event",
             idempotencyKey = "return-review-1",
             metadata = "Replay.",
@@ -187,6 +195,7 @@ class RelayParcelPersistenceServiceTest @Autowired constructor(
         assertEquals(RelayParcelStatus.ReturnedToSeller, first.value.parcel.status)
         assertTrue(replay is RelayParcelServiceResult.Accepted)
         assertEquals("return-dropoff-1", replay.value.event?.id)
+        assertEquals("relay_retry_conflict", (conflict as RelayParcelServiceResult.Rejected).rejection.code)
         assertEquals(RelayCustodyEventType.ReturnDropoff, eventRepository.findById("return-dropoff-1").orElseThrow().type)
     }
 

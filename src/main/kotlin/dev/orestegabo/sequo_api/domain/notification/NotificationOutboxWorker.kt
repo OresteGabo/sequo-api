@@ -3,6 +3,7 @@ package dev.orestegabo.sequo_api.domain.notification
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.time.Instant
+import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 
 data class NotificationOutboxWorkerRunResult(
@@ -86,29 +87,39 @@ class NotificationOutboxWorker(
     private val merchantAudience: MerchantNotificationAudience,
 ) {
     private val objectMapper = ObjectMapper()
+    private val logger = LoggerFactory.getLogger(javaClass)
 
     fun dispatchReady(
         workerId: String,
         limit: Int = 20,
-        now: Instant = Instant.now(),
+        now: Instant? = null,
     ): NotificationOutboxWorkerRunResult {
         require(workerId.isNotBlank()) { "workerId cannot be blank." }
-        val readyEvents = outboxService.listReady(limit, now)
+        val readyEvents = outboxService.listReady(limit, now ?: Instant.now())
         var claimedEvents = 0
         var dispatchedMessages = 0
         val sent = mutableListOf<String>()
         val failed = mutableListOf<String>()
 
-        readyEvents.forEach { ready ->
-            val claimed = outboxService.claim(ready.eventId, workerId, now) ?: return@forEach
+        for (ready in readyEvents) {
+            if (Thread.currentThread().isInterrupted) break
+            val claimedAt = now ?: Instant.now()
+            val claimed = outboxService.claim(ready.eventId, workerId, claimedAt) ?: continue
             claimedEvents += 1
             try {
-                dispatchedMessages += dispatch(claimed, now)
-                outboxService.markSent(claimed.eventId, workerId, now)
-                sent += claimed.eventId
+                dispatchedMessages += dispatch(claimed, claimedAt)
+                if (outboxService.markSent(claimed.eventId, workerId, claimed.attemptCount, now ?: Instant.now()) != null) {
+                    sent += claimed.eventId
+                }
             } catch (e: Exception) {
-                outboxService.markFailed(claimed.eventId, workerId, now)
-                failed += claimed.eventId
+                logger.atWarn().addKeyValue("outboxId", claimed.id).addKeyValue("eventType", claimed.eventType)
+                    .addKeyValue("attempt", claimed.attemptCount).addKeyValue("errorType", e.javaClass.simpleName)
+                    .log("Notification outbox dispatch failed")
+                if (e is InterruptedException) Thread.currentThread().interrupt()
+                if (Thread.currentThread().isInterrupted) break
+                if (outboxService.markFailed(claimed.eventId, workerId, claimed.attemptCount, now ?: Instant.now()) != null) {
+                    failed += claimed.eventId
+                }
             }
         }
 

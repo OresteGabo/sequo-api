@@ -6,16 +6,16 @@ import org.mockito.Mockito
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.test.context.bean.override.mockito.MockitoBean
-import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Duration
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
-@SpringBootTest
-@Transactional
+@SpringBootTest(properties = ["spring.datasource.url=jdbc:h2:mem:admin_email_otp;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE"])
 class AdminAuthControllerEmailCodeTest @Autowired constructor(
     private val controller: AdminAuthController,
     private val emailCodeRepository: AdminEmailCodeRepository,
@@ -68,7 +68,7 @@ class AdminAuthControllerEmailCodeTest @Autowired constructor(
         )
         val verifyBody = verifyResponse.body as AdminAuthController.ExchangeLoginResponse
         val access = requireNotNull(jwtService.parseAccessToken(verifyBody.accessToken))
-        val savedCode = requireNotNull(emailCodeRepository.findFirstByEmailNormalizedAndStatusOrderByRequestedAtDesc("admin-email@sequo.test", AdminEmailCodeStatus.CONSUMED))
+        val savedCode = emailCodeRepository.findAll().single()
 
         assertEquals(200, requestResponse.statusCode.value())
         assertEquals("SENT_IF_ELIGIBLE", requestBody.status)
@@ -77,6 +77,7 @@ class AdminAuthControllerEmailCodeTest @Autowired constructor(
         assertEquals(200, verifyResponse.statusCode.value())
         assertEquals(setOf(RoleCode.ADMIN), access.roles)
         assertEquals(AppSource.SEQUO_ADMIN, requireNotNull(userDeviceRepository.findByDeviceId("admin-email-browser")).appSource)
+        assertEquals(AdminEmailCodeStatus.CONSUMED, savedCode.status)
         assertNotNull(savedCode.consumedAt)
     }
 
@@ -190,6 +191,39 @@ class AdminAuthControllerEmailCodeTest @Autowired constructor(
         assertEquals(eligible.body, unknown.body)
         assertEquals(0, emailCodeRepository.count())
         assertEquals(401, controller.verifyEmailCode(AdminAuthController.EmailCodeVerifyRequest("provider-fail@sequo.test", "ABC-DEF", "failed-email-device")).statusCode.value())
+    }
+
+    @Test
+    fun codeIsUsableWhileTheProviderIsStillAcknowledgingDelivery() {
+        val email = "receive-before-ack@sequo.test"
+        userRepository.save(User(email = email, roles = mutableSetOf(RoleCode.ADMIN)))
+        Mockito.doAnswer { invocation ->
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive())
+            val code = invocation.getArgument<String>(1)
+            val verification = controller.verifyEmailCode(AdminAuthController.EmailCodeVerifyRequest(email, code, "before-ack-browser"))
+            assertEquals(200, verification.statusCode.value())
+            null
+        }.`when`(emailCodeSender).send(Mockito.eq(email) ?: email, Mockito.anyString(), Mockito.any(Instant::class.java) ?: Instant.EPOCH)
+
+        assertEquals(200, controller.requestEmailCode(AdminAuthController.EmailCodeRequest(email)).statusCode.value())
+        assertEquals(AdminEmailCodeStatus.CONSUMED, emailCodeRepository.findAll().single().status)
+    }
+
+    @Test
+    fun unconfirmedDeliveryKeepsTheCommittedCodeUsableWithoutRevealingEligibility() {
+        val email = "unconfirmed-delivery@sequo.test"
+        userRepository.save(User(email = email, roles = mutableSetOf(RoleCode.ADMIN)))
+        Mockito.doThrow(AdminEmailDeliveryException(deliveryUncertain = true)).`when`(emailCodeSender).send(
+            Mockito.anyString(), Mockito.anyString(), Mockito.any(Instant::class.java) ?: Instant.EPOCH,
+        )
+        val eligible = controller.requestEmailCode(AdminAuthController.EmailCodeRequest(email))
+        val unknown = controller.requestEmailCode(AdminAuthController.EmailCodeRequest("unconfirmed-unknown@sequo.test"))
+
+        assertEquals(200, eligible.statusCode.value())
+        assertEquals(eligible.body, unknown.body)
+        assertEquals(AdminEmailCodeStatus.PENDING, emailCodeRepository.findAll().single().status)
+        val verified = controller.verifyEmailCode(AdminAuthController.EmailCodeVerifyRequest(email, capturedSentCode(), "unconfirmed-browser"))
+        assertEquals(200, verified.statusCode.value())
     }
 
     private fun capturedSentCode(): String {

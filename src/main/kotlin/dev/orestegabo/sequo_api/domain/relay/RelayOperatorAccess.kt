@@ -6,8 +6,10 @@ import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.auth.hasRole
 import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.http.HttpStatus
 import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Service
+import org.springframework.web.server.ResponseStatusException
 
 interface RelayPointRepository : JpaRepository<RelayPointRecord, String> {
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
@@ -30,4 +32,14 @@ class RelayOperatorAccess(private val points: RelayPointRepository) {
     fun assignedPoints(authentication: Authentication): List<RelayPointRecord> =
         if (authentication.hasAnyRole(RoleGroups.AdminOnly)) points.findAll()
         else points.findByOperatorUserId(authentication.name).filter { it.status == "ACTIVE" }
+
+    /** Run after locking custody so an operator reassignment and the custody write serialize. */
+    internal fun requireCurrentOperator(authentication: Authentication, relayPointId: String) {
+        if (!authentication.isAuthenticated) throw ResponseStatusException(HttpStatus.FORBIDDEN)
+        if (authentication.hasAnyRole(RoleGroups.AdminOnly)) return
+        if (!authentication.hasRole(RoleCode.RELAY_PARTNER)) throw ResponseStatusException(HttpStatus.FORBIDDEN)
+        val point = points.lockForAdministration(relayPointId)
+        if (point == null || point.status != "ACTIVE" || point.operatorUserId != authentication.name)
+            throw ResponseStatusException(HttpStatus.FORBIDDEN)
+    }
 }

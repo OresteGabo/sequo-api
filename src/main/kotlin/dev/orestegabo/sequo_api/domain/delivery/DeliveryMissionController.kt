@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
+import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
@@ -29,8 +31,7 @@ class DeliveryMissionController(
     private val orderLifecycle: OrderDeliveryLifecycleService,
     private val courierAvailability: CourierAvailabilityService,
     private val relayFulfillment: dev.orestegabo.sequo_api.domain.relay.RelayFulfillmentService,
-    private val relayAccess: dev.orestegabo.sequo_api.domain.relay.RelayOperatorAccess,
-    private val relayParcels: dev.orestegabo.sequo_api.domain.relay.RelayParcelRecordRepository,
+    private val relayPickup: dev.orestegabo.sequo_api.domain.relay.RelayPickupOperations,
     private val assignments: GuardedDeliveryAssignmentService,
     private val administrativeAudit: DeliveryAdminAudit,
     private val directProof: DirectDeliveryProofService,
@@ -71,7 +72,7 @@ class DeliveryMissionController(
         authentication: Authentication?,
         @RequestBody request: CreateDeliveryMissionCommand,
     ): ResponseEntity<Any> = adminOnly(authentication) {
-        ResponseEntity.ok(service.create(request))
+        ResponseEntity.ok(service.createManually(request.validatedManualMission()))
     }
 
     @PostMapping("/dispatch-ready")
@@ -87,9 +88,13 @@ class DeliveryMissionController(
         authentication: Authentication?,
         @RequestBody request: ExpireStaleMissionsRequest,
     ): ResponseEntity<Any> = adminOnly(authentication) {
+        val maxTimeoutMinutes = Duration.ofDays(30).toMinutes()
+        requireApiInput(request.offerTimeoutMinutes in 1..maxTimeoutMinutes && request.pickupTimeoutMinutes in 1..maxTimeoutMinutes) {
+            "Offer and pickup timeouts must be between one minute and 30 days."
+        }
         ResponseEntity.ok(
             service.expireStaleMissions(
-                evaluatedAt = request.evaluatedAt,
+                evaluatedAt = ApiInputPolicy.evaluationTime(request.evaluatedAt),
                 offerTimeout = Duration.ofMinutes(request.offerTimeoutMinutes),
                 pickupTimeout = Duration.ofMinutes(request.pickupTimeoutMinutes),
                 limit = request.limit,
@@ -142,10 +147,11 @@ class DeliveryMissionController(
             service.listForCourier(visibleCourierId, statuses)
         }
         val actor = requireNotNull(authentication)
-        val visible = if (actor.hasRole(RoleCode.COURIER) && !actor.hasAnyRole(RoleGroups.AdminReaders)) {
+        val visible = if (!actor.hasAnyRole(RoleGroups.AdminReaders)) {
             missions.filter { service.canReadAsRider(it, userId ?: actor.name) }
+                .map { service.riderReadSnapshot(it, summary = true) }
         } else missions
-        ResponseEntity.ok(visible)
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(visible)
     }
 
     @GetMapping("/{missionId}")
@@ -159,7 +165,8 @@ class DeliveryMissionController(
         if (!canReadMission(actor, userId ?: actor.name, mission)) {
             return@missionReadRequired ResponseEntity.status(403).build()
         }
-        ResponseEntity.ok(mission)
+        val visible = if (actor.hasAnyRole(RoleGroups.AdminReaders)) mission else service.riderReadSnapshot(mission, summary = false)
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(visible)
     }
 
     @PostMapping("/{missionId}/assign")
@@ -325,18 +332,17 @@ class DeliveryMissionController(
         @PathVariable missionId: String,
         @RequestBody request: RelayReleaseRequest,
     ): ResponseEntity<Any> = roleActorRequired(authentication, userId, RoleGroups.RelayOperators) {
-        if (!relayMissionAllowed(requireNotNull(authentication), missionId, released = true))
-            return@roleActorRequired ResponseEntity.status(403).build()
-        val result = service.transitionIdempotent(
-            missionId = missionId,
-            actorId = it,
-            event = DeliveryMissionEvent.RelayReleasesToCustomer,
-            idempotencyKey = request.idempotencyKey,
-            proof = request.proofMetadata,
-            relayPickupValidated = request.pickupCodeValidated,
-            identityValidated = request.identityValidated,
-        )
-        result.markOrderDelivered(actorUserId = it).toResponse()
+        relayPickup.mutateMissionAsCurrentOperator(missionId, requireNotNull(authentication), requiresCustomerHandoff = true) {
+            service.transitionIdempotent(
+                missionId = missionId,
+                actorId = it,
+                event = DeliveryMissionEvent.RelayReleasesToCustomer,
+                idempotencyKey = request.idempotencyKey,
+                proof = request.proofMetadata,
+                relayPickupValidated = request.pickupCodeValidated,
+                identityValidated = request.identityValidated,
+            ).markOrderDelivered(actorUserId = it).toResponse()
+        }
     }
 
     @PostMapping("/{missionId}/problem")
@@ -346,29 +352,26 @@ class DeliveryMissionController(
         @PathVariable missionId: String,
         @RequestBody request: ProblemRequest,
     ): ResponseEntity<Any> = roleActorRequired(authentication, userId, RoleGroups.DeliveryProblemReporters) {
-        if (requireNotNull(authentication).hasRole(RoleCode.RELAY_PARTNER) && !authentication.hasAnyRole(RoleGroups.AdminOnly) &&
-            !relayMissionAllowed(authentication, missionId)) return@roleActorRequired ResponseEntity.status(403).build()
-        if (authentication.hasRole(RoleCode.COURIER) && !authentication.hasAnyRole(RoleGroups.AdminOnly)) {
-            return@roleActorRequired service.reportRiderProblem(
-                missionId, it, RiderDeliveryIncidentRequest(reason = request.reason, idempotencyKey = request.idempotencyKey),
-            ).toResponse()
+        val actor = requireNotNull(authentication)
+        val isAdmin = actor.hasAnyRole(RoleGroups.AdminOnly)
+        val report = {
+            if (actor.hasRole(RoleCode.COURIER) && !isAdmin) {
+                service.reportRiderProblem(
+                    missionId, it, RiderDeliveryIncidentRequest(reason = request.reason, idempotencyKey = request.idempotencyKey),
+                ).toResponse()
+            } else {
+                service.transitionIdempotent(
+                    missionId = missionId,
+                    actorId = it,
+                    event = DeliveryMissionEvent.ReportProblem,
+                    idempotencyKey = request.idempotencyKey,
+                    problemReason = request.reason,
+                ).toResponse()
+            }
         }
-        service.transitionIdempotent(
-            missionId = missionId,
-            actorId = it,
-            event = DeliveryMissionEvent.ReportProblem,
-            idempotencyKey = request.idempotencyKey,
-            problemReason = request.reason,
-        ).toResponse()
-    }
-
-    private fun relayMissionAllowed(actor: Authentication, missionId: String, released: Boolean = false): Boolean {
-        if (actor.hasAnyRole(RoleGroups.AdminOnly)) return true
-        val parcels = relayParcels.findByDeliveryMissionId(missionId)
-        return parcels.isNotEmpty() && parcels.all {
-            relayAccess.permits(actor, it.relayPointId) &&
-                (!released || it.status == dev.orestegabo.sequo_api.domain.relay.RelayParcelStatus.PickedUp)
-        }
+        if (actor.hasRole(RoleCode.RELAY_PARTNER) && !isAdmin)
+            relayPickup.mutateMissionAsCurrentOperator(missionId, actor, action = report)
+        else report()
     }
 
     private fun adminOnly(authentication: Authentication?, operation: (Authentication) -> ResponseEntity<Any>): ResponseEntity<Any> =
@@ -631,6 +634,42 @@ class RiderMissionController(
         return ResponseEntity.ok(mission)
     }
 }
+
+private fun CreateDeliveryMissionCommand.validatedManualMission(): CreateDeliveryMissionCommand = copy(
+    deliveryCode = ApiInputPolicy.requiredShortText(deliveryCode, "deliveryCode", 64),
+    orderId = ApiInputPolicy.requiredIdentifier(orderId, "orderId"),
+    merchantSubOrderId = merchantSubOrderId?.let { ApiInputPolicy.requiredIdentifier(it, "merchantSubOrderId") },
+    assignmentReason = ApiInputPolicy.optionalLongText(assignmentReason, "assignmentReason", 1_000),
+    relayDestination = relayDestination?.let { destination ->
+        requireApiInput(destination.latitude in -90.0..90.0 && destination.longitude in -180.0..180.0) {
+            "Invalid relay coordinates."
+        }
+        destination.copy(
+            id = ApiInputPolicy.requiredIdentifier(destination.id, "relayPointId"),
+            name = ApiInputPolicy.requiredShortText(destination.name, "relayName", 120),
+            city = ApiInputPolicy.optionalShortText(destination.city, "city", 128),
+            neighborhood = ApiInputPolicy.optionalShortText(destination.neighborhood, "neighborhood", 128),
+            landmark = ApiInputPolicy.optionalShortText(destination.landmark, "landmark", 500),
+        )
+    },
+    deliveryOption = deliveryOption?.let { option ->
+        requireApiInput(option.etaMinMinutes >= 0 && option.etaMaxMinutes >= option.etaMinMinutes && option.deliveryFeeCfa >= 0) {
+            "Invalid delivery option time or fee."
+        }
+        val pricing = option.scheduledPricing?.let { pricing ->
+            requireApiInput(pricing.distanceBaseFeeCfa >= 0 && pricing.distanceFeeCfa >= 0 && pricing.weightFeeCfa >= 0 &&
+                pricing.standardWeightGrams >= 0 && pricing.chargedWeightGrams >= 0 && pricing.specialItems.size <= 100) {
+                "Invalid scheduled delivery pricing."
+            }
+            pricing.copy(specialItems = pricing.specialItems.map { item ->
+                requireApiInput(item.quantity > 0 && item.unitFeeCfa >= 0) { "Invalid scheduled delivery item." }
+                item.copy(cartItemId = ApiInputPolicy.requiredIdentifier(item.cartItemId, "cartItemId"),
+                    productId = ApiInputPolicy.requiredIdentifier(item.productId, "productId"))
+            })
+        }
+        option.copy(zoneId = ApiInputPolicy.requiredIdentifier(option.zoneId, "zoneId"), scheduledPricing = pricing)
+    },
+)
 
 private fun DeliveryMissionServiceResult.toResponse(): ResponseEntity<Any> =
     when (this) {

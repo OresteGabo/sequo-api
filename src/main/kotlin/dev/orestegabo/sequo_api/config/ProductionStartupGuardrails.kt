@@ -1,8 +1,9 @@
 package dev.orestegabo.sequo_api.config
 
+import org.springframework.beans.factory.InitializingBean
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.ApplicationArguments
-import org.springframework.boot.ApplicationRunner
+import org.springframework.boot.context.properties.bind.Bindable
+import org.springframework.boot.context.properties.bind.Binder
 import org.springframework.core.env.Environment
 import org.springframework.stereotype.Component
 
@@ -18,6 +19,12 @@ data class StartupSecuritySettings(
     val hibernateDdlAuto: String?,
     val h2ConsoleEnabled: Boolean,
     val adminCodeEncryptionSecret: String? = null,
+    val debugMode: Boolean = false,
+    val traceMode: Boolean = false,
+    val publicErrorDetails: Boolean = false,
+    val actuatorWebExposure: Set<String> = setOf("health"),
+    val actuatorHealthDetailsExposed: Boolean = false,
+    val actuatorHealthComponentsExposed: Boolean = false,
 )
 
 object StartupSecurityChecks {
@@ -25,6 +32,9 @@ object StartupSecurityChecks {
         if (!requiresStrictSecurity(settings)) return emptyList()
 
         val findings = mutableListOf<String>()
+        if (settings.allowDevDefaults) {
+            findings += "sequo.security.allow-dev-defaults must be false outside isolated Docker development."
+        }
         requireSecret(
             propertyName = "sequo.auth.jwt.secret",
             value = settings.jwtSecret,
@@ -51,14 +61,29 @@ object StartupSecurityChecks {
         requireSafeCorsSettings(settings.corsAllowedOrigins, findings)
         requireSafeDatabaseSettings(settings, findings)
         requireNoTrackedPlaceholders(settings, findings)
+        if (settings.debugMode || settings.traceMode) {
+            findings += "Spring Boot debug and trace must be false in production-like profiles."
+        }
+        if (settings.publicErrorDetails) {
+            findings += "spring.web.error must exclude exception diagnostics from responses in production-like profiles."
+        }
+        if ((settings.actuatorWebExposure - SAFE_ACTUATOR_WEB_ENDPOINTS).isNotEmpty()) {
+            findings += "management.endpoints.web.exposure.include may only expose health and info in production-like profiles."
+        }
+        if (settings.actuatorHealthDetailsExposed) {
+            findings += "management.endpoint.health.show-details must be never in production-like profiles."
+        }
+        if (settings.actuatorHealthComponentsExposed) {
+            findings += "management.endpoint.health.show-components must be never in production-like profiles."
+        }
 
         return findings
     }
 
     fun requiresStrictSecurity(settings: StartupSecuritySettings): Boolean {
         val activeProfiles = settings.activeProfiles.map { it.lowercase() }.toSet()
-        if (settings.allowDevDefaults) return false
-        return activeProfiles.any { it in STRICT_SECURITY_PROFILES }
+        if (activeProfiles.any { it in DEPLOYED_PROFILES }) return true
+        return "docker" in activeProfiles && !settings.allowDevDefaults
     }
 
     private fun requireSecret(
@@ -85,6 +110,9 @@ object StartupSecurityChecks {
         }
         if (datasourceUrl.lowercase().startsWith("jdbc:h2:")) {
             findings += "spring.datasource.url must not use H2 in production-like profiles."
+        }
+        if (settings.datasourceUsername.isNullOrBlank() || settings.datasourcePassword.isNullOrBlank()) {
+            findings += "spring.datasource.username and spring.datasource.password must be explicitly configured."
         }
         if (hibernateDdlAuto in UNSAFE_DDL_AUTO_VALUES) {
             findings += "spring.jpa.hibernate.ddl-auto must not be '$hibernateDdlAuto' in production-like profiles."
@@ -137,7 +165,8 @@ object StartupSecurityChecks {
     }
 
     private const val MIN_SECRET_LENGTH = 32
-    private val STRICT_SECURITY_PROFILES = setOf("docker", "prod", "production", "stage", "staging", "demo")
+    private val DEPLOYED_PROFILES = setOf("prod", "production", "stage", "staging", "demo")
+    private val SAFE_ACTUATOR_WEB_ENDPOINTS = setOf("health", "info")
     private val UNSAFE_DDL_AUTO_VALUES = setOf("create", "create-drop", "update")
     private val KNOWN_UNSAFE_JWT_SECRETS = setOf(
         "sequo_auth_dev_secret_key_2026_v1",
@@ -195,8 +224,8 @@ class ProductionStartupGuardrails(
     private val h2ConsoleEnabled: Boolean,
     @Value("\${sequo.admin-auth.code-encryption-secret:}")
     private val adminCodeEncryptionSecret: String?,
-) : ApplicationRunner {
-    override fun run(args: ApplicationArguments) {
+) : InitializingBean {
+    override fun afterPropertiesSet() {
         val findings = StartupSecurityChecks.unsafeProductionFindings(
             StartupSecuritySettings(
                 activeProfiles = environment.activeProfiles.toSet(),
@@ -210,6 +239,17 @@ class ProductionStartupGuardrails(
                 hibernateDdlAuto = hibernateDdlAuto,
                 h2ConsoleEnabled = h2ConsoleEnabled,
                 adminCodeEncryptionSecret = adminCodeEncryptionSecret,
+                debugMode = environment.getProperty("debug", Boolean::class.java, false),
+                traceMode = environment.getProperty("trace", Boolean::class.java, false),
+                publicErrorDetails = environment.getProperty("spring.web.error.include-exception", Boolean::class.java, false) ||
+                    listOf("message", "stacktrace", "binding-errors").any {
+                        !environment.getProperty("spring.web.error.include-$it", "never").equals("never", ignoreCase = true)
+                    },
+                actuatorWebExposure = Binder.get(environment)
+                    .bind("management.endpoints.web.exposure.include", Bindable.setOf(String::class.java))
+                    .orElse(null) ?: setOf("health"),
+                actuatorHealthDetailsExposed = publicHealthVisibilityEnabled("show-details"),
+                actuatorHealthComponentsExposed = publicHealthVisibilityEnabled("show-components"),
             )
         )
 
@@ -217,4 +257,8 @@ class ProductionStartupGuardrails(
             "Unsafe production configuration: ${findings.joinToString(" ")}"
         }
     }
+
+    private fun publicHealthVisibilityEnabled(property: String): Boolean =
+        listOf("management.endpoint.health", "management.endpoint.health.group.liveness", "management.endpoint.health.group.readiness")
+            .any { !environment.getProperty("$it.$property", "never").equals("never", ignoreCase = true) }
 }

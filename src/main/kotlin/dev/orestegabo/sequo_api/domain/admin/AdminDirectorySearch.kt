@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.admin
 
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.AuthProvider
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.User
@@ -34,6 +35,8 @@ data class AdminDirectoryPage<T>(
     val limit: Int,
     val hasNext: Boolean,
 )
+
+private const val MAX_DIRECTORY_PAGE = 1000
 
 @Service
 class AdminDirectorySearchService(
@@ -90,7 +93,8 @@ class AdminDirectorySearchService(
     private fun searchTerm(q: String?): String? = ApiInputPolicy.optionalShortText(q, "q", 160)?.lowercase()
 
     private fun pageRequest(page: Int, limit: Int): PageRequest {
-        require(page in 0..100_000 && limit in 1..100) { "Use page 0–100000 and limit 1–100." }
+        requireApiInput(page in 0..MAX_DIRECTORY_PAGE) { "page must be between 0 and $MAX_DIRECTORY_PAGE." }
+        requireApiInput(limit in 1..100) { "limit must be between 1 and 100." }
         return PageRequest.of(page, limit, Sort.by(Sort.Order.desc("createdAt"), Sort.Order.asc("id")))
     }
 
@@ -100,7 +104,7 @@ class AdminDirectorySearchService(
     }
 
     private fun <T : Any, R> Slice<T>.directoryPage(convert: (T) -> R) =
-        AdminDirectoryPage(content.map(convert), number, size, hasNext())
+        AdminDirectoryPage(content.map(convert), number, size, number < MAX_DIRECTORY_PAGE && hasNext())
 }
 
 @RestController

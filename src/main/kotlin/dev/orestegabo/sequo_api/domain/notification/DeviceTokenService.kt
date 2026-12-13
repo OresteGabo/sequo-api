@@ -4,6 +4,7 @@ import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
 import dev.orestegabo.sequo_api.domain.auth.AppSource
 import dev.orestegabo.sequo_api.domain.auth.UserDeviceRepository
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
+import dev.orestegabo.sequo_api.domain.auth.isAuthenticationSessionActive
 import jakarta.persistence.EntityManager
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
@@ -94,7 +95,7 @@ class DeviceTokenService(
         entityManager.refresh(user)
         if (!accountAccess.canAuthenticate(user)) throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
         val session = command.sessionId?.let { userDevices.lockByIdAndUserId(it, command.userId) }
-        if (command.sessionId != null && (session == null || session.revokedAt != null || !session.expiresAt.isAfter(occurredAt))) {
+        if (command.sessionId != null && session?.isAuthenticationSessionActive(occurredAt) != true) {
             throw ResponseStatusException(HttpStatus.FORBIDDEN)
         }
         if (command.appFamily == NotificationAppFamily.SEQUO_MERCHANT) {
@@ -255,6 +256,7 @@ class DeviceTokenService(
     private fun merchantDeliveryTokens(userId: String, merchantId: String, now: Instant): List<DeviceFcmToken> {
         if (!merchantAudience.hasActiveMembership(userId, merchantId)) return emptyList()
         val signedInDevices = userDevices.findAllByUserIdAndRevokedAtIsNullAndExpiresAtAfter(userId, now)
+            .filter { it.isAuthenticationSessionActive(now) }
             .mapTo(hashSetOf()) { it.deviceId }
         return repository.findByUserIdAndAppFamilyAndStatus(userId, NotificationAppFamily.SEQUO_MERCHANT, DeviceFcmTokenStatus.ACTIVE)
             .filter { it.deviceId in signedInDevices && it.platform != NotificationPlatform.WEB }

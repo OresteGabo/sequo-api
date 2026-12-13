@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.auth
 
 import io.jsonwebtoken.Jwts
 import io.jsonwebtoken.security.Keys
+import java.time.Instant
 import java.util.Date
 import java.util.UUID
 import kotlin.test.Test
@@ -46,6 +47,7 @@ class JwtServiceTest {
         assertEquals(setOf(RoleCode.MERCHANT_OWNER, RoleCode.COURIER), session.roles)
         assertEquals(setOf("merchant-a", "merchant-b"), session.merchantScopeIds)
         assertEquals("refresh-session-1", session.sessionId)
+        assertNotNull(session.accessTokenExpiresAt)
     }
 
     @Test
@@ -97,6 +99,14 @@ class JwtServiceTest {
     }
 
     @Test
+    fun signedAccessTokenMustHaveAnExpiration() {
+        val provider = AuthProvider.EMAIL.name
+        val roles = listOf(RoleCode.CUSTOMER.name)
+        assertNull(jwtService.parseAccessToken(signedToken(provider, roles, expiresAt = null)))
+        assertNull(jwtService.parseAccessToken(signedToken(provider, roles, expiresAt = Instant.now().minusSeconds(1))))
+    }
+
+    @Test
     fun unknownProviderOrRoleClaimsAreRejectedWithoutAuthenticating() {
         val unknownProvider = signedToken(provider = "PASSWORD", roles = listOf(RoleCode.CUSTOMER.name))
         val unknownRole = signedToken(provider = AuthProvider.EMAIL.name, roles = listOf("OPS_ADMIN"))
@@ -123,6 +133,7 @@ class JwtServiceTest {
     private fun signedToken(
         provider: String,
         roles: Any,
+        expiresAt: Instant? = Instant.now().plusSeconds(60),
     ): String {
         val now = Date()
         return Jwts.builder()
@@ -136,7 +147,7 @@ class JwtServiceTest {
             .claim("token_use", TokenUse.ACCESS.name)
             .issuedAt(now)
             .notBefore(now)
-            .expiration(Date(now.time + 60_000))
+            .apply { expiresAt?.let { expiration(Date.from(it)) } }
             .signWith(Keys.hmacShaKeyFor(secret.toByteArray()))
             .compact()
     }

@@ -1,6 +1,7 @@
 package dev.orestegabo.sequo_api.domain.auth
 
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.safeRequestMessage
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import org.springframework.http.CacheControl
@@ -443,10 +444,10 @@ class AuthController(
             )
 
     private fun invalidAuthRequest(error: IllegalArgumentException): ResponseEntity<Any> =
-        ResponseEntity.badRequest().body(
+        ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(
             AuthErrorResponse(
                 code = "invalid_auth_request",
-                message = error.message ?: "Invalid authentication request.",
+                message = safeRequestMessage(error, "Check your sign-in details and try again."),
             )
         )
 

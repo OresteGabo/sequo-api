@@ -107,15 +107,21 @@ class TestAccountAccessService(@Value("\${sequo.auth.test-accounts.enabled:false
 }
 
 @RestController @RequestMapping("/api/auth/test-accounts")
-class TestAccountAccessController(private val access:TestAccountAccessService,private val limiter:InMemoryRateLimiter) {
+class TestAccountAccessController(
+    private val access: TestAccountAccessService,
+    private val limiter: InMemoryRateLimiter,
+    private val subjects: RateLimitClientSubjects,
+) {
     data class Login(val username:String,val password:String,val appFamily:String,val device:AuthController.DeviceRequest)
     @GetMapping fun capability()=ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(mapOf("enabled" to access.enabled))
     @PostMapping("/session")
     fun login(@RequestBody body:Login,request:HttpServletRequest):ResponseEntity<Any> {
         if(!access.enabled) return ResponseEntity.notFound().build()
-        val decisions=listOf(limiter.consume("test-login.ip",request.remoteAddr,RateLimitRule(80,Duration.ofMinutes(10))),
-            limiter.consume("test-login.user",body.username.trim().take(80).lowercase().ifBlank{"empty"},RateLimitRule(10,Duration.ofMinutes(10))))
-        if(decisions.any{!it.allowed}) return ResponseEntity.status(429).cacheControl(CacheControl.noStore()).header("Retry-After",decisions.maxOf{it.retryAfterSeconds}.toString()).build()
+        val originLimit = limiter.consume("test-login.ip", subjects.httpSubject(request), RateLimitRule(80, Duration.ofMinutes(10)))
+        if (!originLimit.allowed) return rateLimited(originLimit)
+        val accountLimit = limiter.consume("test-login.user", rateLimitSubjectHash(body.username.trim().take(80).lowercase()),
+            RateLimitRule(10, Duration.ofMinutes(10)))
+        if (!accountLimit.allowed) return rateLimited(accountLimit)
         val tokens = access.login(body.username, body.password, body.appFamily, DeviceBinding(
             deviceId = body.device.deviceId,
             appSource = body.device.appSource,
@@ -126,4 +132,7 @@ class TestAccountAccessController(private val access:TestAccountAccessService,pr
         return if(tokens==null) ResponseEntity.status(401).cacheControl(CacheControl.noStore()).body(mapOf("message" to "Test sign-in failed. Check the credentials, app and account expiry."))
             else ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(tokens)
     }
+
+    private fun rateLimited(decision: RateLimitDecision): ResponseEntity<Any> = ResponseEntity.status(429)
+        .cacheControl(CacheControl.noStore()).header("Retry-After", decision.retryAfterSeconds.toString()).build()
 }

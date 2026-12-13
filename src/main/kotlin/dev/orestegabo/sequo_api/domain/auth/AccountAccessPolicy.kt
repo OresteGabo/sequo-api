@@ -19,16 +19,14 @@ class AccountAccessPolicy(
 
     fun allows(session: UserSession): Boolean {
         val sessionId = session.sessionId
-        if (sessionId != null && !devices.existsByIdAndUserIdAndRevokedAtIsNullAndExpiresAtAfter(
-                sessionId, session.userId, Instant.now(),
-            )) return false
-
-        val user = users.findById(session.userId).orElse(null)
-        // Untouched legacy credentials have no version. Check pending requests for them as well.
-        if (session.authorizationVersion != null || user?.authorizationVersion != null) {
-            if (user == null || !user.active || !user.status.canAuthenticate() ||
-                session.authorizationVersion != user.authorizationVersion) return false
+        if (sessionId != null) {
+            val now = Instant.now()
+            if (!devices.existsActiveSession(
+                    sessionId, session.userId, now, AppSource.SEQUO_ADMIN, now.minus(ADMIN_WEB_SESSION_LIFETIME),
+                )) return false
         }
-        return !deletionRequests.blocksAccountAccess(session.userId)
+
+        val user = users.findById(session.userId).orElse(null) ?: return false
+        return session.authorizationVersion == user.authorizationVersion && canAuthenticate(user)
     }
 }

@@ -1,10 +1,19 @@
 package dev.orestegabo.sequo_api.config
 
+import dev.orestegabo.sequo_api.api.ApiInputPolicy.MAX_WEBHOOK_BODY_BYTES
 import jakarta.servlet.FilterChain
+import jakarta.servlet.ReadListener
+import jakarta.servlet.ServletInputStream
 import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletRequestWrapper
 import jakarta.servlet.http.HttpServletResponse
+import java.io.ByteArrayInputStream
+import java.nio.charset.Charset
 import org.springframework.http.HttpMethod
+import org.springframework.http.MediaType
 import org.springframework.web.filter.OncePerRequestFilter
+
+internal const val MAX_JSON_BODY_BYTES = 256 * 1024
 
 class ApiContentTypeFilter : OncePerRequestFilter() {
 
@@ -13,13 +22,36 @@ class ApiContentTypeFilter : OncePerRequestFilter() {
         response: HttpServletResponse,
         filterChain: FilterChain,
     ) {
-        if (request.method in BODY_METHODS && hasBody(request) && !isJson(request.contentType) && !isPhotoUpload(request)) {
-            response.status = HttpServletResponse.SC_UNSUPPORTED_MEDIA_TYPE
-            response.contentType = "application/json"
-            response.writer.write("{\"code\":\"unsupported_media_type\",\"message\":\"Request bodies must use application/json.\"}")
+        if (!request.isApiRequest() || request.method !in BODY_METHODS || request.contentLengthLong == 0L || isPhotoUpload(request)) {
+            filterChain.doFilter(request, response)
             return
         }
-        filterChain.doFilter(request, response)
+        if (!isJson(request.contentType)) {
+            if (request.contentLengthLong < 0 && request.inputStream.read() == -1) {
+                filterChain.doFilter(request, response)
+                return
+            }
+            ApiBoundaryErrors.respond(
+                response, HttpServletResponse.SC_UNSUPPORTED_MEDIA_TYPE,
+                message = "Request bodies must use application/json.",
+            )
+            return
+        }
+        val path = request.requestURI.removePrefix(request.contextPath)
+        val limit = if (path.startsWith("/api/payments/webhooks/") || path == "/api/payments/kkiapay/webhook") {
+            MAX_WEBHOOK_BODY_BYTES
+        } else MAX_JSON_BODY_BYTES
+        if (request.contentLengthLong > limit) {
+            rejectOversize(response)
+            return
+        }
+        // Servlet requests can arrive without a Content-Length (for example via HTTP/2 or chunked transfer).
+        val body = request.inputStream.readNBytes(limit + 1)
+        if (body.size > limit) {
+            rejectOversize(response)
+            return
+        }
+        filterChain.doFilter(BoundedJsonRequest(request, body), response)
     }
 
     private fun isPhotoUpload(request: HttpServletRequest): Boolean =
@@ -27,14 +59,20 @@ class ApiContentTypeFilter : OncePerRequestFilter() {
             PHOTO_UPLOAD_PATHS.any { it.matches(request.requestURI.removePrefix(request.contextPath)) } &&
             request.contentType?.substringBefore(';')?.trim()?.equals("multipart/form-data", ignoreCase = true) == true
 
-    private fun hasBody(request: HttpServletRequest): Boolean =
-        request.contentLengthLong > 0 || !request.getHeader("Transfer-Encoding").isNullOrBlank()
-
     private fun isJson(contentType: String?): Boolean {
-        val mediaType = contentType?.substringBefore(';')?.trim()?.lowercase() ?: return false
-        return mediaType == "application/json" ||
-            (mediaType.startsWith("application/") && mediaType.endsWith("+json"))
+        if (contentType == null) return false
+        return runCatching {
+            val mediaType = MediaType.parseMediaType(contentType)
+            mediaType.type.equals("application", ignoreCase = true) && !mediaType.isWildcardSubtype &&
+                (mediaType.subtype.equals("json", ignoreCase = true) || mediaType.subtype.endsWith("+json", ignoreCase = true)) &&
+                (mediaType.charset == null || mediaType.charset == Charsets.UTF_8)
+        }.getOrDefault(false)
     }
+
+    private fun rejectOversize(response: HttpServletResponse) = ApiBoundaryErrors.respond(
+        response, HttpServletResponse.SC_REQUEST_ENTITY_TOO_LARGE,
+        code = "request_too_large", message = "The request body exceeds the size limit.",
+    )
 
     private companion object {
         val PHOTO_UPLOAD_PATHS = listOf(
@@ -49,4 +87,21 @@ class ApiContentTypeFilter : OncePerRequestFilter() {
             HttpMethod.DELETE.name(),
         )
     }
+}
+
+private class BoundedJsonRequest(request: HttpServletRequest, body: ByteArray) : HttpServletRequestWrapper(request) {
+    private val source = ByteArrayInputStream(body)
+    private val stream = object : ServletInputStream() {
+        override fun read(): Int = source.read()
+        override fun read(bytes: ByteArray, offset: Int, length: Int): Int = source.read(bytes, offset, length)
+        override fun isFinished(): Boolean = source.available() == 0
+        override fun isReady(): Boolean = true
+        override fun setReadListener(listener: ReadListener) {
+            throw IllegalStateException("This API uses synchronous request body reads.")
+        }
+    }
+
+    override fun getInputStream(): ServletInputStream = stream
+
+    override fun getReader() = stream.bufferedReader(characterEncoding?.let(Charset::forName) ?: Charsets.UTF_8)
 }

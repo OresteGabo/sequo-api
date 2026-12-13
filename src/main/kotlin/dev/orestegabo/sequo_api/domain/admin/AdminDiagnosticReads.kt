@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.admin
 
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.api.ApiErrorResponse
+import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.hasRole
 import dev.orestegabo.sequo_api.domain.hub.AccountDeletionRequestRepository
@@ -82,8 +83,10 @@ class AdminDiagnosticReadController(
     fun conflict(error: AdminPartyConflict): ResponseEntity<ApiErrorResponse> =
         ResponseEntity.status(409).cacheControl(CacheControl.noStore()).body(ApiErrorResponse(error.code, error.message))
 
-    private fun page(limit: Int, property: String, number: Int = 0) =
-        PageRequest.of(number.coerceAtLeast(0), limit.coerceIn(1, 200), Sort.by(Sort.Direction.DESC, property, "id"))
+    private fun page(limit: Int, property: String, number: Int = 0): PageRequest {
+        requireApiInput(number in 0..100_000) { "page must be between 0 and 100000." }
+        return PageRequest.of(number, limit.coerceIn(1, 200), Sort.by(Sort.Direction.DESC, property, "id"))
+    }
     private fun identifier(value: String) = ApiInputPolicy.requiredIdentifier(value, "id")
     private fun ok(value: Any): ResponseEntity<Any> = ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(value)
     private fun found(value: Any?): ResponseEntity<Any> = value?.let(::ok) ?: ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build()

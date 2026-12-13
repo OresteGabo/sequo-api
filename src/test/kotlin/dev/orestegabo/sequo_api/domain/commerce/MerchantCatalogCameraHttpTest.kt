@@ -7,6 +7,7 @@ import dev.orestegabo.sequo_api.domain.auth.JwtService
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.UserSession
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
 import java.awt.Color
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
@@ -188,8 +189,11 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
         return client.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray())
     }
 
-    private fun token(shop: String, role: RoleCode = RoleCode.MERCHANT_OWNER): String =
-        jwt.generateAccessToken(UserSession("actor-$shop-${role.name}", null, AuthProvider.EMAIL, setOf(role), setOf(shop)))
+    private fun token(shop: String, role: RoleCode = RoleCode.MERCHANT_OWNER): String {
+        val id = "actor-$shop-${role.name}"
+        jdbc.ensureActiveFixtureActor(id, role)
+        return jwt.generateAccessToken(UserSession(id, null, AuthProvider.EMAIL, setOf(role), setOf(shop)))
+    }
 
     private fun HttpResponse<String>.okJson(): JsonNode {
         assertEquals(200, statusCode(), body())

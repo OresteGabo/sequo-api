@@ -1,7 +1,9 @@
 package dev.orestegabo.sequo_api.domain.admin
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.auth.*
+import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -26,6 +28,7 @@ class ActivityJournalHttpTest @Autowired constructor(
     private val users: UserRepository, private val auth: AuthService, private val jwt: JwtService,
     private val records: ActivityJournalRepository, private val writer: ActivityJournalWriter,
     private val transactions: PlatformTransactionManager, private val authAudit: AdminAuthAuditService,
+    private val references: PublicReferenceRegistry,
 ) {
     @LocalServerPort private var port = 0
     private val client = HttpClient.newHttpClient()
@@ -49,6 +52,8 @@ class ActivityJournalHttpTest @Autowired constructor(
         assertEquals(2, json.readTree(call("/api/admin/web/activity?operationId=$operation&since=2000-01-01T00:00:00Z&until=2100-01-01T00:00:00Z", token).body()).size())
         assertEquals(2, json.readTree(call("/api/admin/web/activity?targetReference=userId%3D$target", token).body()).size())
         assertEquals(0, json.readTree(call("/api/admin/web/activity?operationId=$operation&page=1", token).body()).size())
+        assertEquals(400, call("/api/admin/web/activity?actorUserId=not%20an%20id", token).statusCode())
+        assertEquals(400, call("/api/admin/web/activity?targetReference=${"x".repeat(1001)}", token).statusCode())
         assertFalse(history.body().contains("SECRET"))
         assertFalse(history.body().contains(token))
         // Reads do not create noise in the mutation history.
@@ -65,6 +70,34 @@ class ActivityJournalHttpTest @Autowired constructor(
         assertEquals(403, call("/api/admin/web/activity", token).statusCode())
         assertTrue(call("/api/admin/web/activity", null).statusCode() in setOf(401, 403))
         assertEquals(400, call("/api/admin/web/activity?limit=101", token(user(RoleCode.SUPER_ADMIN))).statusCode())
+    }
+
+    @Test fun operationalHistorySkipsReferenceLookupsBeforePaginationWhileRawHistoryRetainsThem() {
+        val actor = user(RoleCode.ADMIN)
+        val actorId = assertNotNull(actor.id)
+        val token = token(actor)
+        val reference = references.reference(PublicReferenceKind.USER, actorId)
+        assertEquals(200, call("/api/activity-fixture/$actorId", token, "POST").statusCode())
+        assertEquals(200, call("/api/references/resolve", token, "POST", """{"kind":"USER","reference":"$reference"}""").statusCode())
+
+        val history = "/api/admin/web/activity?actorUserId=$actorId"
+        val raw = call(history, token)
+        assertEquals(200, raw.statusCode())
+        val lookup = json.readTree(raw.body()).filter { it.path("action").asText() == "POST /api/references/resolve" }
+        assertEquals(2, lookup.size)
+        assertEquals(setOf("STARTED", "HTTP_SUCCEEDED"), lookup.map { it.path("phase").asText() }.toSet())
+        assertEquals(200, lookup.single { it.path("phase").asText() == "HTTP_SUCCEEDED" }.path("httpStatus").asInt())
+
+        val operational = "$history&operationalOnly=true&limit=1"
+        val phases = (0..1).map { page ->
+            val response = call("$operational&page=$page", token)
+            assertEquals(200, response.statusCode())
+            val row = json.readTree(response.body()).single()
+            assertEquals("POST /api/activity-fixture/{userId}", row.path("action").asText())
+            row.path("phase").asText()
+        }
+        assertEquals(setOf("STARTED", "HTTP_SUCCEEDED"), phases.toSet())
+        assertTrue(json.readTree(call("$operational&page=2", token).body()).isEmpty)
     }
 
     @Test fun auditSurvivesBusinessRollbackAndAuthEventsArePersisted() {

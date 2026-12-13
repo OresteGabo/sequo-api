@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.order
 
+import dev.orestegabo.sequo_api.api.ApiStatusException
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderRepository
 import dev.orestegabo.sequo_api.domain.payment.PaymentWebhookCommand
 import dev.orestegabo.sequo_api.domain.payment.PaymentWebhookProviderStatus
@@ -7,10 +8,14 @@ import dev.orestegabo.sequo_api.domain.payment.PaymentWebhookService
 import dev.orestegabo.sequo_api.domain.payment.SequoPaymentProviders
 import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.springframework.beans.factory.annotation.Autowired
@@ -72,6 +77,34 @@ class PendingPaymentCheckoutServiceTest @Autowired constructor(
         val completed = pendingCheckouts.findById(request.checkoutId).orElseThrow()
         assertEquals(PendingPaymentCheckoutStatus.COMPLETED, completed.status)
         assertEquals("yas-provider-tx-1", completed.providerReference)
+        val replay = orderController.processOrder("customer-webhook-reconcile", request)
+        assertEquals(HttpStatus.OK, replay.statusCode)
+        assertEquals(order.id, (replay.body as OrderFulfillmentResponse).fulfillment.order.id)
+        assertEquals(2, merchantSubOrders.findByOrderId(order.id).size)
+    }
+
+    @Test
+    fun `concurrent legacy submissions preserve the first checkout intent`() {
+        val request = request(checkoutId = "checkout-legacy-concurrent")
+        val customer = "customer-legacy-concurrent"
+        val start = CountDownLatch(1)
+        Executors.newFixedThreadPool(2).use { pool ->
+            val submissions = List(2) {
+                pool.submit<HttpStatus> {
+                    check(start.await(5, TimeUnit.SECONDS))
+                    HttpStatus.valueOf(orderController.processOrder(customer, request).statusCode.value())
+                }
+            }
+            start.countDown()
+            assertEquals(List(2) { HttpStatus.ACCEPTED }, submissions.map { it.get(10, TimeUnit.SECONDS) })
+        }
+        val stored = assertNotNull(pendingCheckouts.findByCheckoutIdAndCustomerId(request.checkoutId, customer))
+        val changed = request.copy(lines = listOf(request.lines.first().copy(productName = "Changed meal"), request.lines.last()))
+        assertEquals(HttpStatus.CONFLICT, assertFailsWith<ApiStatusException> { orderController.processOrder(customer, changed) }.statusCode)
+        assertEquals(HttpStatus.CONFLICT,
+            assertFailsWith<ApiStatusException> { orderController.processOrder("another-customer", request) }.statusCode)
+        assertEquals(stored.requestPayload, pendingCheckouts.findById(request.checkoutId).orElseThrow().requestPayload)
+        assertEquals(null, orders.findByCheckoutId(request.checkoutId))
     }
 
     @Test

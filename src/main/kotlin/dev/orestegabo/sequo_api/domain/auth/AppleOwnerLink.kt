@@ -96,7 +96,7 @@ class AppleOwnerLinkService(
         val session = lockAdminSession(ownerId, adminSessionId)
             ?: fail(AppleOwnerLinkFailure.ADMIN_SESSION_REQUIRED)
         val now = Instant.now()
-        if (!session.isLiveAt(now) || owner.authorizationVersion != authorizationVersion)
+        if (!session.isAuthenticationSessionActive(now) || owner.authorizationVersion != authorizationVersion)
             fail(AppleOwnerLinkFailure.ADMIN_SESSION_REQUIRED)
 
         links.invalidatePending(ownerId, now)
@@ -136,7 +136,7 @@ class AppleOwnerLinkService(
         val session = lockAdminSession(ownerId, link.adminSessionId) ?: fail(AppleOwnerLinkFailure.DENIED)
         val now = Instant.now()
         if (!link.isPending(now)) fail(AppleOwnerLinkFailure.INVALID)
-        if (!challenge.expiresAt.isAfter(now) || !session.isLiveAt(now) ||
+        if (!challenge.expiresAt.isAfter(now) || !session.isAuthenticationSessionActive(now) ||
             owner.authorizationVersion != link.authorizationVersion ||
             normalizedShareableEmail(owner.email) != link.ownerEmailNormalized
         ) fail(AppleOwnerLinkFailure.DENIED)
@@ -195,8 +195,6 @@ class AppleOwnerLinkService(
         entityManager.refresh(session)
         return session.takeIf { it.appSource == AppSource.SEQUO_ADMIN && it.adminWebAuthenticated }
     }
-
-    private fun UserDevice.isLiveAt(now: Instant): Boolean = revokedAt == null && expiresAt.isAfter(now)
 
     private fun normalizedShareableEmail(value: String?): String? =
         value?.let { runCatching { ApiInputPolicy.normalizedIdentityEmail(it) }.getOrNull() }

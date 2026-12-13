@@ -29,6 +29,20 @@ class ApiContentTypeFilterTest {
     }
 
     @Test
+    fun rejectsAmbiguousOrUnsupportedJsonContentTypes() {
+        for (type in listOf("application/*+json", "application/json;charset=iso-8859-1", "application/json;charset=invalid")) {
+            val request = MockHttpServletRequest("POST", "/api/orders/process").apply {
+                contentType = type
+                setContent("{}".toByteArray())
+            }
+            val response = MockHttpServletResponse()
+            filter.doFilter(request, response, chain)
+            assertEquals(415, response.status)
+        }
+        Mockito.verifyNoInteractions(chain)
+    }
+
+    @Test
     fun acceptsJsonAndVendorJsonBodies() {
         listOf("application/json", "application/vnd.sequo+json; charset=utf-8").forEach { contentType ->
             val request = MockHttpServletRequest("POST", "/api/orders/process").apply {

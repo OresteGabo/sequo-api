@@ -13,7 +13,7 @@ interface AdminEmailCodeSender {
 }
 
 class AdminEmailDeliveryUnavailableException : RuntimeException("Admin email sign-in is unavailable.")
-class AdminEmailDeliveryException : RuntimeException("Admin email delivery failed.")
+class AdminEmailDeliveryException(val deliveryUncertain: Boolean = false) : RuntimeException("Admin email delivery failed.")
 
 @Service
 class ResendAdminEmailCodeSender(
@@ -59,14 +59,15 @@ class ResendAdminEmailCodeSender(
         // Stable per generated code, without disclosing the recipient or raw code in a provider header.
         val digest = MessageDigest.getInstance("SHA-256").digest("$recipient\n$code\n$expiresAt".toByteArray())
         val idempotencyKey = "sequo-admin-" + digest.joinToString("") { "%02x".format(it) }
-        try {
-            if (!transport.send(apiKey, payload, idempotencyKey)) throw AdminEmailDeliveryException()
+        val accepted = try {
+            transport.send(apiKey, payload, idempotencyKey)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            throw AdminEmailDeliveryException()
+            throw AdminEmailDeliveryException(deliveryUncertain = true)
         } catch (_: Exception) {
             // Never propagate provider bodies, request headers, keys or raw codes into HTTP/log errors.
-            throw AdminEmailDeliveryException()
+            throw AdminEmailDeliveryException(deliveryUncertain = true)
         }
+        if (!accepted) throw AdminEmailDeliveryException()
     }
 }

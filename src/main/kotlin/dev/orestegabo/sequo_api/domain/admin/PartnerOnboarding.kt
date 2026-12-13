@@ -341,9 +341,13 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
 }
 
 @RestController
-class PartnerOnboardingController(private val service: PartnerOnboardingService, private val limiter: InMemoryRateLimiter) {
+class PartnerOnboardingController(
+    private val service: PartnerOnboardingService,
+    private val limiter: InMemoryRateLimiter,
+    private val subjects: RateLimitClientSubjects,
+) {
     @PostMapping("/api/partner-applications") fun submit(@RequestBody r: PartnerSubmission, request: HttpServletRequest): ResponseEntity<Any> {
-        val decision = limiter.consume("partner.application.ip", MessageDigest.getInstance("SHA-256").digest((request.remoteAddr ?: "unknown").toByteArray()).joinToString("") { "%02x".format(it) }, RateLimitRule(30, Duration.ofHours(1)))
+        val decision = limiter.consume("partner.application.ip", subjects.httpSubject(request), RateLimitRule(30, Duration.ofHours(1)))
         if (!decision.allowed) return ResponseEntity.status(429).header("Retry-After", decision.retryAfterSeconds.toString()).body(mapOf("code" to "rate_limited", "message" to "Please wait before submitting another application."))
         return ok(service.submit(r))
     }

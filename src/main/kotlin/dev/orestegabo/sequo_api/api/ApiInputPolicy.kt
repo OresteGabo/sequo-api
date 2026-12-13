@@ -1,6 +1,9 @@
 package dev.orestegabo.sequo_api.api
 
+import java.time.Instant
+
 object ApiInputPolicy {
+    internal const val MAX_WEBHOOK_BODY_BYTES = 64 * 1024
     private const val MaxEmailLength = 254
     private const val MaxShortTokenLength = 512
     private const val MaxLongTokenLength = 4096
@@ -17,9 +20,9 @@ object ApiInputPolicy {
     fun normalizedEmail(value: String, field: String = "email"): String {
         requireNoControlChars(value, field)
         val normalized = value.trim().lowercase()
-        require(normalized.isNotBlank()) { "$field is required." }
-        require(normalized.length <= MaxEmailLength) { "$field cannot exceed $MaxEmailLength characters." }
-        require(EmailPattern.matches(normalized)) { "$field must be a valid email address." }
+        requireApiInput(normalized.isNotBlank()) { "$field is required." }
+        requireApiInput(normalized.length <= MaxEmailLength) { "$field cannot exceed $MaxEmailLength characters." }
+        requireApiInput(EmailPattern.matches(normalized)) { "$field must be a valid email address." }
         return normalized
     }
 
@@ -31,15 +34,15 @@ object ApiInputPolicy {
         if (domain !in GmailDomains) return normalized
 
         val canonicalLocalPart = localPart.substringBefore("+").replace(".", "")
-        require(canonicalLocalPart.isNotBlank()) { "$field must be a valid email address." }
+        requireApiInput(canonicalLocalPart.isNotBlank()) { "$field must be a valid email address." }
         return "$canonicalLocalPart@gmail.com"
     }
 
     fun requiredToken(value: String, field: String = "token", maxLength: Int = MaxLongTokenLength): String {
         requireNoControlChars(value, field)
         val normalized = value.trim()
-        require(normalized.isNotBlank()) { "$field is required." }
-        require(normalized.length <= maxLength) { "$field cannot exceed $maxLength characters." }
+        requireApiInput(normalized.isNotBlank()) { "$field is required." }
+        requireApiInput(normalized.length <= maxLength) { "$field cannot exceed $maxLength characters." }
         return normalized
     }
 
@@ -49,61 +52,65 @@ object ApiInputPolicy {
     fun requiredIdentifier(value: String, field: String): String {
         requireNoControlChars(value, field)
         val normalized = value.trim()
-        require(normalized.isNotBlank()) { "$field is required." }
-        require(normalized.length <= MaxIdLength) { "$field cannot exceed $MaxIdLength characters." }
-        require(SafeIdentifierPattern.matches(normalized)) {
+        requireApiInput(normalized.isNotBlank()) { "$field is required." }
+        requireApiInput(normalized.length <= MaxIdLength) { "$field cannot exceed $MaxIdLength characters." }
+        requireApiInput(SafeIdentifierPattern.matches(normalized)) {
             "$field may contain only letters, numbers, dots, underscores, colons, and dashes."
         }
         return normalized
     }
 
     fun optionalIdentifier(value: String?, field: String): String? =
-        value?.takeIf { it.isNotBlank() }?.let { requiredIdentifier(it, field) }
+        value?.let { optionalShortText(it, field, MaxIdLength) }?.let { requiredIdentifier(it, field) }
 
     fun requiredIdempotencyKey(value: String, field: String = "idempotencyKey"): String {
         requireNoControlChars(value, field)
         val normalized = value.trim()
-        require(normalized.isNotBlank()) { "$field is required." }
-        require(normalized.length <= MaxIdempotencyKeyLength) { "$field cannot exceed $MaxIdempotencyKeyLength characters." }
-        require(IdempotencyKeyPattern.matches(normalized)) {
+        requireApiInput(normalized.isNotBlank()) { "$field is required." }
+        requireApiInput(normalized.length <= MaxIdempotencyKeyLength) { "$field cannot exceed $MaxIdempotencyKeyLength characters." }
+        requireApiInput(IdempotencyKeyPattern.matches(normalized)) {
             "$field must be 8 to 128 characters and may contain only letters, numbers, dots, underscores, colons, and dashes."
         }
         return normalized
     }
 
     fun optionalIdempotencyKey(value: String?, field: String = "idempotencyKey"): String? =
-        value?.takeIf { it.isNotBlank() }?.let { requiredIdempotencyKey(it, field) }
+        value?.let { optionalShortText(it, field, MaxIdempotencyKeyLength) }?.let { requiredIdempotencyKey(it, field) }
 
     fun optionalShortText(value: String?, field: String, maxLength: Int = MaxShortTextLength): String? {
-        val normalized = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        requireNoControlChars(normalized, field)
-        require(normalized.length <= maxLength) { "$field cannot exceed $maxLength characters." }
+        if (value == null) return null
+        requireNoControlChars(value, field)
+        val normalized = value.trim().takeIf { it.isNotEmpty() } ?: return null
+        requireApiInput(normalized.length <= maxLength) { "$field cannot exceed $maxLength characters." }
         return normalized
     }
 
     fun requiredShortText(value: String, field: String, maxLength: Int = MaxShortTextLength): String {
-        val normalized = optionalShortText(value, field, maxLength)
-        require(!normalized.isNullOrBlank()) { "$field is required." }
-        return normalized
+        return optionalShortText(value, field, maxLength) ?: throw ApiInputException("$field is required.")
     }
 
     fun optionalLongText(value: String?, field: String, maxLength: Int = MaxLongTextLength): String? =
         optionalShortText(value, field, maxLength)
 
     fun requiredLongText(value: String, field: String, maxLength: Int = MaxLongTextLength): String {
-        val normalized = optionalLongText(value, field, maxLength)
-        require(!normalized.isNullOrBlank()) { "$field is required." }
-        return normalized
+        return optionalLongText(value, field, maxLength) ?: throw ApiInputException("$field is required.")
     }
 
     fun optionalLanguageTag(value: String?, field: String = "language"): String? {
         val normalized = optionalShortText(value, field, 32) ?: return null
-        require(LanguageTagPattern.matches(normalized)) { "$field must be a valid language tag." }
+        requireApiInput(LanguageTagPattern.matches(normalized)) { "$field must be a valid language tag." }
         return normalized
     }
 
+    internal fun evaluationTime(value: Instant?, now: Instant = Instant.now()): Instant {
+        if (value == null) return now
+        requireApiInput(value in Instant.EPOCH..now) { "Evaluation time must be on or after 1970 and cannot be in the future." }
+        return value
+    }
+
     private fun requireNoControlChars(value: String, field: String) {
-        require(value.none { it.isISOControl() }) { "$field cannot contain control characters." }
+        requireApiInput(value.none { it.isISOControl() }) { "$field cannot contain control characters." }
+        requireApiInput(value.codePoints().noneMatch { it in 0xD800..0xDFFF }) { "$field must contain valid Unicode text." }
     }
 
     private val GmailDomains = setOf("gmail.com", "googlemail.com")

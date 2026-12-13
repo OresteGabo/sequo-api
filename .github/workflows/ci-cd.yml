@@ -206,6 +206,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "${DEPLOY_REVISION}"
           export SEQUO_SOURCE_REVISION="${DEPLOY_REVISION}"
           export SEQUO_RELEASE_ID
+          export SPRING_PROFILES_ACTIVE=prod
+          export SEQUO_API_BIND=127.0.0.1
           docker compose up -d --build --remove-orphans
           docker compose ps
           curl --fail --silent --show-error --retry 24 --retry-delay 5 --retry-all-errors http://127.0.0.1:8080/actuator/health/readiness

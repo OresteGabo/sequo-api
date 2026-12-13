@@ -92,7 +92,7 @@ class CustomerCartCheckoutService(
     private val sandboxProcessor = RegularOrderProcessor(paymentProcessor, pricing, allowDemoIllustrations = true)
     private val mapper = ObjectMapper()
 
-    @Transactional
+    @Transactional(rollbackFor = [Exception::class])
     fun submit(customerId: String, request: SubmitCartCheckoutRequest): CustomerCheckoutSummary {
         val isTestOrder = request.testOrder == true
         require(request.quoteRevision.matches(Regex("[a-f0-9]{64}"))) { "A reviewed quote is required." }

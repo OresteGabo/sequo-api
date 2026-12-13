@@ -10,6 +10,7 @@ import dev.orestegabo.sequo_api.domain.commerce.*
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.platform.*
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
+import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
@@ -21,6 +22,9 @@ import java.net.http.*
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.UUID
 import kotlin.test.*
 
@@ -100,12 +104,26 @@ class KkiapayIntegrationTest @Autowired constructor(
         assertTrue(page.body().contains("\"accept\":[\"mixx-tg\",\"moov-tg\"]"))
         assertTrue(page.body().contains("\"paymentmethod\":[\"momo\"]"))
         assertFalse(page.body().contains("synthetic-secret"))
+        assertFalse(page.body().contains("synthetic-private"))
         assertEquals("no-store", page.headers().firstValue("Cache-Control").orElse(""))
+        assertEquals("no-referrer", page.headers().firstValue("Referrer-Policy").orElse(""))
+        val policy = page.headers().allValues("Content-Security-Policy").single()
+        val nonce = assertNotNull(Regex("'nonce-([A-Za-z0-9+/=]+)'").find(policy)).groupValues[1]
+        assertTrue(page.body().contains("<script nonce=\"$nonce\">"))
+        val scripts = policy.split(";").single { it.trim().startsWith("script-src ") }
+        assertFalse(scripts.contains("unsafe-inline"))
+        assertTrue(scripts.contains("https://cdn.kkiapay.me"))
+        assertTrue(policy.contains("frame-src https://*.kkiapay.me"))
+        val secondPolicy = call("GET", "/payments/kkiapay?token=$launchToken").headers().firstValue("Content-Security-Policy").orElseThrow()
+        assertFalse(secondPolicy.contains("'nonce-$nonce'"))
         assertEquals(401, call("GET", "/payments/kkiapay?token=" + launchToken.dropLast(1) + if (launchToken.last() == 'a') "b" else "a").statusCode())
         assertEquals(401, call("POST", "/api/payments/kkiapay/webhook", body = """{"transactionId":"paid"}""").statusCode())
-        for (invalid in listOf("null", "[]", "{invalid")) {
+        for (invalid in listOf("null", "[]", "{invalid", """{"transactionId":123}""",
+            """{"transactionId":"first","transactionId":"second"}""", """{"transactionId":"paid"}{}""")) {
             assertEquals(400, call("POST", "/api/payments/kkiapay/webhook", body = invalid, webhookSecret = secret).statusCode())
         }
+        assertEquals(400, call("POST", "/api/payments/kkiapay/complete",
+            body = """{"token":"$launchToken","transactionId":"two words"}""").statusCode())
         Mockito.verifyNoInteractions(gateway)
         fun proof(tx: String = "paid", total: Int = amount, correlation: String = session.id, status: String = "SUCCESS") =
             KkiapayTransaction(tx, status, total, correlation, Instant.parse("2026-11-10T00:00:00Z"), "mixx-tg")
@@ -117,7 +135,9 @@ class KkiapayIntegrationTest @Autowired constructor(
         Mockito.`when`(gateway.verify("waiting")).thenReturn(proof("waiting", status = "PENDING"))
         assertEquals("PENDING", mapper.readTree(complete("waiting").body())["status"].asText())
         assertNull(orders.findByCheckoutId(id))
-        val merchantToken = jwt.generateAccessToken(UserSession("stock-checkout-fixture-vendor", null, AuthProvider.EMAIL,
+        val merchantUserId = "stock-checkout-fixture-vendor"
+        jdbc.ensureActiveFixtureActor(merchantUserId, RoleCode.MERCHANT_OWNER)
+        val merchantToken = jwt.generateAccessToken(UserSession(merchantUserId, null, AuthProvider.EMAIL,
             setOf(RoleCode.MERCHANT_OWNER), setOf("demo-v1-shop-mode")))
         val retired = call("PATCH", "/api/merchant/catalog/products/demo-v1-mode-98?merchantId=demo-v1-shop-mode", merchantToken,
             """{"expectedRevision":0,"status":"INACTIVE","outOfStock":true}""")
@@ -151,6 +171,7 @@ class KkiapayIntegrationTest @Autowired constructor(
         assertEquals(400, call("POST", "/api/orders/checkouts/$id/kkiapay-session", token).statusCode())
         // Disabling new collection must not lose a payment already made.
         assertEquals(200, call("POST", "/api/payments/kkiapay/webhook", body = """{"transactionId":"paid"}""", webhookSecret = secret).statusCode())
+        Mockito.verify(gateway, Mockito.times(1)).verify("paid")
         providers.findById("kkiapay").orElseThrow().also { it.readiness = PaymentProviderReadiness.PLANNED; providers.saveAndFlush(it) }
         products.saveAndFlush(ProductRecord("ordinary-item", "demo-v1-shop-mode", name = "Ordinary item", kind = CatalogProductKind.GenericSealedItem,
             basePriceCfa = 2000, imageUrl = "https://fixture.invalid/ordinary.jpg"))
@@ -230,12 +251,33 @@ class KkiapayIntegrationTest @Autowired constructor(
             body = """{"token":"$expiredToken","transactionId":"mixed-expired-link"}""").statusCode())
         Mockito.verify(gateway, Mockito.never()).verify("mixed-expired-link")
         noPaidOrder()
-        assertEquals(200, call("POST", "$checkoutPath/kkiapay-session", buyerToken).statusCode())
+        val renewed = call("POST", "$checkoutPath/kkiapay-session", buyerToken)
+        assertEquals(200, renewed.statusCode())
+        val renewedToken = URI(mapper.readTree(renewed.body()).path("url").asText()).rawQuery.removePrefix("token=")
 
-        stub("mixed-paid", "SUCCESS")
-        val attempts = (1..2).map { CompletableFuture.supplyAsync { providerCallback("mixed-paid") } }
-        attempts.map { it.join() }.forEach { assertEquals(200, it.statusCode()) }
+        val firstVerificationStarted = CountDownLatch(1)
+        val releaseFirstVerification = CountDownLatch(1)
+        val verificationCalls = AtomicInteger()
+        Mockito.`when`(gateway.verify("mixed-paid")).thenAnswer {
+            if (verificationCalls.incrementAndGet() == 1) {
+                firstVerificationStarted.countDown()
+                check(releaseFirstVerification.await(10, TimeUnit.SECONDS))
+                KkiapayTransaction("mixed-paid", "SUCCESS", amount, session.id, observed.plusSeconds(5), "moov-tg")
+            } else KkiapayTransaction("mixed-paid", "SUCCESS", amount, session.id, observed, "mixx-tg")
+        }
+        val browserConfirmation = CompletableFuture.supplyAsync {
+            call("POST", "/api/payments/kkiapay/complete", body = """{"token":"$renewedToken","transactionId":"mixed-paid"}""")
+        }
+        try {
+            assertTrue(firstVerificationStarted.await(5, TimeUnit.SECONDS))
+            val callback = CompletableFuture.supplyAsync { providerCallback("mixed-paid") }
+            assertEquals(200, callback.get(5, TimeUnit.SECONDS).statusCode())
+        } finally {
+            releaseFirstVerification.countDown()
+        }
+        assertEquals(200, browserConfirmation.get(5, TimeUnit.SECONDS).statusCode())
         assertEquals(200, providerCallback("mixed-paid").statusCode())
+        assertEquals(2, verificationCalls.get())
         assertEquals("COMPLETED", read(checkoutPath, buyerToken).path("status").asText())
         val paid = assertNotNull(orders.findByCheckoutId(checkoutId))
         assertEquals(1, orders.findByCustomerIdOrderByCreatedAtDesc(buyerId).size)
@@ -321,6 +363,7 @@ class KkiapayIntegrationTest @Autowired constructor(
 
     private fun call(method: String, path: String, token: String? = null, body: String? = null, webhookSecret: String? = null): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
+            .timeout(Duration.ofSeconds(15))
         token?.let { request.header("Authorization", "Bearer $it") }
         webhookSecret?.let { request.header("x-kkiapay-secret", it) }
         body?.let { request.header("Content-Type", "application/json") }

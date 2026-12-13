@@ -1,7 +1,15 @@
 package dev.orestegabo.sequo_api.domain.payment
 
+import com.fasterxml.jackson.core.JsonFactory
+import com.fasterxml.jackson.core.JsonProcessingException
+import com.fasterxml.jackson.core.StreamReadConstraints
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.api.ApiInputException
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.requireApiInput
+import java.time.DateTimeException
 import java.time.Instant
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.PathVariable
@@ -16,9 +24,6 @@ import org.springframework.web.bind.annotation.RestController
 class PaymentWebhookController(
     private val service: PaymentWebhookService,
 ) {
-    private val objectMapper = ObjectMapper()
-    private val maxWebhookPayloadBytes = 64 * 1024
-
     @PostMapping("/{provider}")
     fun receive(
         @PathVariable provider: String,
@@ -26,12 +31,16 @@ class PaymentWebhookController(
         @RequestHeader("X-Sequo-Webhook-Signature") signature: String,
         @RequestBody rawPayload: String,
     ): ResponseEntity<Any> {
-        require(rawPayload.toByteArray(Charsets.UTF_8).size <= maxWebhookPayloadBytes) {
-            "Payment webhook payload cannot exceed $maxWebhookPayloadBytes bytes."
-        }
         // Retained normalized intake contract. Production adapters currently reject it until
         // actual provider verification and payload mapping have been implemented and approved.
-        val root = objectMapper.readTree(rawPayload)
+        val now = Instant.now()
+        val root = readPaymentWebhookObject(rawPayload)
+        val occurredAt = readWebhookTimestamp("occurredAt") {
+            Instant.parse(ApiInputPolicy.requiredShortText(root.requiredText("occurredAt"), "occurredAt", 64))
+        }
+        requireApiInput(occurredAt >= Instant.EPOCH && occurredAt <= now.plusSeconds(300)) {
+            "Payment webhook occurredAt is outside the supported time range."
+        }
         val result = service.accept(
             PaymentWebhookCommand(
                 provider = ApiInputPolicy.requiredIdentifier(provider, "provider").toPaymentProviderId(),
@@ -40,23 +49,46 @@ class PaymentWebhookController(
                 paymentReference = ApiInputPolicy.requiredIdentifier(root.requiredText("paymentReference"), "paymentReference"),
                 providerReference = ApiInputPolicy.optionalIdentifier(root.optionalText("providerReference"), "providerReference"),
                 amountCfa = root.requiredInt("amountCfa"),
-                status = root.requiredText("status").uppercase().toPaymentWebhookStatus(),
-                occurredAt = Instant.parse(root.requiredText("occurredAt")),
-                receivedAt = Instant.now(),
-                signatureTimestamp = Instant.ofEpochSecond(timestamp),
+                status = ApiInputPolicy.requiredShortText(root.requiredText("status"), "status", 32)
+                    .uppercase().toPaymentWebhookStatus(),
+                occurredAt = occurredAt,
+                receivedAt = now,
+                signatureTimestamp = readWebhookTimestamp("signature timestamp") { Instant.ofEpochSecond(timestamp) },
                 signature = ApiInputPolicy.requiredShortToken(signature, "signature"),
                 rawPayload = rawPayload,
-                currency = if (root.has("currency")) root.requiredText("currency") else "XOF",
+                currency = if (root.has("currency")) ApiInputPolicy.requiredShortText(root.requiredText("currency"), "currency", 3) else "XOF",
             )
         )
         return ResponseEntity.accepted().body(result)
     }
 }
 
+private val PaymentWebhookReader = ObjectMapper(JsonFactory.builder()
+    .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(32).build())
+    .build())
+    .readerFor(JsonNode::class.java)
+    .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+
+internal fun readPaymentWebhookObject(payload: String): JsonNode {
+    requireApiInput(payload.toByteArray(Charsets.UTF_8).size <= ApiInputPolicy.MAX_WEBHOOK_BODY_BYTES) { "Payment payload is too large." }
+    val root = try {
+        PaymentWebhookReader.readValue<JsonNode?>(payload)
+    } catch (_: JsonProcessingException) {
+        throw ApiInputException("Payment payload must be a valid JSON object.")
+    }
+    return root?.takeIf(JsonNode::isObject) ?: throw ApiInputException("Payment payload must be a valid JSON object.")
+}
+
+private inline fun readWebhookTimestamp(field: String, parse: () -> Instant): Instant = try {
+    parse()
+} catch (_: DateTimeException) {
+    throw ApiInputException("Payment webhook $field must be a valid timestamp.")
+}
+
 private fun String.toPaymentProviderId(): PaymentProviderId = when (trim().lowercase()) {
     SequoPaymentProviders.YasTogo.value -> SequoPaymentProviders.YasTogo
     SequoPaymentProviders.MoovAfrica.value -> SequoPaymentProviders.MoovAfrica
-    else -> throw IllegalArgumentException("Unsupported payment webhook provider.")
+    else -> throw ApiInputException("Unsupported payment webhook provider.")
 }
 
 private fun String.toPaymentWebhookStatus(): PaymentWebhookProviderStatus = when (this) {
@@ -64,16 +96,16 @@ private fun String.toPaymentWebhookStatus(): PaymentWebhookProviderStatus = when
     "VALIDATED", "SUCCESS", "SUCCEEDED" -> PaymentWebhookProviderStatus.VALIDATED
     "FAILED" -> PaymentWebhookProviderStatus.FAILED
     "CANCELLED", "CANCELED" -> PaymentWebhookProviderStatus.CANCELLED
-    else -> throw IllegalArgumentException("Unsupported payment webhook status.")
+    else -> throw ApiInputException("Unsupported payment webhook status.")
 }
 
-private fun com.fasterxml.jackson.databind.JsonNode.requiredText(name: String): String =
+internal fun JsonNode.requiredText(name: String): String =
     get(name)?.takeIf { it.isTextual && it.textValue().isNotBlank() }?.textValue()
-        ?: throw IllegalArgumentException("Payment webhook field $name is required.")
+        ?: throw ApiInputException("Payment webhook field $name requires text.")
 
-private fun com.fasterxml.jackson.databind.JsonNode.optionalText(name: String): String? =
-    get(name)?.takeIf { it.isTextual && it.textValue().isNotBlank() }?.textValue()
+private fun JsonNode.optionalText(name: String): String? =
+    if (hasNonNull(name)) requiredText(name) else null
 
-private fun com.fasterxml.jackson.databind.JsonNode.requiredInt(name: String): Int =
+private fun JsonNode.requiredInt(name: String): Int =
     get(name)?.takeIf { it.isInt && it.intValue() >= 0 }?.intValue()
-        ?: throw IllegalArgumentException("Payment webhook field $name must be a non-negative integer.")
+        ?: throw ApiInputException("Payment webhook field $name must be a non-negative integer.")

@@ -10,5 +10,5 @@ internal class CatalogPurchaseUnavailable(
     val reason: CatalogUnavailabilityCode,
     val productId: String,
     val optionIds: List<String> = emptyList(),
-    message: String = reason.description,
-) : IllegalArgumentException(message)
+    val publicMessage: String = reason.description,
+) : IllegalArgumentException(publicMessage)

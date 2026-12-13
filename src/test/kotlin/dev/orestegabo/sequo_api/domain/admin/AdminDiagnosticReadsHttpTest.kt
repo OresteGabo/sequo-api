@@ -76,6 +76,8 @@ class AdminDiagnosticReadsHttpTest @Autowired constructor(
         }
         assertEquals(1, json.readTree(get("notification-outbox?limit=1").body()).size())
         assertEquals(3, json.readTree(get("notification-outbox?limit=999999").body()).size())
+        assertEquals(400, get("account-deletion-requests?page=-1").statusCode())
+        assertEquals(400, get("account-deletion-requests?page=2147483647").statusCode())
     }
 
     private fun token(roles: Set<RoleCode> = setOf(RoleCode.ADMIN)) = jwt.generateAccessToken(UserSession(admin.id!!, null, AuthProvider.EMAIL, roles))

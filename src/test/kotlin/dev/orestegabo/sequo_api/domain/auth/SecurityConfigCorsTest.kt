@@ -13,6 +13,7 @@ class SecurityConfigCorsTest {
         val configurationSource = SecurityConfig(
             jwtAuthenticationFilter = JwtAuthenticationFilter(jwtService(), org.mockito.Mockito.mock(AccountAccessPolicy::class.java)),
             inMemoryRateLimiter = InMemoryRateLimiter(),
+            rateLimitClientSubjects = RateLimitClientSubjects(""),
             corsAllowedOrigins = listOf(
                 "https://app.sequo.example",
                 " https://admin.sequo.example ",
@@ -31,6 +32,7 @@ class SecurityConfigCorsTest {
         assertTrue(requireNotNull(configuration.allowedMethods).contains("OPTIONS"))
         assertTrue(requireNotNull(configuration.allowedHeaders).contains("Authorization"))
         assertTrue(requireNotNull(configuration.exposedHeaders).contains("Retry-After"))
+        assertTrue(requireNotNull(configuration.exposedHeaders).contains("X-Request-ID"))
     }
 
     private fun jwtService(): JwtService =

@@ -61,7 +61,13 @@ interface UserDeviceRepository : JpaRepository<UserDevice, String> {
     fun findByDeviceId(deviceId: String): UserDevice?
     fun findAllByUserIdAndRevokedAtIsNullAndExpiresAtAfter(userId: String, expiresAt: java.time.Instant): List<UserDevice>
     fun findTop100ByUserIdOrderByCreatedAtDesc(userId: String): List<UserDevice>
-    fun existsByIdAndUserIdAndRevokedAtIsNullAndExpiresAtAfter(id: String, userId: String, expiresAt: Instant): Boolean
+    @Query("""
+        select case when count(d) > 0 then true else false end
+        from UserDevice d
+        where d.id = :id and d.userId = :userId and d.revokedAt is null and d.expiresAt > :now
+          and (d.appSource <> :adminSource or d.createdAt > :oldestAdminSession)
+    """)
+    fun existsActiveSession(id: String, userId: String, now: Instant, adminSource: AppSource, oldestAdminSession: Instant): Boolean
 }
 
 interface AuthChallengeRepository : JpaRepository<AuthChallenge, String> {
@@ -70,6 +76,13 @@ interface AuthChallengeRepository : JpaRepository<AuthChallenge, String> {
     fun lockForAuthentication(id: String, purpose: AuthChallengePurpose): AuthChallenge?
 
     fun findByIdAndPurpose(id: String, purpose: AuthChallengePurpose): AuthChallenge?
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    fun findFirstByPurposeAndSubjectAndConsumedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(
+        purpose: AuthChallengePurpose,
+        subject: String,
+        expiresAt: java.time.Instant,
+    ): AuthChallenge?
 }
 
 internal fun AuthChallengeRepository.lockCurrentAppleChallenge(id: String, device: DeviceBinding): AuthChallenge? =
@@ -99,4 +112,8 @@ interface AdminEmailCodeRepository : JpaRepository<AdminEmailCode, String> {
         emailNormalized: String,
         status: AdminEmailCodeStatus,
     ): AdminEmailCode?
+
+    @Modifying
+    @Query("delete from AdminEmailCode code where code.id = :id and code.status = :status")
+    fun deleteWithStatus(id: String, status: AdminEmailCodeStatus): Int
 }

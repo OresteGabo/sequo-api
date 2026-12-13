@@ -1,15 +1,27 @@
 package dev.orestegabo.sequo_api.domain.auth
 
 import com.fasterxml.jackson.core.type.TypeReference
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.google.api.client.googleapis.auth.oauth2.GoogleIdTokenVerifier
-import com.google.api.client.http.javanet.NetHttpTransport
+import com.google.api.client.googleapis.auth.oauth2.GooglePublicKeysManager
+import com.google.api.client.http.HttpResponseException
+import com.google.api.client.http.HttpTransport
 import com.google.api.client.json.gson.GsonFactory
+import dev.orestegabo.sequo_api.config.BoundedGoogleTransport
+import dev.orestegabo.sequo_api.config.outboundFailureOutcome
+import dev.orestegabo.sequo_api.config.reportOutboundFailure
+import dev.orestegabo.sequo_api.config.sendWithinDeadline
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
-import org.springframework.web.client.RestTemplate
 import org.springframework.web.util.UriComponentsBuilder
+import java.io.IOException
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 
@@ -34,9 +46,14 @@ interface GoogleTokenVerifier : SocialTokenVerifier {
 }
 
 @Service
-class GoogleIdTokenVerifierAdapter(
-    @Value("\${sequo.auth.google.allowed-client-ids}") allowedClientIds: List<String>,
+class GoogleIdTokenVerifierAdapter internal constructor(
+    allowedClientIds: List<String>,
+    transport: HttpTransport,
 ) : GoogleTokenVerifier {
+    @Autowired
+    constructor(@Value("\${sequo.auth.google.allowed-client-ids}") allowedClientIds: List<String>) :
+        this(allowedClientIds, BoundedGoogleTransport())
+
     private val logger = LoggerFactory.getLogger(GoogleIdTokenVerifierAdapter::class.java)
     private val objectMapper = ObjectMapper()
     private val audiences = allowedClientIds
@@ -44,7 +61,7 @@ class GoogleIdTokenVerifierAdapter(
         .filter { it.isNotBlank() }
         .filterNot { it.startsWith("replace_with_") }
 
-    private val verifier = GoogleIdTokenVerifier.Builder(NetHttpTransport(), GsonFactory())
+    private val verifier = GoogleIdTokenVerifier.Builder(BackoffGooglePublicKeys(transport))
         .setAudience(audiences)
         .build()
 
@@ -79,6 +96,10 @@ class GoogleIdTokenVerifierAdapter(
         } catch (e: InvalidGoogleTokenException) {
             throw e
         } catch (e: Exception) {
+            if (e is IOException && e !is GoogleKeyRefreshDeferred) {
+                val status = (e as? HttpResponseException)?.statusCode
+                reportOutboundFailure("google", "signing_keys", if (status == null) e.outboundFailureOutcome() else "http_error", status, e)
+            }
             reject(
                 claims?.toRejection(reason = "invalid_signature")
                     ?: GoogleTokenRejection(reason = "invalid_signature")
@@ -126,10 +147,8 @@ class GoogleIdTokenVerifierAdapter(
 
     private fun reject(rejection: GoogleTokenRejection): Nothing {
         logger.warn(
-            "Google login rejected: reason={} aud={} iss={} emailVerified={} subPresent={}",
+            "Google login rejected reason={} emailVerified={} subPresent={}",
             rejection.reason,
-            rejection.audience,
-            rejection.issuer,
             rejection.emailVerified,
             rejection.subPresent,
         )
@@ -171,35 +190,53 @@ class GoogleIdTokenVerifierAdapter(
     }
 }
 
+private class BackoffGooglePublicKeys(transport: HttpTransport) : GooglePublicKeysManager(transport, GsonFactory()) {
+    @Volatile private var retryAt = Instant.MIN
+
+    override fun refresh(): GooglePublicKeysManager {
+        // The SDK serializes refreshes. An outage must not queue one fetch per waiting sign-in.
+        if (Instant.now().isBefore(retryAt)) throw GoogleKeyRefreshDeferred()
+        return try {
+            super.refresh()
+        } catch (failure: Exception) {
+            retryAt = Instant.now().plusSeconds(10)
+            throw failure
+        }
+    }
+}
+
+private class GoogleKeyRefreshDeferred : IOException("Google signing key refresh is temporarily delayed.")
+
 @Service
 class FacebookTokenVerifier(
     @Value("\${sequo.auth.facebook.app-id}") private val appId: String,
     @Value("\${sequo.auth.facebook.app-access-token:}") private val appAccessToken: String,
 ) : SocialTokenVerifier {
     private val logger = LoggerFactory.getLogger(FacebookTokenVerifier::class.java)
-    private val restTemplate = RestTemplate()
+    private val json = ObjectMapper()
+    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
+        .followRedirects(HttpClient.Redirect.NEVER).build()
     private val configuredAppId = appId
         .trim()
         .takeIf { it.isNotBlank() && !it.startsWith("facebook_dev_") && !it.startsWith("facebook_docker_dev_") }
     private val configuredAppAccessToken = appAccessToken.trim().takeIf { it.isNotBlank() }
 
     override fun verify(token: String): SocialUser? {
-        return try {
-            if (!validateTokenForApp(token)) return null
-            val response = fetchFacebookProfile(token) ?: return null
-            val providerId = response["id"] as? String ?: return null
-            SocialUser(
-                providerId = providerId,
-                provider = AuthProvider.FACEBOOK,
-                email = response["email"] as? String,
-                name = response["name"] as? String,
-                pictureUrl = ((response["picture"] as? Map<*, *>)?.get("data") as? Map<*, *>)?.get("url") as? String,
-                emailVerified = true
-            )
-        } catch (e: Exception) {
-            logger.warn("Facebook login rejected: {}", e.message)
-            null
+        if (!validateTokenForApp(token)) return null
+        val response = fetchFacebookProfile(token) ?: return null
+        val providerId = response.path("id").textValue()?.takeIf(String::isNotBlank)
+        if (providerId == null) {
+            reportOutboundFailure("facebook", "profile", "invalid_response")
+            return null
         }
+        return SocialUser(
+            providerId = providerId,
+            provider = AuthProvider.FACEBOOK,
+            email = response.path("email").textValue(),
+            name = response.path("name").textValue(),
+            pictureUrl = response.path("picture").path("data").path("url").textValue(),
+            emailVerified = true,
+        )
     }
 
     private fun validateTokenForApp(token: String): Boolean {
@@ -213,16 +250,19 @@ class FacebookTokenVerifier(
         }
         val url = UriComponentsBuilder
             .fromUriString("https://graph.facebook.com/debug_token")
-            .queryParam("input_token", token)
-            .queryParam("access_token", accessToken)
-            .build()
+            .queryParam("input_token", "{token}")
+            .queryParam("access_token", "{accessToken}")
             .encode()
-            .toUriString()
-        val response = restTemplate.getForObject(url, Map::class.java) ?: return false
-        val data = response["data"] as? Map<*, *> ?: return false
-        val isValid = data["is_valid"] as? Boolean ?: false
-        val tokenAppId = data["app_id"]?.toString()
-        val userId = data["user_id"]?.toString()
+            .buildAndExpand(token, accessToken)
+            .toUri()
+        val data = facebookObject(url, "token_validation")?.path("data") ?: return false
+        if (!data.isObject) {
+            reportOutboundFailure("facebook", "token_validation", "invalid_response")
+            return false
+        }
+        val isValid = data.path("is_valid").booleanValue()
+        val tokenAppId = data.path("app_id").asText("")
+        val userId = data.path("user_id").asText("")
         if (!isValid || tokenAppId != expectedAppId || userId.isNullOrBlank()) {
             logger.warn(
                 "Facebook login rejected: valid={} appIdMatches={} userIdPresent={}",
@@ -235,14 +275,33 @@ class FacebookTokenVerifier(
         return true
     }
 
-    private fun fetchFacebookProfile(token: String): Map<*, *>? {
+    private fun fetchFacebookProfile(token: String): JsonNode? {
         val url = UriComponentsBuilder
             .fromUriString("https://graph.facebook.com/me")
             .queryParam("fields", "id,name,email,picture")
-            .queryParam("access_token", token)
-            .build()
+            .queryParam("access_token", "{token}")
             .encode()
-            .toUriString()
-        return restTemplate.getForObject(url, Map::class.java)
+            .buildAndExpand(token)
+            .toUri()
+        return facebookObject(url, "profile")
+    }
+
+    private fun facebookObject(url: URI, operation: String): JsonNode? {
+        val deadline = Duration.ofSeconds(5)
+        return try {
+            val response = http.sendWithinDeadline(HttpRequest.newBuilder(url).timeout(deadline).GET().build(), deadline)
+            if (response.statusCode() !in 200..299) {
+                reportOutboundFailure("facebook", operation, "http_error", response.statusCode())
+                return null
+            }
+            val body = json.readTree(response.body())
+            if (body?.isObject == true) body else {
+                reportOutboundFailure("facebook", operation, "invalid_response")
+                null
+            }
+        } catch (failure: Exception) {
+            reportOutboundFailure("facebook", operation, failure.outboundFailureOutcome(), failure = failure)
+            null
+        }
     }
 }

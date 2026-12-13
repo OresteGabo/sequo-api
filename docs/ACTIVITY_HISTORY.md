@@ -50,11 +50,13 @@ journal starts at deployment of migration V64. Past events are not fabricated.
 
 ## Searching
 
-The panel supports exact actor ID, exact target reference (for example
-`userId=…`), operation ID, from/until timestamps and page number (starting at 0).
-Time filters are inclusive from / exclusive until. Results show newest first,
-50 per page by default, maximum 100. Multiple path IDs form a sorted reference,
-for example `merchantId=…; userId=…`. Copy the displayed reference to filter it.
+The Activity panel requests `operationalOnly=true` to omit reference lookups
+before pagination. For investigations, the API defaults to the full journal and
+supports exact actor ID, exact target reference (for example `userId=…`),
+operation ID, from/until timestamps and page number (starting at 0). Time filters
+are inclusive from / exclusive until. Results show newest first, 50 per page by
+default, maximum 100. Multiple path IDs form a sorted reference, for example
+`merchantId=…; userId=…`.
 
 ## Preservation and deployment
 

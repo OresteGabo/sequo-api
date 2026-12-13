@@ -29,10 +29,12 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.ApplicationContext
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean
 import org.springframework.test.util.AopTestUtils
 import org.springframework.test.util.ReflectionTestUtils
+import org.springframework.web.server.ResponseStatusException
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -76,6 +78,34 @@ class ReturnCustodyHttpTest @Autowired constructor(
         context.getBean(RelayPointRepository::class.java).findAll().forEach {
             it.status = "INACTIVE"; context.getBean(RelayPointRepository::class.java).save(it)
         }
+    }
+
+    @Test
+    fun returnDropoffTransactionRejectsAPreviouslyAssignedRelayOperator() {
+        val relay = ReturnJourneyFixtures.relayWithOperator(context)
+        val fixture = ReturnJourneyFixtures.order(context, now.minusSeconds(3600))
+        val returnId = "custody-return-${UUID.randomUUID()}"
+        val created = post("/api/returns", fixture.owner.token, ReturnJourneyFixtures.body(returnId, fixture.orderId))
+        val pin = created["returnPin"].asText()
+        val replacement = ReturnCustodyFixtures.actor(context, RoleCode.RELAY_PARTNER)
+        val points = context.getBean(RelayPointRepository::class.java)
+        val site = points.findById(relay.id).orElseThrow()
+        site.operatorUserId = replacement.id
+        points.saveAndFlush(site)
+
+        val previous = UsernamePasswordAuthenticationToken(relay.operator.id, null, listOf(RoleCode.RELAY_PARTNER.toGrantedAuthority()))
+        val service = context.getBean(ReturnPersistenceService::class.java)
+        val key = "dropoff-$returnId"
+        val command = PersistedRelayDropoffCommand(returnId, relay.id, pin, operatorId = relay.operator.id,
+            idempotencyKey = key, metadata = "Operator verified the packaged return.")
+        assertEquals(403, assertFailsWith<ResponseStatusException> { service.recordRelayDropoff(command, previous) }.statusCode.value())
+        assertNull(returns.findById(returnId).orElseThrow().droppedAt)
+
+        post("/api/returns/$returnId/relay-dropoff", replacement.token, ReturnCustodyFixtures.dropoffBody(relay.id, pin, key))
+        val admin = ReturnCustodyFixtures.actor(context, RoleCode.ADMIN)
+        val dropoff = get("/api/returns/$returnId", admin.token)["history"].single { it["action"].asText() == "RELAY_DROPOFF" }
+        assertEquals(replacement.id, dropoff["actorUserId"].asText())
+        assertEquals(403, assertFailsWith<ResponseStatusException> { service.recordRelayDropoff(command, previous) }.statusCode.value())
     }
 
     @Test

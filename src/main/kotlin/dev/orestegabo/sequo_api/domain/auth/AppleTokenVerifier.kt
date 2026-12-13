@@ -1,19 +1,26 @@
 package dev.orestegabo.sequo_api.domain.auth
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.config.outboundFailureOutcome
+import dev.orestegabo.sequo_api.config.reportOutboundFailure
+import dev.orestegabo.sequo_api.config.sendWithinDeadline
 import io.jsonwebtoken.Jwts
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.http.client.SimpleClientHttpRequestFactory
 import org.springframework.stereotype.Service
-import org.springframework.web.client.RestTemplate
 import java.math.BigInteger
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
 import java.security.KeyFactory
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.RSAPublicKeySpec
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.Date
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 @Service
 class AppleTokenVerifier(
@@ -64,24 +71,47 @@ internal class AppleIdentityTokenValidator(
 }
 
 private class ApplePublicKeys {
-    private val http = RestTemplate(SimpleClientHttpRequestFactory().apply {
-        setConnectTimeout(5000)
-        setReadTimeout(5000)
-    })
+    private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
+        .followRedirects(HttpClient.Redirect.NEVER).build()
     private val mapper = ObjectMapper()
-    private var keys: Map<String, RSAPublicKey> = emptyMap()
-    private var expiresAt = Instant.EPOCH
+    private val refreshLock = ReentrantLock()
+    @Volatile private var cache = AppleKeyCache(emptyMap(), Instant.EPOCH)
     private var lastFetch = Instant.EPOCH
 
-    @Synchronized
     fun find(kid: String): RSAPublicKey? {
-        val now = Instant.now()
-        if ((now.isAfter(expiresAt) || kid !in keys) && now.isAfter(lastFetch.plusSeconds(60))) {
+        cache.validKey(kid, Instant.now())?.let { return it }
+        val locked = try {
+            refreshLock.tryLock(FetchDeadline.toMillis(), TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
+        }
+        if (!locked) return null
+        try {
+            val now = Instant.now()
+            cache.validKey(kid, now)?.let { return it }
+            if (!now.isAfter(lastFetch.plusSeconds(60))) return null
             lastFetch = now
+            val keys = fetchKeys() ?: return null
+            cache = AppleKeyCache(keys, now.plusSeconds(3600))
+            return keys[kid]
+        } finally {
+            refreshLock.unlock()
+        }
+    }
+
+    private fun fetchKeys(): Map<String, RSAPublicKey>? {
+        return try {
             // Only Apple's fixed JWKS endpoint is trusted; token-supplied URLs are ignored.
-            val json = http.getForObject("https://appleid.apple.com/auth/keys", String::class.java)
-                ?: return null
-            val refreshed = mapper.readTree(json).path("keys").mapNotNull { jwk ->
+            val response = http.sendWithinDeadline(
+                HttpRequest.newBuilder(URI.create("https://appleid.apple.com/auth/keys")).timeout(FetchDeadline).GET().build(),
+                FetchDeadline,
+            )
+            if (response.statusCode() !in 200..299) {
+                reportOutboundFailure("apple", "signing_keys", "http_error", response.statusCode())
+                return null
+            }
+            val refreshed = mapper.readTree(response.body()).path("keys").mapNotNull { jwk ->
                 if (jwk.path("kty").asText() != "RSA" || jwk.path("alg").asText() != "RS256" || jwk.path("use").asText() != "sig") return@mapNotNull null
                 val decoder = Base64.getUrlDecoder()
                 val spec = RSAPublicKeySpec(
@@ -91,9 +121,18 @@ private class ApplePublicKeys {
                 jwk.path("kid").asText() to (KeyFactory.getInstance("RSA").generatePublic(spec) as RSAPublicKey)
             }.toMap()
             require(refreshed.isNotEmpty())
-            keys = refreshed
-            expiresAt = now.plusSeconds(3600)
+            refreshed
+        } catch (failure: Exception) {
+            reportOutboundFailure("apple", "signing_keys", failure.outboundFailureOutcome(), failure = failure)
+            null
         }
-        return keys[kid]?.takeIf { now.isBefore(expiresAt) }
+    }
+
+    private data class AppleKeyCache(val keys: Map<String, RSAPublicKey>, val expiresAt: Instant) {
+        fun validKey(kid: String, now: Instant): RSAPublicKey? = keys[kid]?.takeIf { now.isBefore(expiresAt) }
+    }
+
+    private companion object {
+        val FetchDeadline: Duration = Duration.ofSeconds(5)
     }
 }

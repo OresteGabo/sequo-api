@@ -4,6 +4,7 @@ import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.notification.NotificationAppFamily
 import dev.orestegabo.sequo_api.domain.relay.RelayCredentialHasher
+import dev.orestegabo.sequo_api.domain.relay.RelayOperatorAccess
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelRecord
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelRecordRepository
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelStatus
@@ -18,6 +19,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import org.springframework.data.domain.PageRequest
 import org.springframework.http.HttpStatus
+import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.server.ResponseStatusException
@@ -287,6 +289,7 @@ class HubMobileService(
     private val controlDecisions: HubControlDecisionRepository,
     private val userPreferences: UserAppPreferenceRepository,
     private val entityManager: EntityManager,
+    private val relayAccess: RelayOperatorAccess,
     private val credentialHasher: RelayCredentialHasher = Sha256RelayCredentialHasher(),
     private val publicReferences: PublicReferenceRegistry? = null,
 ) {
@@ -328,15 +331,17 @@ class HubMobileService(
     fun updateLockerAvailability(
         command: LockerAvailabilityCommand,
         occurredAt: Instant = Instant.now(),
-        operatorInitiated: Boolean = false,
+        operator: Authentication? = null,
     ): LockerAvailabilitySnapshot {
-        val existing = if (operatorInitiated) requireNotNull(lockers.lockForDeposit(command.lockerId)) {
+        // Site administration also locks the site before changing a slot.
+        operator?.let { relayAccess.requireCurrentOperator(it, command.relayPointId) }
+        val existing = if (operator != null) requireNotNull(lockers.lockForDeposit(command.lockerId)) {
             "Logical slot is not recorded. Ask SEQUO to create it through relay setup."
         } else lockers.findById(command.lockerId).orElse(null)
         if (existing != null && existing.relayPointId != command.relayPointId) {
             throw IllegalArgumentException("Locker does not belong to the requested relay point.")
         }
-        if (operatorInitiated) {
+        if (operator != null) {
             require(command.status in setOf(HubLockerStatus.AVAILABLE, HubLockerStatus.MAINTENANCE)) {
                 "Occupied custody must be recorded by the guarded parcel deposit workflow."
             }
@@ -359,7 +364,7 @@ class HubMobileService(
         locker.status = command.status
         locker.availabilityReason = command.reason ?: command.status.defaultReason()
         locker.expectedAvailableAt = command.expectedAvailableAt
-        locker.updatedByUserId = command.updatedByUserId
+        locker.updatedByUserId = operator?.name ?: command.updatedByUserId
         locker.updatedAt = occurredAt
         return lockers.save(locker).toSnapshot()
     }
@@ -382,7 +387,9 @@ class HubMobileService(
     fun saveOpeningHours(
         command: SaveHubOpeningHoursCommand,
         occurredAt: Instant = Instant.now(),
+        operator: Authentication? = null,
     ): HubOpeningHoursSnapshot {
+        operator?.let { relayAccess.requireCurrentOperator(it, command.relayPointId) }
         command.weeklyHours.forEach(::validateWeeklyHours)
         command.exceptions.forEach(::validateException)
 

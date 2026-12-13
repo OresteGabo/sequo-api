@@ -1,13 +1,17 @@
+debug: false
+trace: false
+
 server:
   address: ${SERVER_ADDRESS:0.0.0.0}
   port: ${PORT:8080}
   shutdown: graceful
+  forward-headers-strategy: none
 
 spring:
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://postgres:5432/sequo}
-    username: ${SPRING_DATASOURCE_USERNAME:sequo}
-    password: ${SPRING_DATASOURCE_PASSWORD:sequo_dev_password}
+    url: ${SPRING_DATASOURCE_URL:}
+    username: ${SPRING_DATASOURCE_USERNAME:}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: ${SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE:10}
@@ -55,7 +59,7 @@ sequo:
       allowed-origins: ${CORS_ALLOWED_ORIGINS:}
   auth:
     jwt:
-      secret: ${JWT_SECRET:sequo_compose_dev_secret_key_2026_change_before_prod}
+      secret: ${JWT_SECRET:}
     google:
       client-id: ${GOOGLE_CLIENT_ID:google_docker_dev_client_id}
       allowed-client-ids:
@@ -80,7 +84,7 @@ sequo:
       enabled: ${REFRESH_SESSION_CLEANUP_ENABLED:true}
       fixed-delay-ms: ${REFRESH_SESSION_CLEANUP_FIXED_DELAY_MS:86400000}
   notifications:
-    token-encryption-secret: ${NOTIFICATION_TOKEN_ENCRYPTION_SECRET:sequo_compose_notification_token_secret_2026_change_before_prod}
+    token-encryption-secret: ${NOTIFICATION_TOKEN_ENCRYPTION_SECRET:}
     outbox-worker:
       enabled: ${NOTIFICATION_OUTBOX_WORKER_ENABLED:false}
       fixed-delay-ms: ${NOTIFICATION_OUTBOX_WORKER_FIXED_DELAY_MS:30000}
@@ -108,6 +112,8 @@ sequo:
     delayed-parcel-scheduler:
       enabled: ${RELAY_DELAYED_PARCEL_SCHEDULER_ENABLED:false}
       fixed-delay-ms: ${RELAY_DELAYED_PARCEL_SCHEDULER_FIXED_DELAY_MS:3600000}
+  admin-auth:
+    code-encryption-secret: ${ADMIN_CODE_ENCRYPTION_SECRET:}
   settlements:
     eligibility-scheduler:
       enabled: ${SETTLEMENT_ELIGIBILITY_SCHEDULER_ENABLED:false}

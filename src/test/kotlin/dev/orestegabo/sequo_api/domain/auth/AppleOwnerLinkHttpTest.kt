@@ -198,6 +198,25 @@ class AppleOwnerLinkHttpTest @Autowired constructor(
     }
 
     @Test
+    fun anOwnerLinkCannotOutliveTheAbsoluteAdminSessionDeadline() {
+        val owner = user("apple-link-admin-deadline")
+        val browser = adminSession(owner)
+        val proof = start(browser)
+        val sessionId = requireNotNull(jwt.parseAccessToken(browser)?.sessionId)
+        val now = OffsetDateTime.now(ZoneOffset.UTC)
+        jdbc.update("update user_devices set created_at = ?, expires_at = ? where id = ?",
+            now.minusDays(1).minusSeconds(1), now.plusDays(30), sessionId)
+        val customerDevice = device()
+        val challenge = challenge(customerDevice)
+        val appleSubject = "apple-link-admin-deadline-subject"
+        mockApple(challenge, appleSubject, requireNotNull(owner.email))
+
+        assertError(401, "apple_link_denied", call(COMPLETE, body = completeBody(proof, challenge, customerDevice)))
+        assertPending(proof, challenge)
+        assertNull(identities.findByProviderAndProviderUserId(AuthProvider.APPLE, appleSubject))
+    }
+
+    @Test
     fun genericSignInOnTheBrowserDeviceCannotInheritAdminProof() {
         val owner = user("apple-link-browser-reuse")
         val browserDevice = device(AppSource.SEQUO_ADMIN)

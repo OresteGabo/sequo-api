@@ -2,7 +2,10 @@ package dev.orestegabo.sequo_api.domain.auth
 
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import org.springframework.stereotype.Service
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Duration
 import java.time.Instant
 
@@ -66,42 +69,51 @@ class AdminAuthService(
     private val auditService: AdminAuthAuditService,
     private val accountAccess: AccountAccessPolicy,
     private val tokenService: PasswordResetTokenService,
+    transactionManager: PlatformTransactionManager,
 ) {
-    @Transactional
+    private val emailCodeTransaction = TransactionTemplate(transactionManager)
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     fun requestEmailCode(email: String, now: Instant = Instant.now()): AdminEmailCodeRequestResult {
         emailCodeSender.checkAvailability()
         val normalizedEmail = ApiInputPolicy.normalizedIdentityEmail(email)
-        val user = eligibleAdminByEmail(normalizedEmail)
-        if (user != null) {
-            val generatedCode = codeService.generate(now = now, ttl = EmailCodeTtl)
+        val pending = emailCodeTransaction.execute {
+            val userId = eligibleAdminByEmail(normalizedEmail)?.id ?: return@execute null
+            val generated = codeService.generate(now = now, ttl = EmailCodeTtl)
+            val saved = adminEmailCodeRepository.save(AdminEmailCode(
+                emailNormalized = normalizedEmail,
+                codeHash = generated.codeHash,
+                requestedAt = now,
+                expiresAt = generated.expiresAt,
+                userId = userId,
+            ))
+            PendingEmailDelivery(requireNotNull(saved.id), userId, generated.code, generated.expiresAt)
+        }
+        auditService.record(AdminAuthAuditEvent(
+            type = AdminAuthAuditEventType.EMAIL_OTP_REQUESTED, occurredAt = now, userId = pending?.userId, requestId = pending?.id,
+        ))
+        if (pending != null) {
             try {
-                emailCodeSender.send(normalizedEmail, generatedCode.code, generatedCode.expiresAt)
-                adminEmailCodeRepository.save(
-                    AdminEmailCode(
-                        emailNormalized = normalizedEmail,
-                        codeHash = generatedCode.codeHash,
-                        requestedAt = now,
-                        expiresAt = generatedCode.expiresAt,
-                        userId = requireNotNull(user.id),
-                    )
-                )
-            } catch (_: AdminEmailDeliveryException) {
-                // Keep the same generic response as an unknown/non-admin address. No usable new code is saved.
-                auditService.record(AdminAuthAuditEvent(type = AdminAuthAuditEventType.EMAIL_OTP_DELIVERY_FAILED, occurredAt = now, userId = user.id))
+                emailCodeSender.send(normalizedEmail, pending.code, pending.expiresAt)
+            } catch (failure: AdminEmailDeliveryException) {
+                // A timed-out send might have delivered the code. Remove only definitively rejected pending codes.
+                if (!failure.deliveryUncertain) {
+                    emailCodeTransaction.executeWithoutResult {
+                        adminEmailCodeRepository.deleteWithStatus(pending.id, AdminEmailCodeStatus.PENDING)
+                    }
+                }
+                auditService.record(AdminAuthAuditEvent(
+                    type = AdminAuthAuditEventType.EMAIL_OTP_DELIVERY_FAILED, userId = pending.userId, requestId = pending.id,
+                ))
             }
         }
-        auditService.record(
-            AdminAuthAuditEvent(
-                type = AdminAuthAuditEventType.EMAIL_OTP_REQUESTED,
-                occurredAt = now,
-                userId = user?.id,
-            )
-        )
         return AdminEmailCodeRequestResult(
             expiresInSeconds = EmailCodeTtl.seconds,
             retryAfterSeconds = EmailCodeRetryDelay.seconds,
         )
     }
+
+    private class PendingEmailDelivery(val id: String, val userId: String, val code: String, val expiresAt: Instant)
 
     @Transactional
     fun verifyEmailCode(

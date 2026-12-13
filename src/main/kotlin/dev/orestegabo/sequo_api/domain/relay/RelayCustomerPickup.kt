@@ -110,7 +110,8 @@ class RelayCustomerPickupService(private val parcels: RelayParcelPersistenceServ
 
 @RestController
 class RelayCustomerPickupController(private val service: RelayCustomerPickupService,
-    private val parcels: RelayParcelApplicationService, private val access: RelayOperatorAccess) {
+    private val parcels: RelayParcelApplicationService, private val access: RelayOperatorAccess,
+    private val operations: RelayPickupOperations) {
     @GetMapping("/api/orders/{orderId}/relay-pickups")
     fun list(@AuthenticationPrincipal customerId: String?, @PathVariable orderId: String): ResponseEntity<Any> =
         if (customerId == null) ResponseEntity.status(401).build()
@@ -129,6 +130,8 @@ class RelayCustomerPickupController(private val service: RelayCustomerPickupServ
         if (!authentication.hasAnyRole(RoleGroups.RelayOperators)) return ResponseEntity.status(403).build()
         val parcel = parcels.getParcel(parcelId) ?: return ResponseEntity.notFound().build()
         if (!access.permits(authentication, parcel.relayPointId)) return ResponseEntity.status(403).build()
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.issue(parcelId))
+        return operations.mutateAsCurrentOperator(parcelId, authentication) {
+            ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.issue(it.id))
+        }
     }
 }

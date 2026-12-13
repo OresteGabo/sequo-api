@@ -73,6 +73,20 @@ class NotificationProviderDeliveryServiceTest @Autowired constructor(
     }
 
     @Test
+    fun repeatedProviderFailuresIncreaseRetryDelayUpToOneHour() {
+        val id = requireNotNull(createDelivery(NotificationChannel.SMS).id)
+        Mockito.`when`(smsSender.send(anyProviderCommand())).thenReturn(
+            NotificationProviderSendResult.RetryableFailure("provider_timeout", "Provider timed out.", Duration.ofMinutes(15)),
+        )
+        var attemptedAt = Instant.parse("2026-09-09T12:00:00Z")
+        for (minutes in listOf(15L, 30L, 60L, 60L)) {
+            val result = service.send(id, attemptedAt)
+            assertEquals(attemptedAt.plus(Duration.ofMinutes(minutes)), result?.nextAttemptAt)
+            attemptedAt = requireNotNull(result?.nextAttemptAt)
+        }
+    }
+
+    @Test
     fun unsupportedProviderChannelFailsFinally() {
         val delivery = createDelivery(NotificationChannel.EMAIL)
 

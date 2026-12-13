@@ -7,6 +7,9 @@ import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.ApiStatusException
+import dev.orestegabo.sequo_api.api.requireApiInput
+import dev.orestegabo.sequo_api.config.ApiRequestContext
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.EnumType
@@ -42,7 +45,10 @@ import dev.orestegabo.sequo_api.domain.relay.RelayParcelStatus
 import dev.orestegabo.sequo_api.domain.relay.RelayPointRepository
 import dev.orestegabo.sequo_api.domain.relay.relayDepositParcelId
 import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordRepository
+import org.hibernate.exception.ConstraintViolationException
+import org.slf4j.LoggerFactory
 import org.springframework.context.ApplicationEventPublisher
+import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.JpaRepository
@@ -53,6 +59,7 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
+import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -124,6 +131,7 @@ class DeliveryMission(
     @Column(name = "settlement_policy_version") var settlementPolicyVersion: Int? = 1,
     @Column(name = "offer_attempt", nullable = false) var offerAttempt: Long =
         if (status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER) 1 else 0,
+    @Column(name = "manual_creation_fingerprint", length = 64, updatable = false) val manualCreationFingerprint: String? = null,
 ) {
     init {
         require(deliveryCode.isNotBlank()) { "deliveryCode cannot be blank." }
@@ -250,6 +258,7 @@ interface DeliveryMissionRepository : JpaRepository<DeliveryMission, String> {
     @Query("select m from DeliveryMission m where m.orderId = :orderId and m.deliveryCode = :deliveryCode")
     fun lockForRecipientPin(orderId: String, deliveryCode: String): DeliveryMission?
     fun findByMerchantSubOrderId(merchantSubOrderId: String): DeliveryMission?
+    fun existsByMerchantSubOrderId(merchantSubOrderId: String): Boolean
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select m from DeliveryMission m where m.merchantSubOrderId = :merchantSubOrderId")
     fun lockByMerchantSubOrderId(merchantSubOrderId: String): DeliveryMission?
@@ -490,6 +499,7 @@ class DeliveryMissionService(
     private val references: PublicReferenceRegistry? = null,
 ) {
     private val objectMapper = ObjectMapper()
+    private val transitionLogger = LoggerFactory.getLogger(DeliveryMissionService::class.java)
 
     @Transactional(readOnly = true)
     fun courierIdForActor(userId: String): String? =
@@ -602,8 +612,7 @@ class DeliveryMissionService(
     ): DeliveryMissionSnapshot {
         val courierId = courierIdForActor(actorId)
         if(courierId != null && !testBoundaryAllows(mission.orderId,courierId)) throw org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN)
-        val closed = mission.status in riderHistoryStatuses && mission.incident?.awaitingOperations != true
-        val riderSnapshot = mission.forRiderRead(summary = !includeRecipientDetails, closed = closed)
+        val riderSnapshot = riderReadSnapshot(mission, summary = !includeRecipientDetails)
         val assigned = mission.courierId != null && mission.courierId == courierId
         if (!assigned && !(mission.courierId == null && mission.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER)) {
             return riderSnapshot
@@ -696,9 +705,10 @@ class DeliveryMissionService(
         )
     }
 
-    private fun DeliveryMissionSnapshot.forRiderRead(summary: Boolean, closed: Boolean): DeliveryMissionSnapshot {
-        if (!summary && !closed) return this
-        return copy(
+    internal fun riderReadSnapshot(mission: DeliveryMissionSnapshot, summary: Boolean): DeliveryMissionSnapshot = with(mission) {
+        val closed = status in riderHistoryStatuses && incident?.awaitingOperations != true
+        if (!summary && !closed) return@with this
+        copy(
             pickupProofMetadata = null,
             pickupProofActorId = null,
             pickupProofActorReference = null,
@@ -732,9 +742,41 @@ class DeliveryMissionService(
     }
 
     @Transactional
-    fun create(command: CreateDeliveryMissionCommand, at: Instant = Instant.now()): DeliveryMissionSnapshot {
+    fun createManually(command: CreateDeliveryMissionCommand): DeliveryMissionSnapshot {
         // Manual creation must serialize with merchant cancellation just like readiness dispatch.
         val order = orders.lockForCompletion(command.orderId)
+            ?: throw ApiStatusException(HttpStatus.NOT_FOUND, "Order is unavailable.")
+        command.merchantSubOrderId?.let { subOrderId ->
+            requireApiInput(merchantSubOrders.findOrderIdForAction(subOrderId) == order.id) {
+                "The merchant sub-order does not belong to this order."
+            }
+        }
+        val fingerprint = fingerprint(command)
+        val existing = repository.findByDeliveryCode(command.deliveryCode)
+        if (existing != null) {
+            if (existing.orderId == order.id && existing.manualCreationFingerprint == fingerprint) return missionSnapshot(existing)
+            throw manualCreationConflict(order.id, "The delivery code already identifies a different mission. Reload the order before retrying.")
+        }
+        if (command.merchantSubOrderId?.let(repository::existsByMerchantSubOrderId) == true) {
+            throw manualCreationConflict(order.id, "This merchant sub-order already has a delivery mission.")
+        }
+        return try {
+            createForOrder(command, order, Instant.now(), manualCreationFingerprint = fingerprint)
+        } catch (failure: DataIntegrityViolationException) {
+            val duplicateCode = generateSequence(failure.cause) { it.cause }
+                .filterIsInstance<ConstraintViolationException>()
+                .any { it.constraintName?.contains("uk_delivery_missions_code", ignoreCase = true) == true }
+            if (!duplicateCode) throw failure
+            throw manualCreationConflict(order.id, "The delivery code already identifies a different mission. Reload the order before retrying.")
+        }
+    }
+
+    @Transactional
+    fun create(command: CreateDeliveryMissionCommand, at: Instant = Instant.now()): DeliveryMissionSnapshot =
+        createForOrder(command, orders.lockForCompletion(command.orderId), at)
+
+    private fun createForOrder(command: CreateDeliveryMissionCommand, order: CustomerOrderRecord?, at: Instant,
+        manualCreationFingerprint: String? = null): DeliveryMissionSnapshot {
         if (order?.orderStatus == CustomerOrderStatus.CANCELLED) {
             throw MerchantCancellationFailure(
                 HttpStatus.CONFLICT, "merchant_cancellation_not_allowed", "A cancelled order cannot enter dispatch.",
@@ -746,25 +788,45 @@ class DeliveryMissionService(
                 "Sequo must review the merchant cancellation request before dispatch.",
             )
         }
-        return repository.save(
-            DeliveryMission(
-                deliveryCode = command.deliveryCode,
-                orderId = command.orderId,
-                merchantSubOrderId = command.merchantSubOrderId,
-                deliveryMode = command.deliveryMode,
-                destinationType = command.destinationType,
-                deliveryOptionPayload = command.deliveryOption?.let { objectMapper.writeValueAsString(it) },
-                subscriberPriority = command.subscriberPriority,
-                relayPointId = command.relayDestination?.id,
-                relayDestinationPayload = command.relayDestination?.let { objectMapper.writeValueAsString(it) },
-                customerDeliveryFeeCfa = command.customerDeliveryFeeCfa,
-                courierFeeCfa = command.courierFeeCfa,
-                freelancerFeeEstimateCfa = command.courierFeeCfa,
-                shortfallCfa = command.shortfallCfa,
-                createdAt = at,
-                updatedAt = at,
-            )
-        ).let(::missionSnapshot)
+        val mission = DeliveryMission(
+            deliveryCode = command.deliveryCode,
+            manualCreationFingerprint = manualCreationFingerprint,
+            orderId = command.orderId,
+            merchantSubOrderId = command.merchantSubOrderId,
+            deliveryMode = command.deliveryMode,
+            destinationType = command.destinationType,
+            deliveryOptionPayload = command.deliveryOption?.let { objectMapper.writeValueAsString(it) },
+            subscriberPriority = command.subscriberPriority,
+            relayPointId = command.relayDestination?.id,
+            relayDestinationPayload = command.relayDestination?.let { objectMapper.writeValueAsString(it) },
+            customerDeliveryFeeCfa = command.customerDeliveryFeeCfa,
+            courierFeeCfa = command.courierFeeCfa,
+            freelancerFeeEstimateCfa = command.courierFeeCfa,
+            shortfallCfa = command.shortfallCfa,
+            createdAt = at,
+            updatedAt = at,
+        )
+        if (manualCreationFingerprint != null) return missionSnapshot(repository.saveAndFlush(mission))
+        return missionSnapshot(repository.save(mission))
+    }
+
+    private fun manualCreationConflict(orderId: String, message: String): ApiStatusException {
+        transitionLogger.atWarn().addKeyValue("operation", "manual_mission_creation").addKeyValue("orderId", orderId)
+            .addKeyValue("reasonCode", "mission_creation_conflict").addKeyValue("requestId", ApiRequestContext.currentId())
+            .log("Delivery mission creation rejected")
+        return ApiStatusException(HttpStatus.CONFLICT, message)
+    }
+
+    private fun fingerprint(value: Any): String =
+        MessageDigest.getInstance("SHA-256").digest(objectMapper.writeValueAsBytes(value)).toHexString()
+
+    private fun logTransitionFailure(missionId: String, event: DeliveryMissionEvent, result: DeliveryMissionServiceResult): DeliveryMissionServiceResult {
+        if (result is DeliveryMissionServiceResult.Rejected) {
+            transitionLogger.atWarn().addKeyValue("operation", event.name).addKeyValue("missionId", missionId)
+                .addKeyValue("reasonCode", result.code).addKeyValue("requestId", ApiRequestContext.currentId())
+                .log("Delivery transition rejected")
+        }
+        return result
     }
 
     @Transactional
@@ -1163,37 +1225,58 @@ class DeliveryMissionService(
         receivedPackageCount: Int? = null,
         expectedAssignmentAt: Instant? = null,
     ): DeliveryMissionServiceResult {
+        val key = idempotencyKey?.takeUnless(String::isBlank)
+        if (key != null && key.length > 128) return logTransitionFailure(missionId, event,
+            rejected("invalid_idempotency_key", "Idempotency key must be 1-128 characters."))
         val mission = if (event == DeliveryMissionEvent.CourierPicksUpFromSeller) lockMissionForCustomerProof(missionId)
             else repository.lockForAction(missionId)
-        if (mission == null) return rejected("mission_not_found", "Delivery mission was not found.")
-        replayIdempotentOperation(missionId, actorId, event, idempotencyKey)?.let { replay ->
-            if (event == DeliveryMissionEvent.CourierPicksUpFromSeller &&
-                receivedPackageCount != null && replay is DeliveryMissionServiceResult.Success &&
-                (replay.mission.merchantSubOrderId == null || receivedPackageCount <= 0 ||
-                    receivedPackageCount != replay.mission.packageCount ||
-                    proof != replay.mission.pickupProofMetadata)
-            ) {
-                return rejected("idempotency_key_conflict", "This pickup retry differs from the recorded proof or package count.")
+        if (mission == null) return logTransitionFailure(missionId, event,
+            rejected("mission_not_found", "Delivery mission was not found."))
+        val fingerprint = key?.let {
+            // Older clients omit these pickup fields. A supplied value still has to match the receipt.
+            val isPickup = event == DeliveryMissionEvent.CourierPicksUpFromSeller
+            val packCount = receivedPackageCount ?: if (isPickup) merchantPart(mission)?.packageCount else null
+            val assignmentAt = expectedAssignmentAt ?: if (isPickup) mission.acceptedAt ?: mission.assignedAt else null
+            fingerprint(listOf(proof, deliveryPinValidated, relayPickupValidated, identityValidated,
+                problemReason, packCount, assignmentAt?.toString()))
+        }
+        key?.let(idempotencyKeys::findByIdempotencyKey)?.let { receipt ->
+            val replay = replayReceipt(missionId, actorId, event, receipt)
+            if (replay is DeliveryMissionServiceResult.Success) {
+                val matches = receipt.requestFingerprint?.let { it == fingerprint } ?: when (event) {
+                    DeliveryMissionEvent.CourierPicksUpFromSeller -> proof == replay.mission.pickupProofMetadata &&
+                        (expectedAssignmentAt == null || expectedAssignmentAt == (mission.acceptedAt ?: mission.assignedAt)) &&
+                        (receivedPackageCount == null || (replay.mission.merchantSubOrderId != null && receivedPackageCount > 0 &&
+                            receivedPackageCount == replay.mission.packageCount))
+                    DeliveryMissionEvent.CourierDepositsAtRelay -> proof == mission.relayDepositProofMetadata
+                    DeliveryMissionEvent.CourierDeliversToCustomer, DeliveryMissionEvent.RelayReleasesToCustomer ->
+                        proof == replay.mission.dropoffProofMetadata
+                    DeliveryMissionEvent.ReportProblem -> problemReason == replay.mission.problemMetadata
+                    else -> true
+                }
+                if (!matches) return logTransitionFailure(missionId, event,
+                    rejected("idempotency_key_conflict", "This retry differs from the recorded delivery operation."))
             }
-            return replay
+            return logTransitionFailure(missionId, event, replay)
         }
 
         val result = transitionAuthorized(
             missionId, actorId, event, proof, deliveryPinValidated, relayPickupValidated, identityValidated,
             problemReason, at, receivedPackageCount = receivedPackageCount, expectedAssignmentAt = expectedAssignmentAt,
         )
-        if (result is DeliveryMissionServiceResult.Success && !idempotencyKey.isNullOrBlank()) {
+        if (result is DeliveryMissionServiceResult.Success && key != null) {
             idempotencyKeys.save(
                 DeliveryMissionIdempotencyKey(
-                    idempotencyKey = idempotencyKey,
+                    idempotencyKey = key,
                     missionId = missionId,
                     actorUserId = actorId,
                     eventType = event,
                     createdAt = at.truncatedTo(ChronoUnit.MICROS),
+                    requestFingerprint = fingerprint,
                 )
             )
         }
-        return result
+        return logTransitionFailure(missionId, event, result)
     }
 
     @Transactional(readOnly = true)
@@ -1208,6 +1291,11 @@ class DeliveryMissionService(
             return rejected("invalid_idempotency_key", "Idempotency key must be 1-128 characters.")
         }
         val existing = idempotencyKeys.findByIdempotencyKey(idempotencyKey) ?: return null
+        return replayReceipt(missionId, actorId, event, existing)
+    }
+
+    private fun replayReceipt(missionId: String, actorId: String, event: DeliveryMissionEvent,
+        existing: DeliveryMissionIdempotencyKey): DeliveryMissionServiceResult {
         if (existing.missionId != missionId || existing.eventType != event || existing.actorUserId != actorId) {
             return rejected("idempotency_key_conflict", "Idempotency key was already used for a different delivery operation.")
         }

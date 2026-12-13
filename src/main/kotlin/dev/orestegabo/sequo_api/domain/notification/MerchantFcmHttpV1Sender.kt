@@ -2,6 +2,10 @@ package dev.orestegabo.sequo_api.domain.notification
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.google.auth.oauth2.GoogleCredentials
+import dev.orestegabo.sequo_api.config.BoundedGoogleTransport
+import dev.orestegabo.sequo_api.config.outboundFailureOutcome
+import dev.orestegabo.sequo_api.config.reportOutboundFailure
+import dev.orestegabo.sequo_api.config.sendWithinDeadline
 import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
@@ -21,9 +25,11 @@ class MerchantFcmHttpV1Sender(
 ) : FcmNotificationSender {
     private val json = ObjectMapper()
     private val credentials by lazy {
-        GoogleCredentials.getApplicationDefault().createScoped(listOf(FirebaseMessagingScope))
+        val transport = BoundedGoogleTransport()
+        GoogleCredentials.getApplicationDefault { transport }.createScoped(listOf(FirebaseMessagingScope))
     }
-    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+    private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
+        .followRedirects(HttpClient.Redirect.NEVER).build()
 
     override fun send(command: NotificationProviderSendCommand): NotificationProviderSendResult {
         val target = command.installation
@@ -34,35 +40,52 @@ class MerchantFcmHttpV1Sender(
         if (command.expiresAt?.isAfter(now) == false) {
             return NotificationProviderSendResult.FinalFailure("merchant_notice_expired", "The merchant response window has ended.")
         }
+        val endpoint = URI.create("https://fcm.googleapis.com/v1/projects/$projectId/messages:send")
+        val metadata = try {
+            credentials.getRequestMetadata(endpoint)
+        } catch (failure: Exception) {
+            reportOutboundFailure("firebase", "credentials", failure.outboundFailureOutcome(), failure = failure,
+                notificationId = command.notificationId)
+            return retry("fcm_transport_unavailable", "Firebase delivery is temporarily unavailable.")
+        }
         return try {
-            val endpoint = URI.create("https://fcm.googleapis.com/v1/projects/$projectId/messages:send")
             val body = merchantFcmPayload(command, target.platform, protector.reveal(target.fcmTokenCiphertext), now)
-            val request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(10))
+            val deadline = Duration.ofSeconds(10)
+            val request = HttpRequest.newBuilder(endpoint).timeout(deadline)
                 .header("Content-Type", "application/json")
-            credentials.getRequestMetadata(endpoint).forEach { (name, values) -> values.forEach { request.header(name, it) } }
-            val response = client.send(request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(),
-                HttpResponse.BodyHandlers.ofString())
-            providerResult(response, target, now)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            retry("fcm_transport_unavailable", "Firebase delivery was interrupted.")
-        } catch (_: IOException) {
-            retry("fcm_transport_unavailable", "Firebase delivery is temporarily unavailable.")
-        } catch (_: Exception) {
-            retry("fcm_delivery_unavailable", "Firebase delivery could not be completed.")
+            metadata.forEach { (name, values) -> values.forEach { request.header(name, it) } }
+            val response = client.sendWithinDeadline(
+                request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(), deadline,
+            )
+            providerResult(response, target, now, command.notificationId)
+        } catch (failure: Exception) {
+            reportOutboundFailure("firebase", "send_notification", failure.outboundFailureOutcome(), failure = failure,
+                notificationId = command.notificationId)
+            when (failure) {
+                is InterruptedException -> retry("fcm_transport_unavailable", "Firebase delivery was interrupted.")
+                is IOException -> retry("fcm_transport_unavailable", "Firebase delivery is temporarily unavailable.")
+                else -> retry("fcm_delivery_unavailable", "Firebase delivery could not be completed.")
+            }
         }
     }
 
-    private fun providerResult(response: HttpResponse<String>, target: DeviceFcmToken, now: Instant): NotificationProviderSendResult {
+    private fun providerResult(
+        response: HttpResponse<ByteArray>,
+        target: DeviceFcmToken,
+        now: Instant,
+        notificationId: String,
+    ): NotificationProviderSendResult {
         val data = runCatching { json.readTree(response.body()) }.getOrNull()
         val status = response.statusCode()
         if (status in 200..299) {
             val reference = data?.path("name")?.textValue()?.takeIf {
                 it.startsWith("projects/$projectId/messages/") && it.length <= 255 && !it.any(Char::isISOControl)
             }
-            return reference?.let { NotificationProviderSendResult.Sent(it) }
-                ?: retry("fcm_invalid_receipt", "Firebase did not return a delivery reference.")
+            if (reference != null) return NotificationProviderSendResult.Sent(reference)
+            reportOutboundFailure("firebase", "send_notification", "invalid_response", status, notificationId = notificationId)
+            return retry("fcm_invalid_receipt", "Firebase did not return a delivery reference.")
         }
+        reportOutboundFailure("firebase", "send_notification", "http_error", status, notificationId = notificationId)
         val errors = data?.path("error")?.path("details")?.mapNotNull { it.path("errorCode").textValue() }.orEmpty()
         if ("UNREGISTERED" in errors) {
             deviceTokens.markStaleByTokenHash(target.fcmTokenHash, now)

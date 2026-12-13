@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.config
 
+import org.springframework.beans.factory.BeanCreationException
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.WebApplicationType
 import org.springframework.context.ConfigurableApplicationContext
@@ -12,7 +13,7 @@ import kotlin.test.assertTrue
 class ProductionStartupGuardrailsIntegrationTest {
     @Test
     fun productionProfileFailsApplicationStartupWithDevelopmentDefaults() {
-        val failure = assertFailsWith<IllegalStateException> {
+        val failure = assertFailsWith<BeanCreationException> {
             startGuardrailContext(
                 "spring.profiles.active=prod",
                 "sequo.auth.jwt.secret=sequo_auth_dev_secret_key_2026_v1",
@@ -41,42 +42,48 @@ class ProductionStartupGuardrailsIntegrationTest {
     }
 
     @Test
-    fun productionProfileCanUseExplicitDevelopmentDefaultAllowance() {
-        startGuardrailContext(
-            "spring.profiles.active=prod",
-            "sequo.security.allow-dev-defaults=true",
-            "sequo.auth.jwt.secret=sequo_compose_dev_secret_key_2026_change_before_prod",
-            "sequo.notifications.token-encryption-secret=sequo_compose_notification_token_secret_2026_change_before_prod",
-            "sequo.auth.google.client-id=google_docker_dev_client_id",
-            "sequo.auth.facebook.app-id=facebook_docker_dev_app_id",
-            "sequo.auth.apple.client-id=apple_docker_dev_client_id",
-            "sequo.wallets.yas-togo.api-key=yas_togo_dev_api_key_2026_change_before_prod",
-            "sequo.wallets.yas-togo.webhook-secret=yas_togo_dev_webhook_secret_2026_change_before_prod",
-            "sequo.wallets.moov-africa.api-key=moov_africa_dev_api_key_2026_change_before_prod",
-            "sequo.wallets.moov-africa.webhook-secret=moov_africa_dev_webhook_secret_2026_change_before_prod",
-            "sequo.security.cors.allowed-origins=*",
-            "spring.datasource.url=jdbc:h2:mem:sequodb",
-            "spring.datasource.username=sa",
-            "spring.datasource.password=sequo_dev_password",
-            "spring.jpa.hibernate.ddl-auto=update",
-            "spring.h2.console.enabled=true",
-        ).close()
+    fun productionProfileRejectsExplicitDevelopmentDefaultAllowance() {
+        val failure = assertFailsWith<BeanCreationException> {
+            startGuardrailContext(
+                "spring.profiles.active=prod",
+                "sequo.security.allow-dev-defaults=true",
+            ).close()
+        }
+        assertTrue(failure.fullMessage().contains("sequo.security.allow-dev-defaults"))
     }
 
     @Test
-    fun productionProfileBindsDevelopmentDefaultAllowanceFromEnvironmentStyleProperty() {
-        startGuardrailContext(
-            "spring.profiles.active=prod",
-            "SEQUO_ALLOW_DEV_DEFAULTS=true",
-            "sequo.auth.jwt.secret=sequo_compose_dev_secret_key_2026_change_before_prod",
-            "sequo.notifications.token-encryption-secret=sequo_compose_notification_token_secret_2026_change_before_prod",
-            "sequo.security.cors.allowed-origins=http://vps-d4bc6ae7.vps.ovh.net:8080",
-            "spring.datasource.url=jdbc:postgresql://postgres:5432/sequo",
-            "spring.datasource.username=sequo",
-            "spring.datasource.password=sequo_dev_password",
-            "spring.jpa.hibernate.ddl-auto=validate",
-            "spring.h2.console.enabled=false",
-        ).close()
+    fun productionProfileRejectsDevelopmentDefaultAllowanceFromEnvironmentStyleProperty() {
+        val failure = assertFailsWith<BeanCreationException> {
+            startGuardrailContext(
+                "spring.profiles.active=prod",
+                "SEQUO_ALLOW_DEV_DEFAULTS=true",
+            ).close()
+        }
+        assertTrue(failure.fullMessage().contains("sequo.security.allow-dev-defaults"))
+    }
+
+    @Test
+    fun deployedProfileRejectsOverridesThatExposeWebDiagnostics() {
+        val failure = assertFailsWith<BeanCreationException> {
+            startGuardrailContext(
+                "spring.profiles.active=prod",
+                "sequo.auth.jwt.secret=realistic_prod_jwt_secret_2026_value_64_chars_minimum",
+                "sequo.notifications.token-encryption-secret=realistic_notification_secret_2026_value_64_chars_minimum",
+                "sequo.admin-auth.code-encryption-secret=realistic_admin_code_secret_2026_distinct_value_64_chars_minimum",
+                "sequo.security.cors.allowed-origins=https://admin.sequo.tg",
+                "spring.datasource.url=jdbc:postgresql://postgres:5432/sequo",
+                "spring.datasource.username=sequo_app",
+                "spring.datasource.password=distinct_database_material_2026",
+                "spring.web.error.include-stacktrace=on_param",
+                "management.endpoints.web.exposure.include[0]=env",
+                "management.endpoint.health.show-details=always",
+            ).close()
+        }
+        val message = failure.fullMessage()
+        assertTrue(message.contains("spring.web.error"))
+        assertTrue(message.contains("management.endpoints.web.exposure.include"))
+        assertTrue(message.contains("management.endpoint.health.show-details"))
     }
 
     @Test
@@ -181,7 +188,7 @@ class ProductionStartupGuardrailsIntegrationTest {
         )
         for (key in listOf("", "short", "sequo_admin_auth_code_secret_2026_change_before_prod", jwt, notifications,
                 "replace_with_a_distinct_admin_encryption_secret")) {
-            val failure = assertFailsWith<IllegalStateException> {
+            val failure = assertFailsWith<BeanCreationException> {
                 startGuardrailContext(*secure, "sequo.admin-auth.code-encryption-secret=$key")
             }
             assertTrue(failure.fullMessage().contains("sequo.admin-auth.code-encryption-secret"))

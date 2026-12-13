@@ -26,6 +26,32 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 
+/** Fixed-delay jobs skip a few scheduled ticks after a batch-level failure. */
+internal class ScheduledJob(private val name: String, private val now: () -> Instant = Instant::now) {
+    private val logger = LoggerFactory.getLogger(javaClass)
+    private var nextRunAt = Instant.MIN
+    private var consecutiveFailures = 0
+
+    fun run(action: () -> Unit) {
+        if (Thread.currentThread().isInterrupted || now().isBefore(nextRunAt)) return
+        try {
+            action()
+            consecutiveFailures = 0
+            nextRunAt = Instant.MIN
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (failure: Exception) {
+            if (Thread.currentThread().isInterrupted) return
+            consecutiveFailures = (consecutiveFailures + 1).coerceAtMost(5)
+            val retrySeconds = (60L shl (consecutiveFailures - 1)).coerceAtMost(900L)
+            nextRunAt = now().plusSeconds(retrySeconds)
+            logger.atWarn().addKeyValue("job", name).addKeyValue("retryAfterSeconds", retrySeconds)
+                .addKeyValue("errorType", failure.javaClass.simpleName)
+                .log("Scheduled job failed; delaying its next attempt")
+        }
+    }
+}
+
 @Component
 @ConditionalOnProperty(
     prefix = "sequo.notifications.outbox-worker",
@@ -38,11 +64,10 @@ class NotificationOutboxScheduler(
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
     private val workerId = "notification-outbox-${UUID.randomUUID()}"
+    private val scheduledJob = ScheduledJob("notification-outbox")
 
     @Scheduled(fixedDelayString = "\${sequo.notifications.outbox-worker.fixed-delay-ms:30000}")
-    fun run() {
-        runOnce()
-    }
+    fun run() = scheduledJob.run { runOnce() }
 
     fun runOnce(): NotificationOutboxWorkerRunResult {
         val result = worker.dispatchReady(workerId = workerId, limit = limit.coerceIn(1, 100))
@@ -70,11 +95,10 @@ class DeviceTokenPruningScheduler(
     @Value("\${sequo.notifications.device-token-pruning.retention-days:90}") private val retentionDays: Long,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("device-token-pruning")
 
     @Scheduled(fixedDelayString = "\${sequo.notifications.device-token-pruning.fixed-delay-ms:86400000}")
-    fun run() {
-        runOnce()
-    }
+    fun run() = scheduledJob.run { runOnce() }
 
     fun runOnce(): Int {
         val deleted = deviceTokens.pruneInactiveTokens(
@@ -96,14 +120,13 @@ class NotificationProviderDeliveryScheduler(
     @Value("\${sequo.notifications.provider-delivery-worker.limit:50}") private val limit: Int,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("notification-provider-delivery")
 
     @Scheduled(fixedDelayString = "\${sequo.notifications.provider-delivery-worker.fixed-delay-ms:30000}")
-    fun run() {
-        runOnce()
-    }
+    fun run() = scheduledJob.run { runOnce() }
 
     fun runOnce(): NotificationProviderDeliveryWorkerResult {
-        val result = worker.dispatchReady(limit = limit.coerceIn(1, 200), now = Instant.now())
+        val result = worker.dispatchReady(limit = limit.coerceIn(1, 200))
         if (result.scannedDeliveries > 0) {
             logger.info(
                 "Notification provider delivery run scanned={}, sent={}, retryable={}, final={}",
@@ -127,9 +150,10 @@ class RefreshSessionCleanupScheduler(
     private val refreshSessions: RefreshSessionService,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("refresh-session-cleanup")
 
     @Scheduled(fixedDelayString = "\${sequo.auth.refresh-session-cleanup.fixed-delay-ms:86400000}")
-    fun run() {
+    fun run() = scheduledJob.run {
         val deleted = refreshSessions.deleteExpired()
         if (deleted > 0) logger.info("Refresh-session cleanup removed {} expired sessions.", deleted)
     }
@@ -145,11 +169,10 @@ class RelayDelayedParcelScheduler(
     private val relayParcels: RelayParcelApplicationService,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("relay-delayed-parcels")
 
     @Scheduled(fixedDelayString = "\${sequo.relay.delayed-parcel-scheduler.fixed-delay-ms:3600000}")
-    fun run() {
-        runOnce()
-    }
+    fun run() = scheduledJob.run { runOnce() }
 
     fun runOnce(): List<RelayParcel> {
         val updated = relayParcels.evaluateDelayedForAllRelayPoints(Instant.now())
@@ -173,11 +196,10 @@ class DeliveryMissionExpiryScheduler(
     @Value("\${sequo.delivery.mission-expiry-scheduler.limit:100}") private val limit: Int,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("delivery-mission-expiry")
 
     @Scheduled(fixedDelayString = "\${sequo.delivery.mission-expiry-scheduler.fixed-delay-ms:60000}")
-    fun run() {
-        runOnce()
-    }
+    fun run() = scheduledJob.run { runOnce() }
 
     fun runOnce(): List<DeliveryMissionSnapshot> {
         val expired = deliveryMissions.expireStaleMissions(
@@ -204,11 +226,10 @@ class DeliveryReadinessDispatchScheduler(
     @Value("\${sequo.delivery.readiness-dispatch-scheduler.limit:50}") private val limit: Int,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("delivery-readiness-dispatch")
 
     @Scheduled(fixedDelayString = "\${sequo.delivery.readiness-dispatch-scheduler.fixed-delay-ms:60000}")
-    fun run() {
-        runOnce()
-    }
+    fun run() = scheduledJob.run { runOnce() }
 
     fun runOnce(): DeliveryDispatchRunResult {
         val result = dispatch.dispatchReadySubOrders(limit = limit.coerceIn(1, 200), at = Instant.now())
@@ -237,9 +258,10 @@ class AutomaticDeliveryDispatchScheduler(
     @Value("\${sequo.delivery.automatic-dispatch.limit:50}") private val limit: Int,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("automatic-delivery-dispatch")
 
     @Scheduled(fixedDelayString = "\${sequo.delivery.automatic-dispatch.fixed-delay-ms:60000}")
-    fun run() {
+    fun run() = scheduledJob.run {
         val result = dispatch.runOnce(limit = limit.coerceIn(1, 200))
         if (result.scanned > 0) {
             logger.info(
@@ -265,11 +287,10 @@ class MerchantFulfillmentSlaWarningScheduler(
     @Value("\${sequo.merchant-fulfillment.sla-warning-scheduler.limit:100}") private val limit: Int,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("merchant-fulfillment-sla-warnings")
 
     @Scheduled(fixedDelayString = "\${sequo.merchant-fulfillment.sla-warning-scheduler.fixed-delay-ms:3600000}")
-    fun run() {
-        runOnce()
-    }
+    fun run() = scheduledJob.run { runOnce() }
 
     fun runOnce(): List<MerchantFulfillmentSlaWarning> {
         val warnings = merchantFulfillment.publishOverdueSlaWarnings(Instant.now(), limit.coerceIn(1, 200))
@@ -290,11 +311,10 @@ class SettlementEligibilityScheduler(
     private val settlements: SettlementPersistenceService,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
+    private val scheduledJob = ScheduledJob("settlement-eligibility")
 
     @Scheduled(fixedDelayString = "\${sequo.settlements.eligibility-scheduler.fixed-delay-ms:3600000}")
-    fun run() {
-        runOnce()
-    }
+    fun run() = scheduledJob.run { runOnce() }
 
     fun runOnce(): List<MerchantPayoutAccrual> {
         val promoted = settlements.evaluateEligible(Instant.now())

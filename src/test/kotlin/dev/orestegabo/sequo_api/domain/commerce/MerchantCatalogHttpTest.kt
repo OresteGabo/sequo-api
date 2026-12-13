@@ -16,6 +16,7 @@ import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -155,6 +156,8 @@ class MerchantCatalogHttpTest @Autowired constructor(
         assertEquals(200, suggestions.statusCode(), suggestions.body())
         assertEquals("ref-fixture-milk", json.readTree(suggestions.body()).first().path("id").asText())
         assertEquals(400, request("GET", "/api/catalog/product-references?q=milk&limit=99").statusCode())
+        assertEquals(400, request("GET", "/api/catalog/product-references?q=mi%0Alk").statusCode())
+        assertEquals(0, json.readTree(request("GET", "/api/catalog/product-references?q=m").body()).size())
         fun create(merchant: String, name: String, price: Int, reference: String? = "ref-fixture-milk"): JsonNode {
             val body = json.writeValueAsString(mapOf("merchantId" to merchant, "name" to name, "kind" to "GenericSealedItem",
                 "category" to "grocery", "basePriceCfa" to price, "productReferenceId" to reference))
@@ -202,8 +205,8 @@ class MerchantCatalogHttpTest @Autowired constructor(
         merchants.save(MerchantRecord(id = merchant, name = "Inactive menu fixture"))
         products.save(ProductRecord(id = product, merchantId = merchant, name = "Food fixture", category = "food",
             basePriceCfa = 2000, status = CatalogProductStatus.INACTIVE))
-        val admin = jwt.generateAccessToken(UserSession("fixture-menu-admin", null, AuthProvider.EMAIL, setOf(RoleCode.ADMIN)))
-        val customer = jwt.generateAccessToken(UserSession("fixture-menu-customer", null, AuthProvider.EMAIL, setOf(RoleCode.CUSTOMER)))
+        val admin = fixtureToken("fixture-menu-admin", RoleCode.ADMIN)
+        val customer = fixtureToken("fixture-menu-customer", RoleCode.CUSTOMER)
         val path = "/api/catalog/products/$product/customizations"
         val setup = """{"groups":[{"name":"Visible group","minChoices":0,"maxChoices":1,"options":[{"name":"Active option","priceDeltaCfa":100},{"name":"Inactive option","priceDeltaCfa":200,"active":false}]},{"name":"Inactive group","active":false,"minChoices":0,"maxChoices":1,"options":[{"name":"Hidden choice","priceDeltaCfa":300,"active":false}]}]}"""
         val saved = request("PUT", path, admin, setup)
@@ -253,9 +256,7 @@ class MerchantCatalogHttpTest @Autowired constructor(
         assertEquals(400, request("POST", "$endpoint/$id/deactivate", other).statusCode())
         assertEquals(403, request("PATCH", "/api/catalog/products/$id", other, """{"status":"INACTIVE"}""").statusCode())
         assertEquals(403, request("POST", endpoint, customer, payload).statusCode())
-        val unscoped = jwt.generateAccessToken(
-            UserSession(merchant, null, AuthProvider.EMAIL, setOf(RoleCode.MERCHANT_OWNER))
-        )
+        val unscoped = fixtureToken(merchant, RoleCode.MERCHANT_OWNER)
         assertEquals(403, request("POST", endpoint, unscoped, payload).statusCode())
         val invalidEdit = request("PATCH", "$endpoint/$id", owner, """{"status":"INACTIVE","basePriceCfa":-1}""")
         assertEquals(400, invalidEdit.statusCode())
@@ -325,8 +326,7 @@ class MerchantCatalogHttpTest @Autowired constructor(
             category = "grocery", photoRequired = true, basePriceCfa = 2000, unitDeliveryWeightGrams = 750,
             originalPriceCfa = 2300, bargainFloorCfa = 1800, optionHint = "Torréfaction artisanale"))
         val owner = token(merchant)
-        val staff = jwt.generateAccessToken(UserSession("revision-staff", null, AuthProvider.EMAIL,
-            setOf(RoleCode.MERCHANT_STAFF), setOf(merchant)))
+        val staff = fixtureToken("revision-staff", RoleCode.MERCHANT_STAFF, merchant)
         val inventory = "$endpoint?merchantId=$merchant"
         val editorA = json.readTree(request("GET", inventory, owner).body()).single()
         val editorB = json.readTree(request("GET", inventory, staff).body()).single()
@@ -1089,9 +1089,13 @@ class MerchantCatalogHttpTest @Autowired constructor(
         return client.send(request, HttpResponse.BodyHandlers.ofString())
     }
 
-    private fun token(merchant: String, role: RoleCode = RoleCode.MERCHANT_OWNER): String = jwt.generateAccessToken(
-        UserSession("user-$merchant", null, AuthProvider.EMAIL, setOf(role), setOf(merchant))
-    )
+    private fun token(merchant: String, role: RoleCode = RoleCode.MERCHANT_OWNER): String =
+        fixtureToken("user-$merchant-${role.name}", role, merchant)
+
+    private fun fixtureToken(id: String, role: RoleCode, merchantId: String? = null): String {
+        jdbc.ensureActiveFixtureActor(id, role)
+        return jwt.generateAccessToken(UserSession(id, null, AuthProvider.EMAIL, setOf(role), setOfNotNull(merchantId)))
+    }
 
     private fun request(method: String, path: String, token: String? = null, body: String? = null): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI.create("http://localhost:$port$path"))

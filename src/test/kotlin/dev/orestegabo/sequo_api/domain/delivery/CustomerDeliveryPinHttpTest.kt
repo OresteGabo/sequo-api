@@ -61,7 +61,7 @@ class CustomerDeliveryPinHttpTest @Autowired constructor(
         val unrelated = fixture(owner = bystander)
         assertEquals(403, request("POST", delivery.pinPath).statusCode())
         expectCode(404, "delivery_not_found", request("POST", delivery.pinPath, bystander.token))
-        expectCode(404, "delivery_not_found", request("POST", delivery.pinPath, delivery.rider.token))
+        assertEquals(403, request("POST", delivery.pinPath, delivery.rider.token).statusCode())
         expectCode(404, "delivery_not_found",
             request("POST", "/api/orders/${unrelated.orderId}/deliveries/${delivery.mission.deliveryCode}/delivery-pin", bystander.token))
         expectCode(404, "delivery_not_found",

@@ -1,5 +1,8 @@
 package dev.orestegabo.sequo_api.domain.auth
 
+import com.google.api.client.testing.http.MockHttpTransport
+import com.google.api.client.testing.http.MockLowLevelHttpRequest
+import com.google.api.client.testing.http.MockLowLevelHttpResponse
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.time.Instant
 import java.util.Base64
@@ -114,8 +117,29 @@ class GoogleIdTokenVerifierAdapterTest {
         assertEquals(iosClientId, exception.rejection.audience)
     }
 
+    @Test
+    fun failedSigningKeyFetchDoesNotRepeatForWaitingSignIns() {
+        var fetches = 0
+        val transport = object : MockHttpTransport() {
+            override fun buildRequest(method: String, url: String): MockLowLevelHttpRequest {
+                fetches++
+                return MockLowLevelHttpRequest().setResponse(MockLowLevelHttpResponse().setStatusCode(503))
+            }
+        }
+        val verifier = GoogleIdTokenVerifierAdapter(listOf(iosClientId), transport)
+        val token = unsignedGoogleToken(audience = iosClientId, expiresAt = Instant.now().plusSeconds(300).epochSecond)
+
+        repeat(2) { assertFailsWith<InvalidGoogleTokenException> { verifier.verifyAccount(token) } }
+        assertEquals(1, fetches)
+    }
+
     private fun verifier(): GoogleIdTokenVerifierAdapter =
-        GoogleIdTokenVerifierAdapter(listOf(androidClientId, iosClientId))
+        GoogleIdTokenVerifierAdapter(
+            listOf(androidClientId, iosClientId),
+            MockHttpTransport.Builder()
+                .setLowLevelHttpResponse(MockLowLevelHttpResponse().setStatusCode(503))
+                .build(),
+        )
 
     private fun unsignedGoogleToken(
         audience: String,
@@ -130,6 +154,7 @@ class GoogleIdTokenVerifierAdapterTest {
             put("aud", audience)
             put("iss", issuer)
             put("exp", expiresAt)
+            put("iat", minOf(Instant.now().epochSecond, expiresAt - 300))
             subject?.let { put("sub", it) }
             email?.let { put("email", it) }
             put("email_verified", emailVerified)

@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.auth
 
+import java.time.Instant
+
 enum class AuthProvider {
     EMAIL, GOOGLE, FACEBOOK, APPLE, PASSKEY
 }
@@ -71,6 +73,7 @@ data class UserSession(
     val merchantScopeIds: Set<String> = emptySet(),
     val sessionId: String? = null,
     val authorizationVersion: String? = null,
+    val accessTokenExpiresAt: Instant? = null,
 )
 
 enum class AppSource {

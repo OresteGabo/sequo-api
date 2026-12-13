@@ -105,6 +105,19 @@ class DevelopmentAdminSessionHttpTest @Autowired constructor(
     }
 
     @Test
+    fun relayCapabilityProbeUsesTheSameLocalOriginAndProxyChecks() {
+        val path = "/api/admin-auth/development-access"
+        val enabled = send("POST", path)
+        assertEquals(200, enabled.statusCode())
+        assertEquals("no-store", enabled.headers().firstValue("Cache-Control").orElseThrow())
+        assertTrue(json.readTree(enabled.body())["enabled"].asBoolean())
+        assertFalse(json.readTree(send("POST", path, requestOrigin = null).body())["enabled"].asBoolean())
+        assertFalse(json.readTree(send("POST", path, extraHeader = "X-Forwarded-For" to "127.0.0.1").body())["enabled"].asBoolean())
+        assertEquals(403, send("POST", path, requestOrigin = "https://unapproved.invalid").statusCode())
+        assertEquals(0L, devices.count())
+    }
+
+    @Test
     fun invalidBrowserInputAndInactiveNonAdminOrMissingFixtureNeverPromoteOrCreateUsers() {
         assertEquals(400, send("POST", "/api/admin-auth/development-session", "{}").statusCode())
         assertEquals(400, send("POST", "/api/admin-auth/development-session", """{"deviceId":"../invalid"}""").statusCode())

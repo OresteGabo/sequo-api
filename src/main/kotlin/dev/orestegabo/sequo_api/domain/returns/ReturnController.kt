@@ -168,7 +168,8 @@ class ReturnController(
                 operatorId = actor.name,
                 idempotencyKey = ApiInputPolicy.requiredIdempotencyKey(request.idempotencyKey ?: "$returnId:relay-dropoff"),
                 metadata = request.metadata?.let { ApiInputPolicy.requiredLongText(it, "metadata", 1000) },
-            )
+            ),
+            operator = actor,
         )
         if (result is PersistedReturnResult.Accepted && !actor.hasAnyRole(RoleGroups.AdminOnly))
             ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.relayView(result.returnRequest))
