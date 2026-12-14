@@ -68,6 +68,9 @@ class AdminLoginRequest(
 
     @Column(name = "browser_exchange_token_hash", length = 96)
     val browserExchangeTokenHash: String? = null,
+
+    @Column(name = "qr_approval_token_hash", length = 43, unique = true)
+    var qrApprovalTokenHash: String? = null,
 ) {
     init {
         require(emailNormalized.isNotBlank()) { "emailNormalized is required." }

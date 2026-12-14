@@ -150,9 +150,20 @@ class AuthRateLimiter(
     }
 
     fun checkAdminLoginApproval(userId: String, requestId: String) {
+        checkAdminLoginApprovalActor(userId)
+        enforce("auth.admin-login.approval.request", normalizedSubject("$userId:$requestId"), ADMIN_LOGIN_EXCHANGE_BY_REQUEST)
+    }
+
+    fun checkAdminLoginQrApproval(userId: String, token: String?) {
+        checkAdminLoginApprovalActor(userId)
+        if (token != null) {
+            enforce("auth.admin-login.approval.qr", rateLimitSubjectHash("$userId:$token"), ADMIN_LOGIN_EXCHANGE_BY_REQUEST)
+        }
+    }
+
+    private fun checkAdminLoginApprovalActor(userId: String) {
         enforce("auth.admin-login.approval.ip", clientSubject(), ADMIN_LOGIN_EXCHANGE_BY_IP)
         enforce("auth.admin-login.approval.user", normalizedSubject(userId), ADMIN_LOGIN_APPROVAL_BY_USER)
-        enforce("auth.admin-login.approval.request", normalizedSubject("$userId:$requestId"), ADMIN_LOGIN_EXCHANGE_BY_REQUEST)
     }
 
     fun checkAppleOwnerLinkStart(userId: String) {

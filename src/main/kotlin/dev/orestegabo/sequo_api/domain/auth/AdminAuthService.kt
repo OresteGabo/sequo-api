@@ -1,5 +1,8 @@
 package dev.orestegabo.sequo_api.domain.auth
 
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import org.springframework.stereotype.Service
 import org.springframework.transaction.PlatformTransactionManager
@@ -9,12 +12,15 @@ import org.springframework.transaction.support.TransactionTemplate
 import java.time.Duration
 import java.time.Instant
 
+internal val AdminLoginQrTokenPattern = Regex("[A-Za-z0-9_-]{43}")
+
 data class CreatedAdminLoginRequest(
     val requestId: String,
     val code: String,
     val expiresAt: Instant,
     val pollingIntervalSeconds: Int,
     val exchangeToken: String? = null,
+    val qrMatrix: List<String>? = null,
 )
 
 data class AdminLoginRequestStatusSnapshot(
@@ -31,6 +37,7 @@ data class MobileAdminLoginRequestSummary(
     val requestedAt: Instant,
     val expiresAt: Instant,
     val keypadKeys: String? = null,
+    val qrAvailable: Boolean = false,
 )
 
 sealed interface AdminLoginApprovalResult
@@ -69,6 +76,7 @@ class AdminAuthService(
     private val auditService: AdminAuthAuditService,
     private val accountAccess: AccountAccessPolicy,
     private val tokenService: PasswordResetTokenService,
+    private val userDeviceRepository: UserDeviceRepository,
     transactionManager: PlatformTransactionManager,
 ) {
     private val emailCodeTransaction = TransactionTemplate(transactionManager)
@@ -229,16 +237,47 @@ class AdminAuthService(
             )
             return AdminLoginApprovalFailure.INCORRECT_CODE
         }
+        return approve(request, user, now)
+    }
+
+    @Transactional(readOnly = true)
+    fun previewQrLoginRequest(token: String, userId: String, details: JwtAuthenticationDetails): MobileAdminLoginRequestSummary? {
+        val sessionId = details.sessionId ?: return null
+        if (!AdminLoginQrTokenPattern.matches(token)) return null
+        val user = userRepository.findById(userId).orElse(null) ?: return null
+        val device = userDeviceRepository.findById(sessionId).orElse(null) ?: return null
+        val request = adminLoginRequestRepository.findByQrApprovalTokenHashAndTargetUserId(tokenService.hash(token), userId)
+            ?: return null
+        val now = Instant.now()
+        if (!device.canApproveQr(user, details, now) || !request.matchesApprover(user) || !request.isPendingQr(now)) return null
+        return request.mobileSummary(includeKeypad = false)
+    }
+
+    @Transactional
+    fun approveQrLoginRequest(token: String, userId: String, details: JwtAuthenticationDetails): AdminLoginApprovalStatus? {
+        val sessionId = details.sessionId ?: return null
+        if (!AdminLoginQrTokenPattern.matches(token)) return null
+        val request = adminLoginRequestRepository.lockByQrApprovalTokenHashAndTargetUserId(tokenService.hash(token), userId)
+            ?: return null
+        val user = lockMatchingApprover(request, userId) ?: return null
+        val device = userDeviceRepository.lockByIdAndUserId(sessionId, userId) ?: return null
+        val now = Instant.now()
+        if (!device.canApproveQr(user, details, now) || !request.isPendingQr(now)) return null
+        return approve(request, user, now)
+    }
+
+    private fun approve(request: AdminLoginRequest, user: User, now: Instant): AdminLoginApprovalStatus {
         request.status = AdminLoginRequestStatus.APPROVED
         request.approvedAt = now
         request.approvedByUserId = requireNotNull(user.id)
+        request.qrApprovalTokenHash = null
         adminLoginRequestRepository.save(request)
         auditService.record(
             AdminAuthAuditEvent(
                 type = AdminAuthAuditEventType.LOGIN_REQUEST_APPROVED,
                 occurredAt = now,
                 userId = requireNotNull(user.id),
-                requestId = requestId,
+                requestId = requireNotNull(request.id),
             )
         )
         return AdminLoginApprovalStatus(
@@ -257,6 +296,7 @@ class AdminAuthService(
         request.status = AdminLoginRequestStatus.REJECTED
         request.rejectedAt = now
         request.rejectionReason = ApiInputPolicy.optionalShortText(reason, "reason", 100)
+        request.qrApprovalTokenHash = null
         adminLoginRequestRepository.save(request)
         auditService.record(
             AdminAuthAuditEvent(
@@ -288,16 +328,7 @@ class AdminAuthService(
                 now,
             )
             .filter { it.hasValidKeypadProof() }
-            .map {
-                MobileAdminLoginRequestSummary(
-                    requestId = requireNotNull(it.id),
-                    deviceLabel = it.deviceLabel,
-                    browserInfo = it.browserInfo,
-                    requestedAt = it.requestedAt,
-                    expiresAt = it.expiresAt,
-                    keypadKeys = it.keypadKeys,
-                )
-            }
+            .map { it.mobileSummary(includeKeypad = true) }
     }
 
     @Transactional(readOnly = true)
@@ -332,11 +363,13 @@ class AdminAuthService(
         browserInfo: String?,
         now: Instant = Instant.now(),
         compactKeypad: Boolean = false,
+        qrApproval: Boolean = false,
     ): CreatedAdminLoginRequest {
         val normalizedEmail = ApiInputPolicy.normalizedIdentityEmail(email)
         val targetUserId = eligibleAdminByEmail(normalizedEmail)?.id
         val generatedCode = codeService.generate(now = now, compactKeypad = compactKeypad)
         val exchangeToken = if (compactKeypad) tokenService.generate() else null
+        val qrToken = if (compactKeypad && qrApproval) tokenService.generate() else null
         val request = adminLoginRequestRepository.save(
             AdminLoginRequest(
                 emailNormalized = normalizedEmail,
@@ -348,6 +381,7 @@ class AdminAuthService(
                 expiresAt = generatedCode.expiresAt,
                 keypadKeys = generatedCode.keypadKeys,
                 browserExchangeTokenHash = exchangeToken?.tokenHash,
+                qrApprovalTokenHash = qrToken?.tokenHash,
             )
         )
         auditService.record(
@@ -363,8 +397,31 @@ class AdminAuthService(
             expiresAt = request.expiresAt,
             pollingIntervalSeconds = PollingIntervalSeconds,
             exchangeToken = exchangeToken?.rawToken,
+            qrMatrix = qrToken?.let { qrMatrix(it.rawToken) },
         )
     }
+
+    private fun qrMatrix(token: String): List<String> {
+        val matrix = QRCodeWriter().encode("SQ1.$token", BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 4))
+        return List(matrix.height) { y ->
+            buildString(matrix.width) {
+                repeat(matrix.width) { x -> append(if (matrix[x, y]) '1' else '0') }
+            }
+        }
+    }
+
+    private fun AdminLoginRequest.mobileSummary(includeKeypad: Boolean) = MobileAdminLoginRequestSummary(
+        requestId = requireNotNull(id), deviceLabel = deviceLabel, browserInfo = browserInfo,
+        requestedAt = requestedAt, expiresAt = expiresAt, keypadKeys = keypadKeys.takeIf { includeKeypad },
+        qrAvailable = qrApprovalTokenHash != null,
+    )
+
+    private fun AdminLoginRequest.isPendingQr(now: Instant): Boolean =
+        qrApprovalTokenHash != null && keypadKeys != null && hasValidKeypadProof() && pendingRequestFailure(this, now) == null
+
+    private fun UserDevice.canApproveQr(user: User, details: JwtAuthenticationDetails, now: Instant): Boolean =
+        userId == user.id && appSource == AppSource.SEQUO_APP && isAuthenticationSessionActive(now) &&
+            details.authorizationVersion == user.authorizationVersion
 
     private fun AdminLoginRequest.hasValidKeypadProof(): Boolean {
         if (!codeHash.startsWith(CompactCodeHashPrefix)) return keypadKeys == null && browserExchangeTokenHash == null
@@ -383,9 +440,17 @@ class AdminAuthService(
     private fun lockMatchingApprover(request: AdminLoginRequest, userId: String): User? {
         if (request.targetUserId != userId) return null
         val user = userRepository.lockCheckoutOwner(userId) ?: return null
-        if (!isEligibleApprover(user)) return null
-        val email = user.email ?: return null
-        return user.takeIf { request.emailNormalized == ApiInputPolicy.normalizedIdentityEmail(email) }
+        return user.takeIf { request.matchesApprover(it) }
+    }
+
+    private fun AdminLoginRequest.matchesApprover(user: User): Boolean {
+        if (targetUserId != user.id || !isEligibleApprover(user)) return false
+        val email = user.email ?: return false
+        return try {
+            ApiInputPolicy.normalizedIdentityEmail(email) == emailNormalized
+        } catch (_: IllegalArgumentException) {
+            false
+        }
     }
 
     private fun eligibleApprover(userId: String): User? =

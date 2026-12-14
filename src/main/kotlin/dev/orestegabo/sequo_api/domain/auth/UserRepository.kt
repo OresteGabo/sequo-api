@@ -97,6 +97,12 @@ interface AdminLoginRequestRepository : JpaRepository<AdminLoginRequest, String>
     @Query("select r from AdminLoginRequest r where r.id = :id")
     fun lockLoginRequest(id: String): AdminLoginRequest?
 
+    fun findByQrApprovalTokenHashAndTargetUserId(tokenHash: String, targetUserId: String): AdminLoginRequest?
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from AdminLoginRequest r where r.qrApprovalTokenHash = :tokenHash and r.targetUserId = :targetUserId")
+    fun lockByQrApprovalTokenHashAndTargetUserId(tokenHash: String, targetUserId: String): AdminLoginRequest?
+
     fun findByIdAndStatus(id: String, status: AdminLoginRequestStatus): AdminLoginRequest?
     fun findAllByTargetUserIdAndEmailNormalizedAndStatusAndExpiresAtAfterOrderByRequestedAtDesc(
         targetUserId: String,
