@@ -160,12 +160,14 @@ class DeliveryMissionController(
         @AuthenticationPrincipal userId: String?,
         @PathVariable missionId: String,
     ): ResponseEntity<Any> = missionReadRequired(authentication, userId) {
-        val mission = service.get(missionId) ?: return@missionReadRequired ResponseEntity.notFound().build()
         val actor = requireNotNull(authentication)
+        val adminRead = actor.hasAnyRole(RoleGroups.AdminReaders)
+        val mission = (if (adminRead) service.adminDetail(missionId) else service.get(missionId))
+            ?: return@missionReadRequired ResponseEntity.notFound().build()
         if (!canReadMission(actor, userId ?: actor.name, mission)) {
             return@missionReadRequired ResponseEntity.status(403).build()
         }
-        val visible = if (actor.hasAnyRole(RoleGroups.AdminReaders)) mission else service.riderReadSnapshot(mission, summary = false)
+        val visible = if (adminRead) mission else service.riderReadSnapshot(mission, summary = false)
         ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(visible)
     }
 

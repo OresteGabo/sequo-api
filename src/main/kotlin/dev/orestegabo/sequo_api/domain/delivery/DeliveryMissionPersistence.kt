@@ -29,6 +29,7 @@ import dev.orestegabo.sequo_api.domain.notification.NotificationWorkflowEvent
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRepository
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryJourneyEventKind.*
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
@@ -326,7 +327,12 @@ interface DeliveryMissionIdempotencyKeyRepository : JpaRepository<DeliveryMissio
         actorUserId: String,
         eventType: DeliveryMissionEvent,
     ): DeliveryMissionIdempotencyKey?
-
+    @Query("""
+        select report.createdAt from DeliveryMissionIdempotencyKey report
+        where report.missionId = :missionId and report.eventType = :eventType
+        order by report.createdAt
+    """)
+    fun findEventTimes(missionId: String, eventType: DeliveryMissionEvent): List<Instant>
 }
 
 interface DeliveryProblemResolutionRepository : JpaRepository<DeliveryProblemResolutionRecord, String> {
@@ -408,6 +414,8 @@ data class DeliveryMissionSnapshot(
     val relayParcelReference: String? = null,
     val consolidationReceipt: RiderConsolidationReceiptSnapshot? = null,
     val incident: DeliveryIncidentSnapshot? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val journey: DeliveryAdminJourney? = null,
 )
 
 data class RiderPickupSiteSnapshot(
@@ -516,6 +524,89 @@ class DeliveryMissionService(
         require(missionId.isNotBlank()) { "missionId cannot be blank." }
         return find(missionId)?.let(::missionSnapshot)
     }
+
+    @Transactional(readOnly = true)
+    internal fun adminDetail(missionId: String): DeliveryMissionSnapshot? {
+        require(missionId.isNotBlank()) { "missionId cannot be blank." }
+        val mission = find(missionId) ?: return null
+        val snapshot = missionSnapshot(mission)
+        return snapshot.copy(journey = deliveryJourney(mission, snapshot))
+    }
+
+    private fun deliveryJourney(mission: DeliveryMission, snapshot: DeliveryMissionSnapshot): DeliveryAdminJourney {
+        val part = merchantPart(mission)
+        val order = orders.findById(mission.orderId).orElse(null)
+        val consolidation = part == null && mission.merchantSubOrderId == null &&
+            finalConsolidationFor(mission.orderId, mission.deliveryCode) != null
+        val sequoCheckpoint = deliveryJourneyPlace("SEQUO")
+        val pickup = when {
+            part != null -> {
+                val seller = lines.findByOrderIdAndSellerIdOrderByLineIndexAsc(mission.orderId, part.merchantId).firstOrNull()
+                deliveryJourneyPlace(seller?.sellerName)
+            }
+            consolidation -> consolidationReceivingSite.finalPickupSite()
+                ?.let { deliveryJourneyPlace(it.name, it.neighborhood, it.city) } ?: sequoCheckpoint
+            else -> relayPickupFor(snapshot.id, mission.orderId)?.relayPoint?.journeyPlace()
+        }
+        val parcel = relayParcels.findByDeliveryMissionId(snapshot.id).singleOrNull()?.takeIf {
+            (it.orderId == null || it.orderId == mission.orderId) &&
+                (mission.relayPointId == null || it.relayPointId == mission.relayPointId)
+        }
+        val destination = when (mission.destinationType) {
+            DeliveryMissionRecordDestination.RELAY_POINT -> snapshot.relayDestination
+                ?.takeIf { mission.relayPointId == null || it.id == mission.relayPointId }
+                ?.let { deliveryJourneyPlace(it.name, it.neighborhood, it.city) }
+                ?: (parcel?.relayPoint ?: mission.relayPointId?.let { relayPoints.findById(it).orElse(null) })?.journeyPlace()
+            DeliveryMissionRecordDestination.SEQUO_CONSOLIDATION -> consolidationReceivingSite.receivingSite()
+                ?.let { deliveryJourneyPlace(it.name, it.neighborhood, it.city) } ?: sequoCheckpoint
+            DeliveryMissionRecordDestination.CUSTOMER_ADDRESS -> order?.let {
+                pendingCheckouts.findByCheckoutIdAndCustomerId(it.checkoutId, it.customerId)?.requestPayload
+            }?.let { runCatching { objectMapper.readPendingRequest(it).homeDestination }.getOrNull() }
+                ?.let { deliveryJourneyPlace(null, it.area, it.city) }
+        }
+        val events = buildList {
+            fun record(kind: DeliveryJourneyEventKind, at: Instant?, place: DeliveryJourneyPlace? = null) {
+                if (at != null) add(DeliveryJourneyEvent(kind, at, place))
+            }
+
+            record(CREATED, mission.createdAt)
+            record(ASSIGNED, mission.assignedAt)
+            record(ACCEPTED, mission.acceptedAt)
+            record(PICKED_UP, mission.pickupAt, if (consolidation) sequoCheckpoint else pickup)
+            if (mission.destinationType == DeliveryMissionRecordDestination.RELAY_POINT) {
+                record(REROUTED_TO_RELAY, mission.relayReroutedAt, destination)
+                record(RECEIVED_AT_RELAY, mission.relayDepositedAt ?: parcel?.depositedAt, destination)
+                when (parcel?.status) {
+                    RelayParcelStatus.PickedUp -> record(COLLECTED_AT_RELAY, parcel.pickedUpAt ?: mission.deliveredAt, destination)
+                    RelayParcelStatus.CollectedByCourier, RelayParcelStatus.CollectedBySequo ->
+                        record(COLLECTED_FROM_RELAY, parcel.collectedAt, destination)
+                    RelayParcelStatus.ReturnedToSeller -> record(RETURNED_TO_MERCHANT, parcel.collectedAt)
+                    else -> if (mission.status == DeliveryMissionRecordStatus.RELEASED_BY_RELAY) {
+                        record(COLLECTED_AT_RELAY, mission.deliveredAt, destination)
+                    }
+                }
+            }
+            if (mission.status == DeliveryMissionRecordStatus.HANDED_TO_SEQUO && part != null) {
+                val history = consolidationManifests.findByOrderId(mission.orderId)?.historyJson
+                val receipt = runCatching { readHistory(history) }.getOrDefault(emptyList())
+                    .firstOrNull { it.action == "SEQUO_RECEIPT:${part.id}" }
+                record(RECEIVED_BY_SEQUO, receipt?.createdAt, sequoCheckpoint)
+            }
+            if (mission.status == DeliveryMissionRecordStatus.DELIVERED_TO_CUSTOMER) {
+                record(DELIVERED, mission.deliveredAt, destination)
+            }
+            idempotencyKeys.findEventTimes(snapshot.id, DeliveryMissionEvent.ReportProblem).forEach {
+                record(PROBLEM_REPORTED, it)
+            }
+            problemResolutions.findByMissionIdOrderByResolvedAtAsc(snapshot.id).forEach { resolution ->
+                val kind = if (resolution.action == DeliveryProblemResolutionAction.CANCEL_MISSION) CANCELLED else PROBLEM_RESOLVED
+                record(kind, resolution.resolvedAt)
+            }
+        }.sortedBy(DeliveryJourneyEvent::at)
+        return DeliveryAdminJourney(pickup, destination, events)
+    }
+
+    private fun RelayPointRecord.journeyPlace() = deliveryJourneyPlace(name, neighborhood, city)
 
     @Transactional(readOnly = true)
     fun listForCourier(

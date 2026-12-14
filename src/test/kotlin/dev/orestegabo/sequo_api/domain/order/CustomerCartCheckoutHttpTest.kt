@@ -1261,6 +1261,20 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         }.map { it.join() }
         completions.forEach { assertEquals(200, it.statusCode(), it.body()) }
         consistentState("DELIVERED_TO_CUSTOMER")
+        val journeyDetail = read("GET", "/api/delivery/missions/$missionId", admin)
+        val journey = journeyDetail["journey"]
+        assertTrue(journey["pickup"]["name"].asText().isNotBlank())
+        assertTrue(journey["destination"]["area"].asText().contains("Fixture destination district"))
+        assertEquals(setOf("area", "name"), journey["destination"].fieldNames().asSequence().toSet())
+        val deliveryMilestones = journey["events"].map { it["kind"].asText() to it["at"] }
+        assertEquals(
+            listOf("CREATED" to journeyDetail["createdAt"], "ASSIGNED" to journeyDetail["assignedAt"],
+                "ACCEPTED" to journeyDetail["acceptedAt"], "PICKED_UP" to journeyDetail["pickupAt"],
+                "DELIVERED" to journeyDetail["deliveredAt"]),
+            deliveryMilestones,
+        )
+        assertEquals(403, call("GET", "/api/delivery/missions/$missionId", fixture.token).statusCode())
+        assertFalse(read("GET", "/api/delivery/missions/$missionId", winning).has("journey"))
         assertProofRejected("idempotency_key_conflict", call("POST", completionPath, winning,
             """{"deliveryPin":"$incorrectPin","idempotencyKey":"$completionKey"}"""))
         assertProofRejected("idempotency_key_conflict", call("POST", olderCompletionPath, winning,
@@ -1688,6 +1702,16 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
             assertEquals("unsupported_delivery_destination", json.readTree(unsupportedDelivery.body())["code"].asText())
             for (token in listOf(rider, merchantAccounts[index].second, customer.token)) assertEquals(403, call("POST", receiptPath, token, receipt).statusCode())
             repeat(2) { assertEquals(200, call("POST", receiptPath, operator, receipt).statusCode()) }
+            val receiptEvent = read("GET", path, operator)["history"].single { it["action"].asText() == "SEQUO_RECEIPT:$subId" }
+            withReceivingSite {
+                val receiptJourney = read("GET", "/api/delivery/missions/$missionId", operator)["journey"]
+                val receiptMilestone = receiptJourney["events"].last()
+                assertEquals("RECEIVED_BY_SEQUO", receiptMilestone["kind"].asText())
+                assertEquals(receiptEvent["createdAt"], receiptMilestone["at"])
+                assertEquals("SEQUO", receiptMilestone["place"]["name"].asText())
+                assertEquals(fixtureSiteSettings["name"], receiptJourney["destination"]["name"].asText())
+                assertFalse(receiptJourney.toString().contains("Fixture receiving street"))
+            }
             val collected = read("GET", "/api/rider/missions/$missionId", rider)
             assertEquals("HANDED_TO_SEQUO", collected["status"].asText())
             assertEquals(operatorId, deliveryMissions.findById(missionId).orElseThrow().dropoffProofActorId)
@@ -2071,6 +2095,11 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         assertFalse(tracking["relayDepositedAt"].isNull)
         val ops = read("GET", "/api/delivery/missions/${journey.missionId}", journey.admin)
         assertEquals(tracking["relayDestination"], ops["relayDestination"])
+        val depositEvent = ops["journey"]["events"].last()
+        assertEquals("RECEIVED_AT_RELAY", depositEvent["kind"].asText())
+        assertEquals(ops["relayDepositedAt"], depositEvent["at"])
+        assertEquals(tracking["relayDestination"]["name"], depositEvent["place"]["name"])
+        assertFalse(ops["journey"]["events"].any { it["kind"].asText() == "COLLECTED_AT_RELAY" })
         assertFalse(read("GET", "/api/cart/relay-points", cart.token).any { it["id"].asText() == site.id })
         val parcelId = parcel["id"].asText()
         assertEquals(parcelReference, parcel["publicReference"].asText())
@@ -2093,6 +2122,11 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         val releaseHistory = read("GET", historyPath, journey.rider).single { it["id"].asText() == journey.missionId }
         assertPrivateRiderRead(releaseHistory)
         assertEquals("RELEASED_BY_RELAY", releaseHistory["status"].asText())
+        val collection = read("GET", "/api/delivery/missions/${journey.missionId}", journey.admin)["journey"]["events"].last()
+        val releasedParcel = read("GET", "/api/relay/parcels/$parcelId", site.operator)
+        assertEquals("COLLECTED_AT_RELAY", collection["kind"].asText())
+        assertEquals(releasedParcel["pickedUpAt"], collection["at"])
+        assertEquals(depositEvent["place"], collection["place"])
         assertEquals(depositHistory["relayDepositedAt"], releaseHistory["relayDepositedAt"])
         assertTrue(Instant.parse(releaseHistory["deliveredAt"].asText()).isAfter(Instant.parse(releaseHistory["relayDepositedAt"].asText())))
         assertEquals(depositHistory["publicReference"], releaseHistory["publicReference"])
@@ -2742,6 +2776,14 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         assertEquals("DEPOSITED_AT_RELAY", tracking["status"].asText())
         assertEquals(site.id, tracking["relayDestination"]["id"].asText())
         assertNotNull(deliveryMissions.findById(home.missionId).orElseThrow().relayReroutedAt)
+        val rerouteDetail = read("GET", "/api/delivery/missions/${home.missionId}", home.admin)
+        val events = rerouteDetail["journey"]["events"].toList()
+        val problem = events.single { it["kind"].asText() == "PROBLEM_REPORTED" }
+        val rerouted = events.single { it["kind"].asText() == "REROUTED_TO_RELAY" }
+        val deposited = events.single { it["kind"].asText() == "RECEIVED_AT_RELAY" }
+        assertTrue(Instant.parse(problem["at"].asText()) <= Instant.parse(rerouted["at"].asText()))
+        assertTrue(Instant.parse(rerouted["at"].asText()) <= Instant.parse(deposited["at"].asText()))
+        assertEquals(tracking["relayDestination"]["name"], rerouted["place"]["name"])
         val freeSite = relayFixture()
         for (category in listOf("food", "perishable", "sensitive", "grocery", "pharmacy")) {
             val excluded = paidPickedUp(category = category)
