@@ -58,7 +58,7 @@ class CooperativeReferencePrivacyTest {
     fun administratorViewsRetainAuthorizedReviewerAndActorReferences() {
         val service = Mockito.mock(PlatformCommerceService::class.java)
         val pending = approved.copy(id = "cooperative-pending", status = CooperativeApprovalStatus.PENDING_REVIEW)
-        Mockito.`when`(service.cooperatives()).thenReturn(listOf(approved, pending))
+        Mockito.`when`(service.cooperatives(includeMerchantNames = true)).thenReturn(listOf(approved, pending))
         val controller = CooperativeController(service)
         for (role in listOf(RoleCode.ADMIN, RoleCode.SUPER_ADMIN)) {
             for (path in listOf("/api/cooperatives", "/api/admin/cooperatives")) {

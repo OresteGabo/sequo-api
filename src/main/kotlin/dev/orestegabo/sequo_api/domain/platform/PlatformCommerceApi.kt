@@ -4,6 +4,8 @@ import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.ApiStatusException
+import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.commerce.CatalogPublication
 import dev.orestegabo.sequo_api.domain.commerce.CatalogRevisionDeserializer
@@ -22,11 +24,16 @@ import jakarta.persistence.JoinColumn
 import jakarta.persistence.LockModeType
 import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
+import jakarta.persistence.UniqueConstraint
 import jakarta.persistence.Version
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Query
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
+import org.springframework.jdbc.core.ConnectionCallback
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.security.core.Authentication
 import tools.jackson.databind.annotation.JsonDeserialize
@@ -63,8 +70,11 @@ import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
+import java.security.SecureRandom
+import java.text.Normalizer
 import java.time.Instant
 import java.time.Clock
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 enum class CustomerAddressKind { HOME, WORK, RELAY, OTHER }
@@ -210,7 +220,9 @@ class ProductCustomizationOptionRecord(
 )
 
 @Entity
-@Table(name = "merchant_cooperatives")
+@Table(name = "merchant_cooperatives", uniqueConstraints = [
+    UniqueConstraint(name = "ux_merchant_cooperatives_code", columnNames = ["code"]),
+])
 class MerchantCooperativeRecord(
     @Id val id: String,
     @Column(nullable = false, length = 120) var code: String,
@@ -296,7 +308,6 @@ interface MerchantCooperativeRepository : JpaRepository<MerchantCooperativeRecor
 
 interface MerchantCooperativeMemberRepository : JpaRepository<MerchantCooperativeMemberRecord, String> {
     fun findByCooperativeIdOrderByCreatedAtAsc(cooperativeId: String): List<MerchantCooperativeMemberRecord>
-    fun existsByCooperativeIdAndMerchantId(cooperativeId: String, merchantId: String): Boolean
 }
 
 data class UpsertCustomerProfileRequest(
@@ -355,8 +366,20 @@ internal data class SavedProductCustomizations(val groups: List<ProductCustomiza
 data class QuoteProductCustomizationsRequest(val selections: List<FoodCustomizationSelection> = emptyList())
 data class ProductCustomizationQuote(val productId: String, val basePriceCfa: Int, val optionPriceCfa: Int, val unitPriceCfa: Int,
     val measurementAmount: String? = null, val measurementUnit: ProductMeasureUnit? = null)
-data class CreateCooperativeRequest(val code: String, val name: String, val city: String, val area: String? = null, val ownerMerchantId: String)
-data class AddCooperativeMemberRequest(val merchantId: String, val role: CooperativeMemberRole? = null)
+data class CreateCooperativeRequest(
+    val code: String? = null,
+    val name: String,
+    val city: String,
+    val area: String? = null,
+    val ownerMerchantId: String,
+    val memberMerchantIds: List<String?>? = null,
+    val idempotencyKey: String? = null,
+)
+data class AddCooperativeMemberRequest(
+    val merchantId: String? = null,
+    val role: CooperativeMemberRole? = null,
+    val merchantIds: List<String?>? = null,
+)
 data class ReviewCooperativeRequest(val status: CooperativeApprovalStatus, val reason: String? = null)
 
 data class CustomerProfileDto(
@@ -459,8 +482,16 @@ data class CooperativeDto(
     val publicReference: String? = null,
     val reviewerReference: String? = null,
 )
-data class CooperativeMemberDto(val id: String, val merchantId: String, val role: CooperativeMemberRole,
-    val merchantReference: String? = null)
+data class CooperativeMemberDto(
+    val id: String,
+    val merchantId: String,
+    val role: CooperativeMemberRole,
+    val merchantReference: String? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val merchantName: String? = null,
+)
+
+private const val MAX_COOPERATIVE_SELECTION = 50
 
 @Service
 class PlatformCommerceService(
@@ -483,12 +514,24 @@ class PlatformCommerceService(
     private val referralAwardPolicy: dev.orestegabo.sequo_api.domain.subscription.ReferralAwardPolicy,
     @org.springframework.beans.factory.annotation.Qualifier("benefitsClock") private val benefitsClock: Clock,
     private val publicReferences: PublicReferenceRegistry? = null,
+    private val jdbc: JdbcTemplate,
 ) {
-    private fun MerchantCooperativeRecord.toDto(members: List<MerchantCooperativeMemberRecord>): CooperativeDto =
+    private val cooperativeCodeRandom = SecureRandom()
+    private val postgres by lazy {
+        jdbc.execute(ConnectionCallback { it.metaData.databaseProductName == "PostgreSQL" }) == true
+    }
+
+    private fun MerchantCooperativeRecord.toDto(
+        members: List<MerchantCooperativeMemberRecord>,
+        merchantNames: Map<String, String> = emptyMap(),
+    ): CooperativeDto =
         toCooperativeDto(members).let { dto -> dto.copy(
             publicReference = publicReferences.referenceOrNull(PublicReferenceKind.COOPERATIVE, id),
             reviewerReference = publicReferences.referenceOrNull(PublicReferenceKind.USER, reviewedByUserId),
-            members = dto.members.map { it.copy(merchantReference = publicReferences.referenceOrNull(PublicReferenceKind.MERCHANT, it.merchantId)) },
+            members = dto.members.map { it.copy(
+                merchantReference = publicReferences.referenceOrNull(PublicReferenceKind.MERCHANT, it.merchantId),
+                merchantName = merchantNames[it.merchantId],
+            ) },
             history = dto.history.map { it.copy(actorReference = publicReferences.referenceOrNull(PublicReferenceKind.USER, it.actorUserId)) },
         ) }
 
@@ -841,55 +884,118 @@ class PlatformCommerceService(
     }
 
     @Transactional(readOnly = true)
-    fun cooperatives(): List<CooperativeDto> =
-        cooperatives.findAllByOrderByCreatedAtDesc().map { it.toDto(cooperativeMembers.findByCooperativeIdOrderByCreatedAtAsc(it.id)) }
+    fun cooperatives(includeMerchantNames: Boolean = false): List<CooperativeDto> {
+        val groups = cooperatives.findAllByOrderByCreatedAtDesc().associateWith {
+            cooperativeMembers.findByCooperativeIdOrderByCreatedAtAsc(it.id)
+        }
+        val names = if (includeMerchantNames) merchantNames(groups.values.flatten()) else emptyMap()
+        return groups.map { (cooperative, members) -> cooperative.toDto(members, names) }
+    }
 
-    @Transactional
-    fun createCooperative(request: CreateCooperativeRequest): CooperativeDto {
-        val ownerMerchantId = ApiInputPolicy.requiredIdentifier(request.ownerMerchantId, "ownerMerchantId")
-        require(merchants.existsById(ownerMerchantId)) { "ownerMerchantId does not reference an existing merchant." }
-        val cooperative = cooperatives.save(
-            MerchantCooperativeRecord(
-                id = UUID.randomUUID().toString(),
-                code = ApiInputPolicy.requiredIdentifier(request.code, "code"),
-                name = ApiInputPolicy.requiredShortText(request.name, "name", 180),
-                city = ApiInputPolicy.requiredShortText(request.city, "city", 120),
-                area = ApiInputPolicy.optionalShortText(request.area, "area", 160),
-                status = CooperativeApprovalStatus.PENDING_REVIEW,
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun createCooperative(request: CreateCooperativeRequest, actorUserId: String? = null): CooperativeDto {
+        val owner = ApiInputPolicy.requiredIdentifier(request.ownerMerchantId, "ownerMerchantId")
+        val selected = request.memberMerchantIds.orEmpty()
+        requireApiInput(selected.size < MAX_COOPERATIVE_SELECTION) { "Choose up to 49 additional merchants." }
+        val memberIds = selected.map { ApiInputPolicy.requiredIdentifier(it.orEmpty(), "memberMerchantId") }
+        requireApiInput(owner !in memberIds && memberIds.distinct().size == memberIds.size) { "Choose each merchant once." }
+        val roles = mapOf(owner to CooperativeMemberRole.OWNER) + memberIds.associateWith { CooperativeMemberRole.MEMBER }
+        requireCooperativeMerchants(roles.keys)
+
+        val name = ApiInputPolicy.requiredShortText(request.name, "name", 180)
+        val city = ApiInputPolicy.requiredShortText(request.city, "city", 120)
+        val area = ApiInputPolicy.optionalShortText(request.area, "area", 160)
+        val code = request.code?.let { ApiInputPolicy.requiredIdentifier(it, "code") }
+        requireApiInput(code == null || code.length <= 120) { "code cannot exceed 120 characters." }
+        val retryKey = request.idempotencyKey?.let { ApiInputPolicy.requiredIdempotencyKey(it) }
+        val id = if (retryKey == null) UUID.randomUUID().toString()
+        else UUID.nameUUIDFromBytes("cooperative-create:${requireNotNull(actorUserId)}\u0000$retryKey".toByteArray()).toString()
+        val now = Instant.now().truncatedTo(ChronoUnit.MICROS)
+        val prefix = Normalizer.normalize(name, Normalizer.Form.NFKD).uppercase()
+            .firstOrNull(Char::isLetter)?.takeIf { it in 'A'..'Z' } ?: 'C'
+
+        repeat(16) {
+            val candidate = code ?: "$prefix-${cooperativeCodeRandom.nextInt(1_000_000).toString().padStart(6, '0')}"
+            val cooperative = MerchantCooperativeRecord(
+                id = id, code = candidate, name = name, city = city, area = area,
+                status = CooperativeApprovalStatus.PENDING_REVIEW, createdAt = now,
             )
-        )
-        cooperativeMembers.save(
-            MerchantCooperativeMemberRecord(
-                id = UUID.randomUUID().toString(),
-                cooperativeId = cooperative.id,
-                merchantId = ownerMerchantId,
-                role = CooperativeMemberRole.OWNER,
-            )
-        )
-        return cooperative.toDto(cooperativeMembers.findByCooperativeIdOrderByCreatedAtAsc(cooperative.id))
+            if (insertCooperative(cooperative)) {
+                val added = roles.map { (merchant, role) -> cooperativeMember(id, merchant, role, now) }
+                cooperativeMembers.saveAll(added)
+                return cooperative.toDto(added, merchantNames(added))
+            }
+            if (retryKey != null) cooperatives.findById(id).orElse(null)?.let { existing ->
+                val members = cooperativeMembers.findByCooperativeIdOrderByCreatedAtAsc(id)
+                // Creation writes every initial membership at the same instant as its parent.
+                // Later additions use a newer timestamp, so they cannot change the original intent.
+                val originalRoles = members.filter { it.createdAt == existing.createdAt }.associate { it.merchantId to it.role }
+                if (existing.name != name || existing.city != city || existing.area != area ||
+                    (code != null && existing.code != code) || originalRoles != roles
+                ) throw ApiStatusException(HttpStatus.CONFLICT, "This request already created a cooperative with different details.")
+                return existing.toDto(members, merchantNames(members))
+            }
+            if (code != null) throw ApiStatusException(HttpStatus.CONFLICT, "This cooperative code is already in use.")
+        }
+        throw ApiStatusException(HttpStatus.CONFLICT, "Could not assign a cooperative code. Try saving again.")
+    }
+
+    private fun insertCooperative(record: MerchantCooperativeRecord): Boolean {
+        val insert = "insert into merchant_cooperatives (id, code, name, city, area, status, created_at, updated_at, version) values (?, ?, ?, ?, ?, ?, ?, ?, 0)"
+        // PostgreSQL invalidates a transaction after a constraint violation. The unique indexes
+        // arbitrate both ID and code collisions without aborting the current write instead.
+        val sql = if (postgres) "$insert on conflict do nothing" else insert
+        val timestamp = java.sql.Timestamp.from(record.createdAt)
+        return try {
+            jdbc.update(sql, record.id, record.code, record.name, record.city, record.area, record.status.name, timestamp, timestamp) == 1
+        } catch (failure: DuplicateKeyException) {
+            // Embedded H2 keeps the transaction usable on a duplicate statement.
+            if (postgres) throw failure else false
+        }
     }
 
     @Transactional
     fun addCooperativeMember(cooperativeId: String, request: AddCooperativeMemberRequest): CooperativeDto {
         val safeCooperativeId = ApiInputPolicy.requiredIdentifier(cooperativeId, "cooperativeId")
-        val merchantId = ApiInputPolicy.requiredIdentifier(request.merchantId, "merchantId")
+        val batch = request.merchantIds
+        requireApiInput(batch == null || request.merchantId == null) { "Choose either one merchant or a list of merchants." }
+        val selection = batch ?: listOf(request.merchantId)
+        requireApiInput(selection.size in 1..MAX_COOPERATIVE_SELECTION) { "Choose between 1 and 50 merchants." }
+        val memberIds = selection.map { ApiInputPolicy.requiredIdentifier(it.orEmpty(), "merchantId") }
+        requireApiInput(memberIds.distinct().size == memberIds.size) { "Choose each merchant once." }
         val cooperative = requireNotNull(cooperatives.lockForReview(safeCooperativeId)) { "cooperativeId does not reference an existing cooperative." }
-        require(merchants.existsById(merchantId)) { "merchantId does not reference an existing merchant." }
-        require(!cooperativeMembers.existsByCooperativeIdAndMerchantId(safeCooperativeId, merchantId)) {
-            "merchantId is already a cooperative member."
+        requireCooperativeMerchants(memberIds)
+        val role = request.role ?: CooperativeMemberRole.MEMBER
+        val current = cooperativeMembers.findByCooperativeIdOrderByCreatedAtAsc(safeCooperativeId)
+        val existing = current.associateBy { it.merchantId }
+        val newMembers = memberIds.filter { merchantId ->
+            val recorded = existing[merchantId]
+            requireApiInput(recorded == null || batch != null && recorded.role == role) {
+                "A selected merchant already belongs to this cooperative with a conflicting membership."
+            }
+            recorded == null
         }
-        cooperativeMembers.save(
-            MerchantCooperativeMemberRecord(
-                id = UUID.randomUUID().toString(),
-                cooperativeId = safeCooperativeId,
-                merchantId = merchantId,
-                role = request.role ?: CooperativeMemberRole.MEMBER,
-            )
-        )
+        if (newMembers.isEmpty()) return cooperative.toDto(current, merchantNames(current))
+        val now = maxOf(Instant.now().truncatedTo(ChronoUnit.MICROS), cooperative.updatedAt.plus(1, ChronoUnit.MICROS))
+        val added = newMembers.map { cooperativeMember(safeCooperativeId, it, role, now) }
+        cooperativeMembers.saveAll(added)
         cooperative.status = CooperativeApprovalStatus.PENDING_REVIEW
-        cooperative.reviewedByUserId = null; cooperative.reviewedAt = null; cooperative.reviewReason = null
-        return cooperative.toDto(cooperativeMembers.findByCooperativeIdOrderByCreatedAtAsc(safeCooperativeId))
+        cooperative.reviewedByUserId = null
+        cooperative.reviewedAt = null
+        cooperative.reviewReason = null
+        cooperative.updatedAt = now
+        val members = current + added
+        return cooperative.toDto(members, merchantNames(members))
     }
+
+    private fun cooperativeMember(id: String, merchantId: String, role: CooperativeMemberRole, createdAt: Instant) =
+        MerchantCooperativeMemberRecord(UUID.randomUUID().toString(), id, merchantId = merchantId, role = role, createdAt = createdAt)
+
+    private fun merchantNames(members: List<MerchantCooperativeMemberRecord>): Map<String, String> =
+        merchants.findAllById(members.map { it.merchantId }.toSet()).associate { it.id to it.name }
+
+    private fun requireCooperativeMerchants(ids: Collection<String>) =
+        requireApiInput(merchants.findAllById(ids).size == ids.size) { "A selected merchant does not exist." }
 
     @Transactional
     fun reviewCooperative(cooperativeId: String, reviewerUserId: String, request: ReviewCooperativeRequest): CooperativeDto {
@@ -897,8 +1003,9 @@ class PlatformCommerceService(
         require(request.status in setOf(CooperativeApprovalStatus.APPROVED, CooperativeApprovalStatus.REJECTED, CooperativeApprovalStatus.SUSPENDED)) { "Choose an explicit review outcome." }
         val cooperative = requireNotNull(cooperatives.lockForReview(safeCooperativeId)) { "cooperativeId does not reference an existing cooperative." }
         val reason = ApiInputPolicy.requiredLongText(request.reason.orEmpty(), "reason")
+        val members = cooperativeMembers.findByCooperativeIdOrderByCreatedAtAsc(safeCooperativeId)
         if (cooperative.status == request.status && cooperative.reviewedByUserId == reviewerUserId && cooperative.reviewReason == reason)
-            return cooperative.toDto(cooperativeMembers.findByCooperativeIdOrderByCreatedAtAsc(safeCooperativeId))
+            return cooperative.toDto(members, merchantNames(members))
         cooperative.status = request.status
         cooperative.reviewReason = reason
         cooperative.reviewHistoryJson = dev.orestegabo.sequo_api.domain.delivery.writeHistory(
@@ -907,7 +1014,7 @@ class PlatformCommerceService(
         cooperative.reviewedByUserId = reviewerUserId
         cooperative.reviewedAt = Instant.now()
         cooperative.updatedAt = cooperative.reviewedAt!!
-        return cooperative.toDto(cooperativeMembers.findByCooperativeIdOrderByCreatedAtAsc(safeCooperativeId))
+        return cooperative.toDto(members, merchantNames(members))
     }
 
     private fun applyAddress(record: CustomerAddressRecord, request: UpsertCustomerAddressRequest, now: Instant) {
@@ -1023,11 +1130,12 @@ class CooperativeController(private val service: PlatformCommerceService) {
     @GetMapping
     fun list(authentication: Authentication?, request: jakarta.servlet.http.HttpServletRequest): ResponseEntity<Any> =
         if (authentication == null) ResponseEntity.status(401).build()
-        else if (request.requestURI.startsWith("/api/admin/")) staff(authentication) { service.cooperatives() }
-        else if (authentication?.hasAnyRole(RoleGroups.AdminOnly) == true) platformSafe { service.cooperatives() }
+        else if (request.requestURI.startsWith("/api/admin/")) staff(authentication) { service.cooperatives(includeMerchantNames = true) }
+        else if (authentication.hasAnyRole(RoleGroups.AdminOnly)) platformSafe { service.cooperatives(includeMerchantNames = true) }
         else platformSafe { service.cooperatives().filter { it.status == CooperativeApprovalStatus.APPROVED }.map { it.copy(reviewedByUserId = null, reviewerReference = null, reviewedAt = null, reviewReason = null, history = emptyList()) } }
     @PostMapping
-    fun create(authentication: Authentication?, @RequestBody request: CreateCooperativeRequest): ResponseEntity<Any> = staff(authentication) { service.createCooperative(request) }
+    fun create(authentication: Authentication?, @RequestBody request: CreateCooperativeRequest): ResponseEntity<Any> =
+        staff(authentication) { service.createCooperative(request, requireNotNull(authentication).name) }
     @PostMapping("/{cooperativeId}/members")
     fun addMember(authentication: Authentication?, @PathVariable cooperativeId: String, @RequestBody request: AddCooperativeMemberRequest): ResponseEntity<Any> = staff(authentication) { service.addCooperativeMember(cooperativeId, request) }
     @PostMapping("/{cooperativeId}/review")

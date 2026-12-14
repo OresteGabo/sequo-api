@@ -123,6 +123,67 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
     private val json = ObjectMapper()
 
     @Test
+    fun cooperativeCreationAllocatesCodeAndAtomicallySavesAndReplaysMerchantSelection() {
+        val suffix = UUID.randomUUID().toString()
+        fun account(role: RoleCode): String {
+            val user = users.save(User(email = "${role.name.lowercase()}-$suffix@sequo.test", provider = AuthProvider.EMAIL,
+                status = UserStatus.ACTIVE, roles = mutableSetOf(role)))
+            return jwt.generateAccessToken(UserSession(requireNotNull(user.id), user.email, user.provider, setOf(role), emptySet()))
+        }
+        val operator = account(RoleCode.ADMIN)
+        val customer = account(RoleCode.CUSTOMER)
+        val merchantIds = (1..4).map { number ->
+            merchants.save(MerchantRecord(id = "cooperative-$suffix-$number", name = "Fixture merchant $number")).id
+        }
+        val (owner, initial, later, missingFromBatch) = merchantIds
+        val path = "/api/admin/cooperatives"
+        val create = """{"name":"Étoile $suffix","city":"Lomé","ownerMerchantId":"$owner","memberMerchantIds":["$initial"],"idempotencyKey":"cooperative-$suffix"}"""
+        assertEquals(403, call("POST", path, customer, create).statusCode())
+        val responses = (1..2).map {
+            CompletableFuture.supplyAsync { call("POST", path, operator, create) }
+        }.map { it.get(15, TimeUnit.SECONDS) }
+        responses.forEach { assertEquals(200, it.statusCode(), it.body()) }
+        val record = json.readTree(responses.first().body())
+        val id = record["id"].asText()
+        val code = record["code"].asText()
+        assertTrue(code.matches(Regex("E-[0-9]{6}")))
+        assertEquals(id, json.readTree(responses.last().body())["id"].asText())
+        assertEquals(code, json.readTree(responses.last().body())["code"].asText())
+        assertEquals("Fixture merchant 1", record["members"].single { it["role"].asText() == "OWNER" }["merchantName"].asText())
+        assertEquals(initial, record["members"].single { it["role"].asText() == "MEMBER" }["merchantId"].asText())
+        assertEquals("PENDING_REVIEW", record["status"].asText())
+        assertEquals(409, call("POST", path, operator, create.replace(initial, later)).statusCode())
+        assertEquals(400, call("POST", path, operator, create.replace(initial, owner)).statusCode())
+        assertEquals(409, call("POST", path, operator, """{"code":"$code","name":"Other merchant group","city":"Lomé","ownerMerchantId":"$owner"}""").statusCode())
+
+        fun approve() = call("POST", "$path/$id/review", operator, """{"status":"APPROVED","reason":"Checked fixture merchants"}""")
+        val memberPath = "$path/$id/members"
+        assertEquals(200, approve().statusCode())
+        val public = read("GET", "/api/cooperatives", customer).single { it["id"].asText() == id }
+        assertTrue(public["members"].none { it.hasNonNull("merchantName") })
+        assertEquals(403, call("POST", memberPath, customer, """{"merchantIds":["$later"]}""").statusCode())
+        assertEquals(400, call("POST", memberPath, operator, """{"merchantIds":["$later","absent-$suffix"]}""").statusCode())
+        assertEquals(400, call("POST", memberPath, operator, """{"merchantIds":["$missingFromBatch","$owner"]}""").statusCode())
+        val unchanged = read("GET", path, operator).single { it["id"].asText() == id }
+        assertEquals("APPROVED", unchanged["status"].asText())
+        assertEquals(setOf(owner, initial), unchanged["members"].map { it["merchantId"].asText() }.toSet())
+
+        val batch = """{"merchantIds":["$initial","$later","$missingFromBatch"]}"""
+        val added = call("POST", memberPath, operator, batch)
+        assertEquals(200, added.statusCode(), added.body())
+        assertEquals("PENDING_REVIEW", json.readTree(added.body())["status"].asText())
+        assertEquals(200, approve().statusCode())
+        val retried = call("POST", memberPath, operator, batch)
+        assertEquals(200, retried.statusCode(), retried.body())
+        assertEquals("APPROVED", json.readTree(retried.body())["status"].asText())
+        assertEquals(400, call("POST", memberPath, operator, """{"merchantId":"$initial"}""").statusCode())
+        val creationRetry = call("POST", path, operator, create)
+        assertEquals(200, creationRetry.statusCode(), creationRetry.body())
+        assertEquals(id, json.readTree(creationRetry.body())["id"].asText())
+        assertEquals(1, read("GET", path, operator).count { it["code"].asText() == code })
+    }
+
+    @Test
     fun submitConcurrentRetryAndReconciliationPreserveOwnershipDestinationAndPaymentGate() {
         val fixture = fixture()
         val quote = quote(fixture)
