@@ -30,6 +30,7 @@ class HubMobileServiceTest @Autowired constructor(
     private val relayService: RelayParcelApplicationService,
     private val pickupCodeRepository: dev.orestegabo.sequo_api.domain.relay.RelayPickupCodeRecordRepository,
     private val lockers: RelayLockerRepository,
+    private val grids: RelayLockerGridRepository,
     private val userRepository: UserRepository,
 ) {
     private val now = Instant.parse("2026-09-12T10:00:00Z")
@@ -94,6 +95,7 @@ class HubMobileServiceTest @Autowired constructor(
 
     @Test
     fun hubSummaryUsesLockerAndRelayStateCounts() {
+        grids.save(RelayLockerGridRecord("hub-summary", "hub-summary", gridCode = "MAIN", label = "Main"))
         hubService.updateLockerAvailability(
             LockerAvailabilityCommand(
                 lockerId = "locker-summary-free",
@@ -122,6 +124,40 @@ class HubMobileServiceTest @Autowired constructor(
         assertEquals(1, summary.occupiedLockerCount)
         assertEquals(1, summary.pendingSequoCollectionCount)
         assertNotNull(summary.lastSuccessfulSyncTimestamp)
+    }
+
+    @Test
+    fun pausedGridStopsAllocatableCapacityButKeepsCustodyVisible() {
+        val hubId = "hub-grid-state"
+        val pausedGrid = grids.save(RelayLockerGridRecord("grid-a", hubId, gridCode = "A", label = "First", active = false))
+        val activeGrid = grids.save(RelayLockerGridRecord("grid-b", hubId, gridCode = "B", label = "Second"))
+        lockers.saveAll(listOf(
+            RelayLockerRecord("paused-free", hubId, relayLockerGridId = pausedGrid.id, lockerCode = "A01"),
+            RelayLockerRecord("paused-custody", hubId, relayLockerGridId = pausedGrid.id, lockerCode = "A02",
+                status = HubLockerStatus.MAINTENANCE, availabilityReason = HubLockerAvailabilityReason.BROKEN_DOOR, adminBlocked = true),
+            RelayLockerRecord("active-free", hubId, relayLockerGridId = activeGrid.id, lockerCode = "B01"),
+            RelayLockerRecord("legacy-custody", hubId, relayLockerGridId = activeGrid.id, lockerCode = "B02"),
+            RelayLockerRecord("unknown-grid", hubId, relayLockerGridId = "missing-grid", lockerCode = "C01"),
+        ))
+        createRelayParcel("hub-grid-custody", "hub-grid-deposit", hubId, "paused-custody")
+        createRelayParcel("hub-grid-legacy", "hub-grid-legacy-deposit", "legacy-wrong-hub", "legacy-custody")
+
+        assertEquals(1, hubService.summary(hubId).freeLockerCount)
+        assertEquals(2, hubService.summary(hubId).occupiedLockerCount)
+        val snapshots = hubService.lockers(hubId).associateBy { it.lockerId }
+        assertEquals(HubLockerStatus.MAINTENANCE, snapshots.getValue("paused-free").status)
+        assertEquals(false, snapshots.getValue("paused-free").gridActive)
+        assertEquals(HubLockerStatus.MAINTENANCE, snapshots.getValue("unknown-grid").status)
+        val occupiedAndBroken = snapshots.getValue("paused-custody")
+        assertEquals(HubLockerStatus.OCCUPIED, occupiedAndBroken.status)
+        assertEquals(HubLockerAvailabilityReason.BROKEN_DOOR, occupiedAndBroken.reason)
+        assertTrue(occupiedAndBroken.hasRecordedCustody)
+        assertEquals(HubLockerStatus.OCCUPIED, snapshots.getValue("legacy-custody").status)
+
+        pausedGrid.active = true
+        grids.saveAndFlush(pausedGrid)
+        assertEquals(2, hubService.summary(hubId).freeLockerCount)
+        assertEquals(HubLockerStatus.AVAILABLE, hubService.lockers(hubId).single { it.lockerId == "paused-free" }.status)
     }
 
     @Test

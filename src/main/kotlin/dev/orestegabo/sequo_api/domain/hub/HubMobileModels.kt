@@ -20,6 +20,7 @@ import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import org.hibernate.annotations.ColumnDefault
 
 enum class HubScanCredentialType {
     QR_TOKEN,
@@ -144,6 +145,10 @@ class RelayLockerRecord(
     @Column(name = "expected_available_at")
     var expectedAvailableAt: Instant? = null,
 
+    @ColumnDefault("false")
+    @Column(name = "admin_blocked", nullable = false)
+    var adminBlocked: Boolean = false,
+
     @Column(name = "updated_by_user_id")
     var updatedByUserId: String? = null,
 
@@ -181,6 +186,10 @@ class RelayLockerGridRecord(
 
     @Column(name = "label", nullable = false)
     var label: String,
+
+    @ColumnDefault("true")
+    @Column(name = "active", nullable = false)
+    var active: Boolean = true,
 
     @Column(name = "created_at", nullable = false)
     val createdAt: Instant = Instant.now(),

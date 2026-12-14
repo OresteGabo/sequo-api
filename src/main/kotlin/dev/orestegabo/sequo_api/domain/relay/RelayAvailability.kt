@@ -69,7 +69,7 @@ class RelayAvailabilityService(
     fun available(reroute: Boolean = false, forReturns: Boolean = false): List<RelayDestination> = points.findAll().mapNotNull { point ->
         val destination = eligibleDestination(point, reroute, forReturns) ?: return@mapNotNull null
         destination.takeIf {
-            lockers.countByRelayPointIdAndStatus(point.id, HubLockerStatus.AVAILABLE) > 0L && open(point.id)
+            lockers.countDepositReady(point.id, HubLockerStatus.AVAILABLE, activeRelayCustodyStatuses) > 0L && open(point.id)
         }
     }
 

@@ -1,6 +1,7 @@
 package dev.orestegabo.sequo_api.domain.admin
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.api.ApiErrorResponse
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.delivery.*
@@ -44,15 +45,18 @@ interface RelayAdministrationOperationRepository : JpaRepository<RelayAdministra
 }
 data class RelayAdministrationOperationDto(val id: String, val relayPointId: String, val action: String, val actorUserId: String,
     val reason: String, val idempotencyKey: String, val before: Map<String, String?>?, val after: Map<String, String?>, val createdAt: Instant)
-data class RelaySetupSnapshot(val site: AdminRelaySiteDto, val slots: List<AdminLogicalSlotDto>, val history: List<RelayAdministrationOperationDto>)
+data class RelaySetupSnapshot(val site: AdminRelaySiteDto, val slots: List<AdminLogicalSlotDto>,
+    val grids: List<AdminRelayLockerGridDto>, val history: List<RelayAdministrationOperationDto>)
 data class RelaySetupMutation(val record: RelaySetupSnapshot, val operation: RelayAdministrationOperationDto,
     val parcelId: String? = null, val mission: DeliveryMissionSnapshot? = null)
 data class RelaySiteDetailsRequest(val name: String? = null, val latitude: Double? = null, val longitude: Double? = null,
     val city: String? = null, val neighborhood: String? = null, val landmark: String? = null,
     val expectedUpdatedAt: Instant? = null, val reason: String? = null, val idempotencyKey: String? = null)
 data class RelaySlotCreateRequest(val lockerCode: String? = null, val expectedUpdatedAt: Instant? = null,
-    val reason: String? = null, val idempotencyKey: String? = null)
+    val reason: String? = null, val idempotencyKey: String? = null, val gridId: String? = null)
 data class RelaySlotAvailabilityRequest(val status: HubLockerStatus? = null, val expectedUpdatedAt: Instant? = null,
+    val reason: String? = null, val idempotencyKey: String? = null, val maintenanceReason: HubLockerAvailabilityReason? = null)
+data class RelayGridAvailabilityRequest(val active: Boolean? = null, val expectedUpdatedAt: Instant? = null,
     val reason: String? = null, val idempotencyKey: String? = null)
 data class SequoRelayDepositRequest(val missionId: String? = null, val lockerId: String? = null,
     val expectedMissionUpdatedAt: Instant? = null, val expectedSlotUpdatedAt: Instant? = null,
@@ -60,7 +64,7 @@ data class SequoRelayDepositRequest(val missionId: String? = null, val lockerId:
 
 @Service
 class AdminRelayAdministrationService(
-    private val points: RelayPointRepository, private val lockers: RelayLockerRepository,
+    private val points: RelayPointRepository, private val lockers: RelayLockerRepository, private val grids: RelayLockerGridRepository,
     private val people: UserRepository, private val parties: AdminPartyControlService,
     private val operations: RelayAdministrationOperationRepository, private val parcels: RelayParcelRecordRepository,
     private val orders: CustomerOrderRecordRepository, private val missions: DeliveryMissionRepository,
@@ -70,7 +74,9 @@ class AdminRelayAdministrationService(
     private val json = ObjectMapper()
     @Transactional(readOnly = true)
     fun setup(id: String): RelaySetupSnapshot? = parties.site(id)?.let {
-        RelaySetupSnapshot(it.site, parties.logicalSlots(id).orEmpty(), operations.findTop50ByRelayPointIdOrderByCreatedAtDesc(id).map(::dto))
+        val inventory = requireNotNull(parties.lockerInventory(id))
+        RelaySetupSnapshot(it.site, inventory.slots, inventory.grids,
+            operations.findTop50ByRelayPointIdOrderByCreatedAtDesc(id).map(::dto))
     }
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun create(actor: String, request: RelaySiteDetailsRequest): RelaySetupMutation {
@@ -107,17 +113,23 @@ class AdminRelayAdministrationService(
         requireActor(actor)
         val code = ApiInputPolicy.requiredShortText(request.lockerCode.orEmpty(), "lockerCode", 32).uppercase()
         require(code.matches(Regex("[A-Z0-9][A-Z0-9_-]{0,31}"))) { "Use letters, digits, underscores or hyphens for the logical slot code." }
+        val requestedGridId = ApiInputPolicy.optionalIdentifier(request.gridId, "gridId")
+        val values = mapOf("lockerCode" to code, "expectedUpdatedAt" to expected(request.expectedUpdatedAt).toString())
         val intent = intent("CREATE_SLOT", id, actor, request.reason, request.idempotencyKey,
-            mapOf("lockerCode" to code, "expectedUpdatedAt" to expected(request.expectedUpdatedAt).toString()))
+            if (requestedGridId == null) values else values + ("gridId" to requestedGridId))
         replay(intent)?.let { return response(it) }
         val site = site(id); replay(intent)?.let { return response(it) }; fresh(site.updatedAt, request.expectedUpdatedAt)
         require(lockers.findByRelayPointId(id).none { it.lockerCode.equals(code, true) }) { "This logical slot code already exists at the selected site." }
-        val gridId = "$id:logical"
-        if (entityManager.find(RelayLockerGridRecord::class.java, gridId) == null) {
-            entityManager.persist(RelayLockerGridRecord(id = gridId, relayPointId = id, gridCode = "LOGICAL", label = "Logical storage slots"))
-            entityManager.flush()
-        }
+        val gridId = requestedGridId ?: "$id:logical"
+        val grid = grids.findById(gridId).orElse(null)
         val at = next(site.updatedAt)
+        if (requestedGridId == null && grid == null) {
+            entityManager.persist(RelayLockerGridRecord(id = gridId, relayPointId = id, gridCode = "LOGICAL",
+                label = "Logical storage slots", createdAt = at, updatedAt = at))
+            entityManager.flush()
+        } else if (grid?.relayPointId != id) {
+            throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        }
         val slot = RelayLockerRecord(UUID.randomUUID().toString(), id, relayLockerGridId = gridId, lockerCode = code,
             updatedByUserId = actor, createdAt = at, updatedAt = at)
         entityManager.persist(slot); entityManager.flush(); site.updatedAt = at; points.save(site)
@@ -128,21 +140,53 @@ class AdminRelayAdministrationService(
         requireActor(actor)
         val status = requireNotNull(request.status) { "status is required." }
         require(status in setOf(HubLockerStatus.AVAILABLE, HubLockerStatus.MAINTENANCE)) { "Occupied custody is recorded by deposit, not by a manual availability switch." }
+        val maintenance = status == HubLockerStatus.MAINTENANCE
+        val maintenanceReason = request.maintenanceReason
+        require(maintenanceReason == null || (maintenance && maintenanceReason !in setOf(
+            HubLockerAvailabilityReason.OPERATOR_CONFIRMED_AVAILABLE, HubLockerAvailabilityReason.SYSTEM_OCCUPIED,
+        ))) { "Select a reason the locker is out of service." }
+        val values = mapOf("lockerId" to slotId, "status" to status.name, "expectedUpdatedAt" to expected(request.expectedUpdatedAt).toString())
         val intent = intent("SET_SLOT_AVAILABILITY", id, actor, request.reason, request.idempotencyKey,
-            mapOf("lockerId" to slotId, "status" to status.name, "expectedUpdatedAt" to expected(request.expectedUpdatedAt).toString()))
+            if (maintenanceReason == null) values else values + ("maintenanceReason" to maintenanceReason.name))
         replay(intent)?.let { return response(it) }
         site(id)
         val slot = requireNotNull(lockers.lockForDeposit(slotId)) { "Logical slot was not found." }
         replay(intent)?.let { return response(it) }
         require(slot.relayPointId == id) { "Logical slot belongs to another relay site." }
         fresh(slot.updatedAt, request.expectedUpdatedAt)
-        require(slot.status != HubLockerStatus.OCCUPIED && parcels.findByRelayPointIdOrderByUpdatedAtDesc(id).none {
-            it.lockerId == slotId && !it.status.hasClearedRelayCustody
-        }) { "Current custody must be resolved through pickup or collection before changing this slot." }
+        if (slot.status == HubLockerStatus.OCCUPIED &&
+            !parcels.existsByRelayPointIdAndLockerIdAndStatusIn(id, slotId, activeRelayCustodyStatuses)) throw RelayLockerAvailabilityRejected(
+            "relay_locker_custody_unverified", "Verify the locker's contents and handling history before changing its availability.",
+        )
+        if (!maintenance && parcels.hasActiveLockerCustody(slotId)) throw RelayLockerAvailabilityRejected(
+            "relay_locker_custody_active", "Complete the recorded pickup or collection before reopening this locker.",
+        )
         val before = slotState(slot)
-        slot.status = status; slot.availabilityReason = if (status == HubLockerStatus.MAINTENANCE) HubLockerAvailabilityReason.OTHER else HubLockerAvailabilityReason.OPERATOR_CONFIRMED_AVAILABLE
+        slot.status = status
+        slot.adminBlocked = maintenance
+        slot.availabilityReason = if (maintenance) maintenanceReason ?: HubLockerAvailabilityReason.OTHER
+            else HubLockerAvailabilityReason.OPERATOR_CONFIRMED_AVAILABLE
         slot.expectedAvailableAt = null; slot.updatedByUserId = actor; slot.updatedAt = next(slot.updatedAt); lockers.save(slot)
         return response(record(id, intent, before, slotState(slot)))
+    }
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun gridAvailability(id: String, gridId: String, actor: String, request: RelayGridAvailabilityRequest): RelaySetupMutation {
+        requireActor(actor)
+        val active = requireNotNull(request.active) { "The locker group availability is required." }
+        val intent = intent("SET_GRID_AVAILABILITY", id, actor, request.reason, request.idempotencyKey,
+            mapOf("gridId" to gridId, "active" to active.toString(), "expectedUpdatedAt" to expected(request.expectedUpdatedAt).toString()))
+        replay(intent)?.let { return response(it) }
+        // A deposit locks the same site before checking its grid and slot.
+        site(id)
+        replay(intent)?.let { return response(it) }
+        val grid = grids.findById(gridId).orElse(null)?.takeIf { it.relayPointId == id }
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        fresh(grid.updatedAt, request.expectedUpdatedAt)
+        val before = gridState(grid)
+        grid.active = active
+        grid.updatedAt = next(grid.updatedAt)
+        grids.save(grid)
+        return response(record(id, intent, before, gridState(grid)))
     }
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun deposit(id: String, actor: String, request: SequoRelayDepositRequest): RelaySetupMutation {
@@ -207,7 +251,10 @@ class AdminRelayAdministrationService(
         r.idempotencyKey, r.beforeJson?.let(::state), state(r.afterJson), r.createdAt)
     private fun state(raw: String): Map<String, String?> = json.readTree(raw).fields().asSequence().associate { it.key to it.value.takeUnless { n -> n.isNull }?.asText() }
     private fun siteState(s: RelayPointRecord) = mapOf("name" to s.name, "latitude" to s.latitude?.toString(), "longitude" to s.longitude?.toString(), "city" to s.city, "neighborhood" to s.neighborhood, "landmark" to s.landmark)
-    private fun slotState(s: RelayLockerRecord) = mapOf("lockerId" to s.id, "lockerCode" to s.lockerCode, "status" to s.status.name)
+    private fun slotState(s: RelayLockerRecord) = mapOf("lockerId" to s.id, "lockerCode" to s.lockerCode,
+        "gridId" to s.relayLockerGridId, "status" to s.status.name, "availabilityReason" to s.availabilityReason?.name)
+    private fun gridState(grid: RelayLockerGridRecord) =
+        mapOf("gridId" to grid.id, "gridCode" to grid.gridCode, "active" to grid.active.toString())
     private fun expected(value: Instant?) = requireNotNull(value) { "The exact current server revision is required." }
     private fun fresh(actual: Instant, expected: Instant?) { if (actual != expected) throw AdminPartyConflict("relay_stale_revision", "Record changed. Refresh and confirm the current state before a new action.") }
     private fun now() = Instant.now().truncatedTo(ChronoUnit.MICROS)
@@ -223,11 +270,21 @@ class AdminRelayAdministrationController(private val service: AdminRelayAdminist
     @PatchMapping("/{id}/details") fun update(a: Authentication?, @PathVariable id: String, @RequestBody r: RelaySiteDetailsRequest) = adminControlRead(a) { ok(service.update(id, requireNotNull(a).name, r)) }
     @PostMapping("/{id}/slots") fun slot(a: Authentication?, @PathVariable id: String, @RequestBody r: RelaySlotCreateRequest) = adminControlRead(a) { ok(service.createSlot(id, requireNotNull(a).name, r)) }
     @PutMapping("/{id}/slots/{slotId}/availability") fun availability(a: Authentication?, @PathVariable id: String, @PathVariable slotId: String, @RequestBody r: RelaySlotAvailabilityRequest) = adminControlRead(a) { ok(service.availability(id, slotId, requireNotNull(a).name, r)) }
+    @PutMapping("/{id}/grids/{gridId}/availability")
+    fun gridAvailability(a: Authentication?, @PathVariable id: String, @PathVariable gridId: String, @RequestBody r: RelayGridAvailabilityRequest) =
+        adminControlRead(a) { ok(service.gridAvailability(
+            ApiInputPolicy.requiredIdentifier(id, "id"), ApiInputPolicy.requiredIdentifier(gridId, "gridId"), requireNotNull(a).name, r,
+        )) }
     @PostMapping("/{id}/deposits") fun deposit(a: Authentication?, @PathVariable id: String, @RequestBody r: SequoRelayDepositRequest) = adminControlRead(a) { ok(service.deposit(id, requireNotNull(a).name, r)) }
     private fun ok(v: Any): ResponseEntity<Any> = ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(v)
 }
+internal class RelayLockerAvailabilityRejected(val code: String, message: String) : RuntimeException(message)
+
 @RestControllerAdvice(assignableTypes = [AdminRelayAdministrationController::class])
 class AdminRelayAdministrationErrors {
-    @ExceptionHandler(AdminPartyConflict::class) fun conflict(e: AdminPartyConflict): ResponseEntity<dev.orestegabo.sequo_api.api.ApiErrorResponse> = ResponseEntity.status(409).cacheControl(CacheControl.noStore()).body(dev.orestegabo.sequo_api.api.ApiErrorResponse(e.code, e.message))
-    @ExceptionHandler(DataIntegrityViolationException::class) fun collision(): ResponseEntity<dev.orestegabo.sequo_api.api.ApiErrorResponse> = ResponseEntity.status(409).cacheControl(CacheControl.noStore()).body(dev.orestegabo.sequo_api.api.ApiErrorResponse("relay_write_conflict", "A concurrent change won. Refresh the recorded site and history before retrying."))
+    @ExceptionHandler(AdminPartyConflict::class) fun conflict(e: AdminPartyConflict): ResponseEntity<ApiErrorResponse> = ResponseEntity.status(409).cacheControl(CacheControl.noStore()).body(ApiErrorResponse(e.code, e.message))
+    @ExceptionHandler(DataIntegrityViolationException::class) fun collision(): ResponseEntity<ApiErrorResponse> = ResponseEntity.status(409).cacheControl(CacheControl.noStore()).body(ApiErrorResponse("relay_write_conflict", "A concurrent change won. Refresh the recorded site and history before retrying."))
+    @ExceptionHandler(RelayLockerAvailabilityRejected::class)
+    internal fun availabilityRejected(error: RelayLockerAvailabilityRejected): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.badRequest().cacheControl(CacheControl.noStore()).body(ApiErrorResponse(error.code, requireNotNull(error.message)))
 }

@@ -9,6 +9,8 @@ import dev.orestegabo.sequo_api.domain.hub.HubLockerAvailabilityReason
 import dev.orestegabo.sequo_api.domain.hub.HubLockerStatus
 import dev.orestegabo.sequo_api.domain.hub.HubMobileService
 import dev.orestegabo.sequo_api.domain.hub.LockerAvailabilityCommand
+import dev.orestegabo.sequo_api.domain.hub.RelayLockerGridRecord
+import dev.orestegabo.sequo_api.domain.hub.RelayLockerGridRepository
 import dev.orestegabo.sequo_api.domain.hub.SaveHubOpeningHoursCommand
 import dev.orestegabo.sequo_api.domain.hub.WeeklyOpeningHourCommand
 import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
@@ -38,6 +40,7 @@ class RelayOperatorHttpTest @Autowired constructor(
     private val legacyParcels: RelayParcelApplicationService,
     private val pickupOperations: RelayPickupOperations,
     private val hubs: HubMobileService,
+    private val grids: RelayLockerGridRepository,
 ) {
     @LocalServerPort private var port = 0
     private val client = HttpClient.newHttpClient()
@@ -75,6 +78,7 @@ class RelayOperatorHttpTest @Autowired constructor(
         val replacement = UsernamePasswordAuthenticationToken(replacementId, null, authorities)
         val siteId = "site-${UUID.randomUUID()}"
         val site = points.saveAndFlush(RelayPointRecord(id = siteId, operatorUserId = originalId, name = "Reassignment fixture"))
+        grids.saveAndFlush(RelayLockerGridRecord(siteId, siteId, gridCode = "MAIN", label = "Fixture grid"))
         val locker = LockerAvailabilityCommand("slot-${UUID.randomUUID()}", siteId, HubLockerStatus.AVAILABLE,
             null, updatedByUserId = replacementId)
         hubs.updateLockerAvailability(locker)
@@ -152,6 +156,7 @@ class RelayOperatorHttpTest @Autowired constructor(
         val otherSite = "site-${UUID.randomUUID()}"
         points.save(RelayPointRecord(id = site, operatorUserId = operator.first, name = "Decision fixture"))
         points.save(RelayPointRecord(id = otherSite, operatorUserId = other.first, name = "Other decision fixture"))
+        grids.saveAndFlush(RelayLockerGridRecord(site, site, gridCode = "MAIN", label = "Fixture grid"))
         val parcel = legacyParcel(site, operator.first, Instant.now().minusSeconds(31L * 86400))
         val slotId = "slot-$parcel"
         val occupiedSlot = LockerAvailabilityCommand(slotId, site, HubLockerStatus.OCCUPIED,

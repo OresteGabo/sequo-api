@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import dev.orestegabo.sequo.reference.HumanReference
+import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.delivery.*
@@ -7,6 +9,7 @@ import dev.orestegabo.sequo_api.domain.hub.*
 import dev.orestegabo.sequo_api.domain.party.CourierRecord
 import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
 import dev.orestegabo.sequo_api.domain.relay.RelayPointRepository
+import dev.orestegabo.sequo_api.domain.relay.activeRelayCustodyStatuses
 import dev.orestegabo.sequo_api.domain.settlement.*
 import jakarta.persistence.*
 import org.springframework.data.jpa.repository.JpaRepository
@@ -65,10 +68,24 @@ data class AdminCourierPayEntry(
 data class AdminCourierPayPage(val entries: List<AdminCourierPayEntry>, val hasMore: Boolean)
 data class AdminRelaySiteDto(val id: String, val name: String, val status: String, val operatorUserId: String?,
     val operatorDisplayName: String?, val city: String?, val neighborhood: String?, val landmark: String?, val updatedAt: Instant,
-    val latitude: Double? = null, val longitude: Double? = null)
+    val latitude: Double? = null, val longitude: Double? = null, val lockerCounts: AdminRelayLockerCounts? = null)
+data class AdminRelayLockerCounts(
+    val available: Long = 0, val occupied: Long = 0, val broken: Long = 0, val paused: Long = 0,
+)
 data class AdminRelaySiteDetailDto(val site: AdminRelaySiteDto, val history: List<AdminPartyChangeDto>)
 data class AdminLogicalSlotDto(val id: String, val relayPointId: String, val relayLockerGridId: String, val lockerCode: String,
-    val status: HubLockerStatus, val availabilityReason: HubLockerAvailabilityReason?, val expectedAvailableAt: Instant?, val updatedAt: Instant)
+    val status: HubLockerStatus, val availabilityReason: HubLockerAvailabilityReason?, val expectedAvailableAt: Instant?, val updatedAt: Instant,
+    val hasRecordedCustody: Boolean, val acceptsDeposits: Boolean, val parcelReference: String?)
+data class AdminRelayLockerGridDto(val id: String, val relayPointId: String, val gridCode: String, val label: String,
+    val active: Boolean, val updatedAt: Instant)
+data class AdminRelayLockerInventory(val slots: List<AdminLogicalSlotDto>, val grids: List<AdminRelayLockerGridDto>)
+internal data class AdminLockerCustodyReference(val lockerId: String, val publicReference: String?)
+internal data class AdminRelaySiteWithOperator(val site: RelayPointRecord, val displayName: String?)
+internal data class AdminRelayLockerCountsRow(
+    val siteId: String, val available: Long, val occupied: Long, val broken: Long, val paused: Long,
+) {
+    fun toCounts() = AdminRelayLockerCounts(available, occupied, broken, paused)
+}
 
 data class AdminWorkforceRequest(val workforceType: DeliveryWorkforceType?, val reason: String?, val expectedUpdatedAt: Instant?, val idempotencyKey: String?)
 data class AdminRelayOperatorRequest(val operatorUserId: String?, val reason: String?, val expectedUpdatedAt: Instant?, val idempotencyKey: String?)
@@ -85,6 +102,8 @@ class AdminPartyControlService(
     private val settlement: SettlementPersistenceService,
     private val changes: AdminPartyChangeRepository,
     private val lockers: RelayLockerRepository,
+    private val grids: RelayLockerGridRepository,
+    private val entityManager: EntityManager,
     private val accessScopes: AdminAccessScopeRepository,
     private val access: dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy,
 ) {
@@ -112,18 +131,80 @@ class AdminPartyControlService(
     }
 
     @Transactional(readOnly = true)
-    fun sites(): List<AdminRelaySiteDto> = points.findAll().sortedBy { it.id }.map(::siteDto)
+    fun sites(): List<AdminRelaySiteDto> {
+        val sites = entityManager.createQuery("""
+            select new dev.orestegabo.sequo_api.domain.admin.AdminRelaySiteWithOperator(p, u.name)
+            from RelayPointRecord p left join p.operatorUser u
+            order by p.id
+        """.trimIndent(), AdminRelaySiteWithOperator::class.java).resultList
+        if (sites.isEmpty()) return emptyList()
+
+        val countsBySite = entityManager.createQuery("""
+            select new dev.orestegabo.sequo_api.domain.admin.AdminRelayLockerCountsRow(
+                locker.siteId,
+                sum(case when locker.isEmpty = true and locker.gridActive = true then 1 else 0 end),
+                sum(case when locker.isOccupied = true then 1 else 0 end),
+                sum(case when locker.isBroken = true then 1 else 0 end),
+                sum(case when locker.isEmpty = true and locker.gridActive = false then 1 else 0 end)
+            )
+            from (
+                select l.relayPointId as siteId, g.active as gridActive,
+                    case when l.status = :available and l.adminBlocked = false and not exists (
+                        select p.id from RelayParcelRecord p where p.lockerId = l.id and p.status in :custodyStatuses
+                    ) then true else false end as isEmpty,
+                    case when l.status = :occupied or exists (
+                        select p.id from RelayParcelRecord p where p.lockerId = l.id and p.status in :custodyStatuses
+                    ) then true else false end as isOccupied,
+                    case when l.status = :maintenance and l.availabilityReason in :brokenReasons
+                        then true else false end as isBroken
+                from RelayLockerRecord l
+                left join RelayLockerGridRecord g on g.id = l.relayLockerGridId and g.relayPointId = l.relayPointId
+            ) locker
+            group by locker.siteId
+        """.trimIndent(), AdminRelayLockerCountsRow::class.java)
+            .setParameter("custodyStatuses", activeRelayCustodyStatuses)
+            .setParameter("available", HubLockerStatus.AVAILABLE)
+            .setParameter("occupied", HubLockerStatus.OCCUPIED)
+            .setParameter("maintenance", HubLockerStatus.MAINTENANCE)
+            .setParameter("brokenReasons", setOf(HubLockerAvailabilityReason.BROKEN_DOOR, HubLockerAvailabilityReason.JAMMED_LOCK))
+            .resultList.associate { it.siteId to it.toCounts() }
+
+        return sites.map { (site, displayName) ->
+            siteDto(site, displayName, countsBySite[site.id] ?: AdminRelayLockerCounts())
+        }
+    }
 
     @Transactional(readOnly = true)
     fun site(id: String): AdminRelaySiteDetailDto? = points.findById(id).orElse(null)?.let(::siteDetail)
 
     @Transactional(readOnly = true)
-    fun logicalSlots(id: String): List<AdminLogicalSlotDto>? {
+    fun lockerInventory(id: String): AdminRelayLockerInventory? {
         if (!points.existsById(id)) return null
-        return lockers.findByRelayPointId(id).sortedBy { it.lockerCode }.map {
+        val siteGrids = grids.findByRelayPointId(id).sortedBy { it.gridCode }
+        val activeGridIds = siteGrids.filter { it.active }.mapTo(mutableSetOf()) { it.id }
+        val occupiedSlots = entityManager.createQuery("""
+            select new dev.orestegabo.sequo_api.domain.admin.AdminLockerCustodyReference(p.lockerId, r.publicReference)
+            from RelayParcelRecord p
+            join RelayLockerRecord l on l.id = p.lockerId and l.relayPointId = :siteId
+            left join PublicReferenceRecord r on p.relayPointId = :siteId and r.kind = :kind and r.internalId = p.id
+            where p.status in :custodyStatuses
+        """.trimIndent(), AdminLockerCustodyReference::class.java)
+            .setParameter("kind", PublicReferenceKind.PARCEL.name)
+            .setParameter("siteId", id)
+            .setParameter("custodyStatuses", activeRelayCustodyStatuses)
+            .resultList.groupBy { it.lockerId }
+        val slots = lockers.findByRelayPointId(id).sortedBy { it.lockerCode }.map {
+            val hasCustody = it.id in occupiedSlots
+            val parcelReference = occupiedSlots[it.id]?.singleOrNull()?.publicReference
+                ?.takeIf { reference -> HumanReference.isValid(reference, PublicReferenceKind.PARCEL) }
             AdminLogicalSlotDto(it.id, it.relayPointId, it.relayLockerGridId, it.lockerCode, it.status,
-                it.availabilityReason, it.expectedAvailableAt, it.updatedAt)
+                it.availabilityReason, it.expectedAvailableAt, it.updatedAt, hasCustody,
+                it.status == HubLockerStatus.AVAILABLE && !it.adminBlocked && !hasCustody && it.relayLockerGridId in activeGridIds,
+                parcelReference)
         }
+        return AdminRelayLockerInventory(slots, siteGrids.map {
+            AdminRelayLockerGridDto(it.id, it.relayPointId, it.gridCode, it.label, it.active, it.updatedAt)
+        })
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -229,10 +310,13 @@ class AdminPartyControlService(
     private fun courierDetail(courier: CourierRecord) = AdminCourierDetailDto(courierDto(courier),
         courier.userId?.let { settlement.riderPayoutSummary(it) }, history("COURIER_WORKFORCE", courier.id))
 
-    private fun siteDto(site: RelayPointRecord) = AdminRelaySiteDto(site.id, site.name, site.status, site.operatorUserId,
-        site.operatorUserId?.let { users.findById(it).orElse(null)?.displayName }, site.city, site.neighborhood, site.landmark, site.updatedAt,
-        site.latitude, site.longitude)
-    private fun siteDetail(site: RelayPointRecord) = AdminRelaySiteDetailDto(siteDto(site), history("RELAY_OPERATOR", site.id))
+    private fun siteDto(site: RelayPointRecord, displayName: String?, lockerCounts: AdminRelayLockerCounts? = null) =
+        AdminRelaySiteDto(site.id, site.name, site.status, site.operatorUserId, displayName, site.city, site.neighborhood,
+            site.landmark, site.updatedAt, site.latitude, site.longitude, lockerCounts)
+    private fun siteDetail(site: RelayPointRecord) = AdminRelaySiteDetailDto(
+        siteDto(site, site.operatorUserId?.let { users.findById(it).orElse(null)?.displayName }),
+        history("RELAY_OPERATOR", site.id),
+    )
 }
 
 private fun AdminPartyChangeRecord.dto() = AdminPartyChangeDto(id, action, actorUserId, beforeValue, afterValue, reason, idempotencyKey, createdAt)
@@ -259,7 +343,7 @@ class AdminPartyControlController(private val service: AdminPartyControlService)
     @GetMapping("/relay-sites/{id}")
     fun site(authentication: Authentication?, @PathVariable id: String) = adminControlRead(authentication) { found(service.site(identifier(id))) }
     @GetMapping("/relay-sites/{id}/slots")
-    fun slots(authentication: Authentication?, @PathVariable id: String) = adminControlRead(authentication) { found(service.logicalSlots(identifier(id))) }
+    fun slots(authentication: Authentication?, @PathVariable id: String) = adminControlRead(authentication) { found(service.lockerInventory(identifier(id))?.slots) }
     @PutMapping("/relay-sites/{id}/operator")
     fun operator(authentication: Authentication?, @PathVariable id: String, @RequestBody request: AdminRelayOperatorRequest) =
         adminControlRead(authentication) { ok(service.operator(identifier(id), requireNotNull(authentication).name, request)) }

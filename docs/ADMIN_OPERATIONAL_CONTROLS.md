@@ -8,7 +8,7 @@ Reads and daily operations use the authenticated Operations (`ADMIN`), `STAFF_MA
 | `GET /api/admin/web/couriers` | Real courier IDs, linked user/display name, status, workforce/vehicle, pause state, active mission count, exact `updatedAt` |
 | `GET /api/admin/web/couriers/{id}` | `{courier, payOverview, history}`; payOverview reuses recorded-pay calculations and is null for an unlinked legacy courier |
 | `PUT /api/admin/web/couriers/{id}/workforce` | `{workforceType, reason, expectedUpdatedAt, idempotencyKey}`; workforceType is existing `SequoSalaried` or `Freelancer` |
-| `GET /api/admin/web/relay-sites` | Existing site ID/name/status, operator binding/display name, locality and exact `updatedAt` |
+| `GET /api/admin/web/relay-sites` | Existing site ID/name/status, operator binding/display name, locality, exact `updatedAt`, and available, occupied, broken and paused locker counts |
 | `GET /api/admin/web/relay-sites/{id}` | `{site, history}` |
 | `GET /api/admin/web/relay-sites/{id}/slots` | Actual persisted logical slots: ID/site/grid/code/status/availability reason and timestamps; no sample lockers or physical door commands |
 | `PUT /api/admin/web/relay-sites/{id}/operator` | `{operatorUserId, reason, expectedUpdatedAt, idempotencyKey}` |

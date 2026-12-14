@@ -12,6 +12,9 @@ import dev.orestegabo.sequo_api.domain.relay.RelayPickupCodeRecord
 import dev.orestegabo.sequo_api.domain.relay.RelayPickupCodeRecordRepository
 import dev.orestegabo.sequo_api.domain.relay.RelayStorageFeeAssessmentRecordRepository
 import dev.orestegabo.sequo_api.domain.relay.Sha256RelayCredentialHasher
+import dev.orestegabo.sequo_api.domain.relay.activeCustodyLockerIds
+import dev.orestegabo.sequo_api.domain.relay.activeRelayCustodyStatuses
+import dev.orestegabo.sequo_api.domain.relay.hasActiveLockerCustody
 import jakarta.persistence.EntityManager
 import java.time.DayOfWeek
 import java.time.Instant
@@ -92,6 +95,8 @@ data class LockerAvailabilitySnapshot(
     val updatedAt: Instant,
     val publicReference: String? = null,
     val relayPointReference: String? = null,
+    val gridActive: Boolean = true,
+    val hasRecordedCustody: Boolean = false,
 )
 
 data class WeeklyOpeningHourCommand(
@@ -283,6 +288,7 @@ class HubMobileService(
     private val pickupCodes: RelayPickupCodeRecordRepository,
     private val storageFees: RelayStorageFeeAssessmentRecordRepository,
     private val lockers: RelayLockerRepository,
+    private val grids: RelayLockerGridRepository,
     private val openingHours: HubOpeningHourRepository,
     private val openingHourExceptions: HubOpeningHourExceptionRepository,
     private val accountDeletion: AccountDeletionService,
@@ -293,10 +299,26 @@ class HubMobileService(
     private val credentialHasher: RelayCredentialHasher = Sha256RelayCredentialHasher(),
     private val publicReferences: PublicReferenceRegistry? = null,
 ) {
-    private fun RelayLockerRecord.toSnapshot(): LockerAvailabilitySnapshot = toLockerSnapshot().copy(
-        publicReference = publicReferences?.reference(PublicReferenceKind.LOCKER, id),
-        relayPointReference = publicReferences?.reference(PublicReferenceKind.RELAY, relayPointId),
-    )
+    private fun RelayLockerRecord.toSnapshot(gridActive: Boolean, hasCustody: Boolean): LockerAvailabilitySnapshot {
+        val effectiveStatus = when {
+            status == HubLockerStatus.OCCUPIED || hasCustody -> HubLockerStatus.OCCUPIED
+            status == HubLockerStatus.MAINTENANCE || adminBlocked || !gridActive -> HubLockerStatus.MAINTENANCE
+            else -> HubLockerStatus.AVAILABLE
+        }
+        return LockerAvailabilitySnapshot(
+            lockerId = id,
+            relayPointId = relayPointId,
+            lockerCode = lockerCode,
+            status = effectiveStatus,
+            reason = availabilityReason.takeIf { status == effectiveStatus || status == HubLockerStatus.MAINTENANCE },
+            expectedAvailableAt = expectedAvailableAt,
+            updatedAt = updatedAt,
+            publicReference = publicReferences?.reference(PublicReferenceKind.LOCKER, id),
+            relayPointReference = publicReferences?.reference(PublicReferenceKind.RELAY, relayPointId),
+            gridActive = gridActive,
+            hasRecordedCustody = hasCustody,
+        )
+    }
 
     @Transactional(readOnly = true)
     fun resolveScan(command: HubScanResolveCommand, now: Instant = Instant.now()): HubScanResolution =
@@ -312,10 +334,13 @@ class HubMobileService(
     @Transactional(readOnly = true)
     fun summary(hubId: String): HubSummarySnapshot {
         require(hubId.isNotBlank()) { "hubId is required." }
+        val occupiedIds = parcels.activeCustodyLockerIds(hubId).toSet()
+        val occupiedCount = lockers.findByRelayPointId(hubId)
+            .count { it.status == HubLockerStatus.OCCUPIED || it.id in occupiedIds }
         return HubSummarySnapshot(
             hubId = hubId,
-            freeLockerCount = lockers.countByRelayPointIdAndStatus(hubId, HubLockerStatus.AVAILABLE),
-            occupiedLockerCount = lockers.countByRelayPointIdAndStatus(hubId, HubLockerStatus.OCCUPIED),
+            freeLockerCount = lockers.countDepositReady(hubId, HubLockerStatus.AVAILABLE, activeRelayCustodyStatuses),
+            occupiedLockerCount = occupiedCount.toLong(),
             feeDuePackageCount = storageFees.countByRelayPointIdAndTotalFeeCfaGreaterThan(hubId, 0),
             pendingSequoCollectionCount = parcels.countByRelayPointIdAndStatusIn(hubId, PENDING_SEQUO_COLLECTION_STATUSES),
             openIncidentCount = parcels.countByRelayPointIdAndStatus(hubId, RelayParcelStatus.Problem),
@@ -324,8 +349,12 @@ class HubMobileService(
     }
 
     @Transactional(readOnly = true)
-    fun lockers(relayPointId: String): List<LockerAvailabilitySnapshot> =
-        lockers.findByRelayPointId(relayPointId).sortedBy { it.lockerCode }.map { it.toSnapshot() }
+    fun lockers(relayPointId: String): List<LockerAvailabilitySnapshot> {
+        val activeGridIds = grids.findByRelayPointId(relayPointId).filter { it.active }.map { it.id }.toSet()
+        val occupiedIds = parcels.activeCustodyLockerIds(relayPointId).toSet()
+        return lockers.findByRelayPointId(relayPointId).sortedBy { it.lockerCode }
+            .map { it.toSnapshot(it.relayLockerGridId in activeGridIds, it.id in occupiedIds) }
+    }
 
     @Transactional
     fun updateLockerAvailability(
@@ -341,13 +370,15 @@ class HubMobileService(
         if (existing != null && existing.relayPointId != command.relayPointId) {
             throw IllegalArgumentException("Locker does not belong to the requested relay point.")
         }
+        val hasCustody = parcels.hasActiveLockerCustody(command.lockerId)
         if (operator != null) {
             require(command.status in setOf(HubLockerStatus.AVAILABLE, HubLockerStatus.MAINTENANCE)) {
                 "Occupied custody must be recorded by the guarded parcel deposit workflow."
             }
-            require(existing?.status != HubLockerStatus.OCCUPIED && parcels.findByRelayPointIdOrderByUpdatedAtDesc(command.relayPointId).none {
-                it.lockerId == command.lockerId && !it.status.hasClearedRelayCustody
-            }) { "Resolve current parcel custody through pickup or collection before changing this logical slot." }
+            require(existing?.adminBlocked == false) { "SEQUO has blocked this locker. Ask SEQUO to restore it." }
+            require(existing.status != HubLockerStatus.OCCUPIED && !hasCustody) {
+                "Resolve current parcel custody through pickup or collection before changing this logical slot."
+            }
         }
         val locker = existing ?: RelayLockerRecord(
             id = command.lockerId,
@@ -366,7 +397,8 @@ class HubMobileService(
         locker.expectedAvailableAt = command.expectedAvailableAt
         locker.updatedByUserId = operator?.name ?: command.updatedByUserId
         locker.updatedAt = occurredAt
-        return lockers.save(locker).toSnapshot()
+        val gridActive = grids.existsByIdAndRelayPointIdAndActiveTrue(locker.relayLockerGridId, locker.relayPointId)
+        return lockers.save(locker).toSnapshot(gridActive, hasCustody)
     }
 
     @Transactional(readOnly = true)
@@ -758,17 +790,6 @@ class HubMobileService(
         )
     }
 }
-
-private fun RelayLockerRecord.toLockerSnapshot(): LockerAvailabilitySnapshot =
-    LockerAvailabilitySnapshot(
-        lockerId = id,
-        relayPointId = relayPointId,
-        lockerCode = lockerCode,
-        status = status,
-        reason = availabilityReason,
-        expectedAvailableAt = expectedAvailableAt,
-        updatedAt = updatedAt,
-    )
 
 private fun HubOpeningHourRecord.toSnapshot(): WeeklyOpeningHourSnapshot =
     WeeklyOpeningHourSnapshot(

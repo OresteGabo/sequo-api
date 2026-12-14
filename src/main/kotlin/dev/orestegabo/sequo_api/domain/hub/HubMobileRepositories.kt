@@ -1,21 +1,49 @@
 package dev.orestegabo.sequo_api.domain.hub
 
 import dev.orestegabo.sequo_api.domain.notification.NotificationAppFamily
+import dev.orestegabo.sequo_api.domain.relay.RelayParcelStatus
+import jakarta.persistence.LockModeType
 import java.time.DayOfWeek
 import java.time.LocalDate
 import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Lock
+import org.springframework.data.jpa.repository.Query
 
 interface RelayLockerRepository : JpaRepository<RelayLockerRecord, String> {
-    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
-    @org.springframework.data.jpa.repository.Query("select l from RelayLockerRecord l where l.id = :id")
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from RelayLockerRecord l where l.id = :id")
     fun lockForDeposit(id: String): RelayLockerRecord?
 
-    fun findByRelayPointIdAndLockerCode(relayPointId: String, lockerCode: String): RelayLockerRecord?
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from RelayLockerRecord l where l.relayPointId = :relayPointId and l.lockerCode = :lockerCode")
+    fun lockForSiteDeposit(relayPointId: String, lockerCode: String): RelayLockerRecord?
 
     fun findByRelayPointId(relayPointId: String): List<RelayLockerRecord>
 
-    fun countByRelayPointIdAndStatus(relayPointId: String, status: HubLockerStatus): Long
+    @Query("""
+        select count(l) from RelayLockerRecord l
+        where l.relayPointId = :relayPointId and l.status = :status and l.adminBlocked = false
+        and exists (
+            select g.id from RelayLockerGridRecord g
+            where g.id = l.relayLockerGridId and g.relayPointId = l.relayPointId and g.active = true
+        )
+        and not exists (
+            select p.id from RelayParcelRecord p
+            where p.lockerId = l.id and p.status in :custodyStatuses
+        )
+    """)
+    fun countDepositReady(
+        relayPointId: String,
+        status: HubLockerStatus,
+        custodyStatuses: Collection<RelayParcelStatus>,
+    ): Long
+}
+
+interface RelayLockerGridRepository : JpaRepository<RelayLockerGridRecord, String> {
+    fun findByRelayPointId(relayPointId: String): List<RelayLockerGridRecord>
+
+    fun existsByIdAndRelayPointIdAndActiveTrue(id: String, relayPointId: String): Boolean
 }
 
 interface HubOpeningHourRepository : JpaRepository<HubOpeningHourRecord, String> {

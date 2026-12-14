@@ -70,6 +70,21 @@ class AdminRelayAdministrationHttpTest @Autowired constructor(
         foundation.seed(context); journeys.seedRelayOrders(context)
         val customer = jwt.generateAccessToken(UserSession(context.customerId, null, AuthProvider.EMAIL, setOf(RoleCode.CUSTOMER)))
         val root = "/api/admin/web/relay-sites"
+        fun siteList(): JsonNode {
+            val response = request("GET", root)
+            assertEquals("no-store", response.headers().firstValue("cache-control").orElseThrow())
+            return ok(response)
+        }
+        fun assertCounts(row: JsonNode, expected: AdminRelayLockerCounts) {
+            val counts = row["lockerCounts"]
+            assertEquals(expected.available, counts.path("available").asLong(-1))
+            assertEquals(expected.occupied, counts.path("occupied").asLong(-1))
+            assertEquals(expected.broken, counts.path("broken").asLong(-1))
+            assertEquals(expected.paused, counts.path("paused").asLong(-1))
+        }
+        fun siteRow(id: String) = siteList().single { it["id"].asText() == id }
+
+        assertEquals(403, request("GET", root, token = customer).statusCode())
         val siteBody = mapOf("name" to "Recorded new relay", "latitude" to 6.18, "longitude" to 1.22, "city" to "Fixture city",
             "reason" to "Verified partner location", "idempotencyKey" to "new-relay-site")
         assertTrue(request("POST", root, siteBody, null).statusCode() in listOf(401,403))
@@ -78,6 +93,7 @@ class AdminRelayAdministrationHttpTest @Autowired constructor(
         val created = ok(request("POST", root, siteBody)); val siteId = created["record"]["site"]["id"].asText()
         assertEquals(adminId, created["operation"]["actorUserId"].asText())
         assertNull(created["record"]["site"]["operatorUserId"].textValue())
+        assertCounts(siteRow(siteId), AdminRelayLockerCounts())
         assertTrue(availability.available().none { it.id == siteId })
         assertEquals(created["operation"]["id"], ok(request("POST", root, siteBody))["operation"]["id"])
         assertEquals(409, request("POST", root, siteBody + ("name" to "Changed retry")).statusCode())
@@ -92,16 +108,64 @@ class AdminRelayAdministrationHttpTest @Autowired constructor(
         assertEquals(1, added["record"]["slots"].size())
         assertEquals(added["operation"]["id"], ok(request("POST", "$root/$siteId/slots", slotBody))["operation"]["id"])
         val slot = added["record"]["slots"][0]; val slotId = slot["id"].asText()
-        val maintenance = mapOf("status" to "MAINTENANCE", "expectedUpdatedAt" to slot["updatedAt"].asText(), "reason" to "Shelf requires inspection", "idempotencyKey" to "slot-maintenance")
-        val maintained = ok(request("PUT", "$root/$siteId/slots/$slotId/availability", maintenance))
+        val grid = added["record"]["grids"].single()
+        val gridId = grid["id"].asText()
+        assertEquals(gridId, slot["relayLockerGridId"].asText())
+        assertTrue(grid["active"].asBoolean())
+        assertTrue(slot["acceptsDeposits"].asBoolean())
+        assertFalse(slot["hasRecordedCustody"].asBoolean())
+        assertCounts(siteRow(siteId), AdminRelayLockerCounts(available = 1))
+        val gridUrl = "$root/$siteId/grids/$gridId/availability"
+        val gridPause = mapOf("active" to false, "expectedUpdatedAt" to grid["updatedAt"].asText(),
+            "reason" to "Keep deposits out during inventory", "idempotencyKey" to "test-pause-grid")
+        val operator = jwt.generateAccessToken(UserSession(context.id("operator-backup"), null, AuthProvider.EMAIL, setOf(RoleCode.RELAY_PARTNER)))
+        assertEquals(403, request("PUT", gridUrl, gridPause, customer).statusCode())
+        assertEquals(403, request("PUT", gridUrl, gridPause, operator).statusCode())
+        assertEquals(404, request("PUT", "$root/${context.relayPointIds[0]}/grids/$gridId/availability", gridPause).statusCode())
+        assertEquals(404, request("POST", "$root/$siteId/slots", slotBody + mapOf(
+            "lockerCode" to "OTHER-SITE", "expectedUpdatedAt" to setup(siteId)["site"]["updatedAt"].asText(),
+            "gridId" to context.id("grid-1"), "idempotencyKey" to "slot-forged-grid",
+        )).statusCode())
+        val paused = ok(request("PUT", gridUrl, gridPause))
+        assertFalse(paused["record"]["grids"].single()["active"].asBoolean())
+        assertEquals("AVAILABLE", paused["record"]["slots"].single()["status"].asText())
+        assertFalse(paused["record"]["slots"].single()["acceptsDeposits"].asBoolean())
+        assertFalse(ok(request("GET", "$root/$siteId/slots")).single()["acceptsDeposits"].asBoolean())
         assertTrue(availability.available().none { it.id == siteId })
+        val afterPause = siteList()
+        assertCounts(afterPause.single { it["id"].asText() == siteId }, AdminRelayLockerCounts(paused = 1))
+        assertCounts(afterPause.single { it["id"].asText() == context.relayPointIds[0] }, AdminRelayLockerCounts(available = 3))
+        assertEquals("SET_GRID_AVAILABILITY", paused["operation"]["action"].asText())
+        assertEquals("false", paused["operation"]["after"]["active"].asText())
+        assertEquals(adminId, paused["operation"]["actorUserId"].asText())
+        assertEquals(paused["operation"]["id"], ok(request("PUT", gridUrl, gridPause))["operation"]["id"])
+        val restoreGrid = gridPause + mapOf("active" to true, "reason" to "Inventory complete", "idempotencyKey" to "test-restore-grid")
+        assertEquals(409, request("PUT", gridUrl, restoreGrid).statusCode())
+        val restoredGrid = ok(request("PUT", gridUrl, restoreGrid + ("expectedUpdatedAt" to paused["record"]["grids"].single()["updatedAt"].asText())))
+        assertTrue(restoredGrid["record"]["slots"].single()["acceptsDeposits"].asBoolean())
+        assertTrue(availability.available().any { it.id == siteId })
+        val replay = ok(request("PUT", gridUrl, gridPause))
+        assertTrue(replay["record"]["grids"].single()["active"].asBoolean())
+        assertEquals(paused["operation"]["id"], replay["operation"]["id"])
+        val maintenance = mapOf("status" to "MAINTENANCE", "maintenanceReason" to "BROKEN_DOOR",
+            "expectedUpdatedAt" to slot["updatedAt"].asText(), "reason" to "Shelf requires inspection", "idempotencyKey" to "slot-maintenance")
+        val maintained = ok(request("PUT", "$root/$siteId/slots/$slotId/availability", maintenance))
+        assertEquals("BROKEN_DOOR", maintained["record"]["slots"].single()["availabilityReason"].asText())
+        assertFalse(maintained["record"]["slots"].single()["acceptsDeposits"].asBoolean())
+        assertTrue(availability.available().none { it.id == siteId })
+        assertCounts(siteRow(siteId), AdminRelayLockerCounts(broken = 1))
         assertEquals(maintained["operation"]["id"], ok(request("PUT", "$root/$siteId/slots/$slotId/availability", maintenance))["operation"]["id"])
-        assertEquals(409, request("PUT", "$root/$siteId/slots/$slotId/availability", maintenance + mapOf("status" to "AVAILABLE", "idempotencyKey" to "stale-slot")).statusCode())
+        assertEquals(409, request("PUT", "$root/$siteId/slots/$slotId/availability", (maintenance - "maintenanceReason") +
+            mapOf("status" to "AVAILABLE", "idempotencyKey" to "stale-slot")).statusCode())
+        assertEquals(400, request("POST", "/api/hub/lockers/$slotId/availability", mapOf(
+            "relayPointId" to siteId, "status" to "AVAILABLE",
+        ), operator).statusCode())
         assertEquals(400, request("PATCH", "$root/$siteId/details", siteBody + mapOf("latitude" to 6.2, "expectedUpdatedAt" to setup(siteId)["site"]["updatedAt"].asText(), "idempotencyKey" to "relocate-used-site")).statusCode())
         val revision = setup(siteId)["site"]["updatedAt"].asText()
         val competing = listOf("B1","B2").map { code -> CompletableFuture.supplyAsync { request("POST", "$root/$siteId/slots", mapOf("lockerCode" to code,
-            "expectedUpdatedAt" to revision, "reason" to "Verified additional logical slot", "idempotencyKey" to "create-$code")) } }.map { it.join().statusCode() }
+            "expectedUpdatedAt" to revision, "gridId" to gridId, "reason" to "Verified additional logical slot", "idempotencyKey" to "create-$code")) } }.map { it.join().statusCode() }
         assertEquals(listOf(200,409), competing.sorted())
+        assertEquals(setOf(gridId), setup(siteId)["slots"].map { it["relayLockerGridId"].asText() }.toSet())
         assertEquals("no-store", request("GET", "$root/$siteId/setup").headers().firstValue("cache-control").orElseThrow())
 
         val orderId = context.relayOrderIds.getValue("fresh")
@@ -132,6 +196,17 @@ class AdminRelayAdministrationHttpTest @Autowired constructor(
         val product = products.findById(context.generalProductId).orElseThrow(); product.category = "Food"; products.saveAndFlush(product)
         assertEquals(400, request("POST", "$root/$target/deposits", body).statusCode())
         products.findById(context.generalProductId).orElseThrow().also { it.category = "GenericSealedItem"; products.saveAndFlush(it) }
+        val receiptGridId = targetSlot.relayLockerGridId
+        val receiptGridUrl = "$root/$target/grids/$receiptGridId/availability"
+        fun receiptGrid() = setup(target)["grids"].single { it["id"].asText() == receiptGridId }
+        val pauseReceipt = mapOf("active" to false, "expectedUpdatedAt" to receiptGrid()["updatedAt"].asText(),
+            "reason" to "Suspend new stock during inspection", "idempotencyKey" to "test-pause-receipt-grid")
+        ok(request("PUT", receiptGridUrl, pauseReceipt))
+        assertEquals(400, request("POST", "$root/$target/deposits", body).statusCode())
+        assertTrue(parcels.findByDeliveryMissionId(mission.id).isEmpty())
+        val openReceipt = pauseReceipt + mapOf("active" to true, "expectedUpdatedAt" to receiptGrid()["updatedAt"].asText(),
+            "reason" to "Inspection complete", "idempotencyKey" to "test-open-receipt-grid")
+        ok(request("PUT", receiptGridUrl, openReceipt))
         val simultaneous = (1..2).map { CompletableFuture.supplyAsync { request("POST", "$root/$target/deposits", body) } }.map { ok(it.join()) }
         assertEquals(simultaneous[0]["operation"]["id"], simultaneous[1]["operation"]["id"])
         val deposited = simultaneous.first()
@@ -151,6 +226,7 @@ class AdminRelayAdministrationHttpTest @Autowired constructor(
         assertEquals(400, request("POST", "/api/hub/lockers/${targetSlot.id}/availability", legacySwitch).statusCode())
         // Even a legacy inconsistent AVAILABLE row must not conceal active parcel custody.
         jdbc.update("update relay_lockers set status='AVAILABLE' where id=?", targetSlot.id)
+        assertCounts(siteRow(target), AdminRelayLockerCounts(available = 2, occupied = 1))
         assertEquals(400, request("POST", "/api/hub/lockers/${targetSlot.id}/availability", legacySwitch).statusCode())
         assertEquals(400, request("POST", "/api/hub/lockers/${targetSlot.id}/availability", legacySwitch + ("status" to "OCCUPIED")).statusCode())
         assertEquals(400, request("POST", "/api/hub/lockers/unknown-logical-slot/availability", legacySwitch).statusCode())
@@ -161,5 +237,53 @@ class AdminRelayAdministrationHttpTest @Autowired constructor(
             "createdAt" to "2000-01-01T00:00:00Z", "availableLockers" to listOf(mapOf("id" to targetSlot.id, "relayPointId" to target, "active" to true, "occupied" to false)))
         assertEquals(400, request("POST", "/api/relay/parcels", raw).statusCode())
         assertFalse(parcels.existsById("forged-parcel"))
+        fun currentSlot() = setup(target)["slots"].single { it["id"].asText() == targetSlot.id }
+        val occupiedRecord = currentSlot()
+        assertTrue(occupiedRecord["hasRecordedCustody"].asBoolean())
+        assertFalse(occupiedRecord["acceptsDeposits"].asBoolean())
+        assertTrue(occupiedRecord["parcelReference"].isTextual)
+        assertFalse(occupiedRecord.toString().contains(parcelId))
+        val brokenWhileOccupied = mapOf("status" to "MAINTENANCE", "maintenanceReason" to "JAMMED_LOCK",
+            "expectedUpdatedAt" to occupiedRecord["updatedAt"].asText(), "reason" to "Latch sticks after closing",
+            "idempotencyKey" to "test-occupied-locker-maintenance")
+        val blocked = ok(request("PUT", "$root/$target/slots/${targetSlot.id}/availability", brokenWhileOccupied))
+        val blockedRecord = blocked["record"]["slots"].single { it["id"].asText() == targetSlot.id }
+        assertEquals("MAINTENANCE", blockedRecord["status"].asText())
+        assertEquals("JAMMED_LOCK", blockedRecord["availabilityReason"].asText())
+        assertTrue(blockedRecord["hasRecordedCustody"].asBoolean())
+        assertFalse(blockedRecord["acceptsDeposits"].asBoolean())
+        assertCounts(siteRow(target), AdminRelayLockerCounts(available = 2, occupied = 1, broken = 1))
+        val restoreSlot = mapOf("status" to "AVAILABLE", "expectedUpdatedAt" to blockedRecord["updatedAt"].asText(),
+            "reason" to "Latch repaired", "idempotencyKey" to "test-occupied-locker-restore")
+        val stillOccupied = request("PUT", "$root/$target/slots/${targetSlot.id}/availability", restoreSlot)
+        assertEquals(400, stillOccupied.statusCode())
+        assertEquals("relay_locker_custody_active", json.readTree(stillOccupied.body())["code"].asText())
+        ok(request("PUT", receiptGridUrl, pauseReceipt + mapOf("expectedUpdatedAt" to receiptGrid()["updatedAt"].asText(),
+            "idempotencyKey" to "test-pause-with-parcel")))
+        val receiptRow = siteRow(target)
+        assertCounts(receiptRow, AdminRelayLockerCounts(occupied = 1, broken = 1, paused = 2))
+        assertFalse(receiptRow.toString().contains(parcelId))
+        assertFalse(receiptRow.toString().contains(blockedRecord["parcelReference"].asText()))
+        val pickup = ok(request("GET", "/api/orders/$orderId/relay-pickups", token = customer))
+            .single { it["parcelId"].asText() == parcelId }
+        val targetOperator = jwt.generateAccessToken(UserSession(context.relayOperatorIds[1], null, AuthProvider.EMAIL, setOf(RoleCode.RELAY_PARTNER)))
+        val released = ok(request("POST", "/api/relay/parcels/$parcelId/release", mapOf(
+            "relayPointId" to target, "rawNumericCode" to pickup["numericCode"].asText(),
+            "identityDocumentMatched" to true, "eventId" to UUID.randomUUID().toString(),
+            "idempotencyKey" to "test-blocked-locker-pickup",
+        ), targetOperator))
+        assertEquals("PickedUp", released["parcel"]["status"].asText())
+        val emptyButBlocked = currentSlot()
+        assertEquals("MAINTENANCE", emptyButBlocked["status"].asText())
+        assertFalse(emptyButBlocked["hasRecordedCustody"].asBoolean())
+        assertTrue(emptyButBlocked["parcelReference"].isNull)
+        assertFalse(emptyButBlocked["acceptsDeposits"].asBoolean())
+        assertCounts(siteRow(target), AdminRelayLockerCounts(broken = 1, paused = 2))
+        ok(request("PUT", receiptGridUrl, openReceipt + mapOf("expectedUpdatedAt" to receiptGrid()["updatedAt"].asText(),
+            "idempotencyKey" to "test-reopen-after-pickup")))
+        assertFalse(currentSlot()["acceptsDeposits"].asBoolean())
+        ok(request("PUT", "$root/$target/slots/${targetSlot.id}/availability",
+            restoreSlot + ("expectedUpdatedAt" to emptyButBlocked["updatedAt"].asText())))
+        assertTrue(currentSlot()["acceptsDeposits"].asBoolean())
     }
 }

@@ -23,7 +23,7 @@ internal fun relayDepositParcelId(missionId: String): String = "mission-$mission
 @Service
 class RelayFulfillmentService(private val missions: DeliveryMissionRepository, private val delivery: DeliveryMissionService,
     private val orders: CustomerOrderRecordRepository, private val eligibility: RelayOrderEligibilityService,
-    private val availability: RelayAvailabilityService, private val lockers: RelayLockerRepository,
+    private val availability: RelayAvailabilityService, private val lockers: RelayLockerRepository, private val grids: RelayLockerGridRepository,
     private val credentials: RelayCustomerPickupService,
     private val parcels: RelayParcelApplicationService, private val parcelRecords: RelayParcelRecordRepository,
     private val administrativeUsers: dev.orestegabo.sequo_api.domain.auth.UserRepository,
@@ -111,12 +111,13 @@ class RelayFulfillmentService(private val missions: DeliveryMissionRepository, p
                 return rejected("relay_site_closed", "This relay is closed. Report a problem to operations.")
             RelayDepositAvailability.AVAILABLE -> Unit
         }
-        val slot = lockers.findByRelayPointIdAndLockerCode(relayPointId, slotCode)
-        val locked = slot?.let { lockers.lockForDeposit(it.id) }
-        if (locked == null || locked.relayPointId != relayPointId || locked.status == HubLockerStatus.MAINTENANCE) {
+        val locked = lockers.lockForSiteDeposit(relayPointId, slotCode)
+        if (locked == null || locked.status == HubLockerStatus.MAINTENANCE || locked.adminBlocked ||
+            !grids.existsByIdAndRelayPointIdAndActiveTrue(locked.relayLockerGridId, relayPointId)
+        ) {
             return rejected("relay_slot_unavailable", "This storage slot is unavailable at the assigned relay.")
         }
-        if (locked.status == HubLockerStatus.OCCUPIED) {
+        if (locked.status == HubLockerStatus.OCCUPIED || parcelRecords.hasActiveLockerCustody(locked.id)) {
             return rejected("relay_slot_occupied", "This storage slot is occupied. Ask the relay for a free slot.")
         }
         val result = if (bySequo) delivery.sequoDepositsAtRelay(missionId, actor, depositProof, at)

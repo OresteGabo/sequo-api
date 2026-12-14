@@ -161,6 +161,25 @@ interface RelayParcelRecordRepository : JpaRepository<RelayParcelRecord, String>
     fun lockForPickup(id: String): RelayParcelRecord?
 
     fun findByRelayPointIdOrderByUpdatedAtDesc(relayPointId: String): List<RelayParcelRecord>
+    @Query("""
+        select l.id from RelayLockerRecord l
+        where l.relayPointId = :relayPointId and exists (
+            select p.id from RelayParcelRecord p where p.lockerId = l.id and p.status in :statuses
+        )
+    """)
+    fun findCustodyLockerIds(relayPointId: String, statuses: Collection<RelayParcelStatus>): List<String>
+
+    fun existsByLockerIdAndStatusIn(
+        lockerId: String,
+        statuses: Collection<RelayParcelStatus>,
+    ): Boolean
+
+    fun existsByRelayPointIdAndLockerIdAndStatusIn(
+        relayPointId: String,
+        lockerId: String,
+        statuses: Collection<RelayParcelStatus>,
+    ): Boolean
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     fun findByRelayPointIdAndFeeStartsAtLessThanOrderById(relayPointId: String, evaluatedAt: java.time.Instant): List<RelayParcelRecord>
     fun findByDepositCode(depositCode: String): RelayParcelRecord?
@@ -174,6 +193,15 @@ interface RelayParcelRecordRepository : JpaRepository<RelayParcelRecord, String>
     @Query("select distinct p.relayPointId from RelayParcelRecord p")
     fun findDistinctRelayPointIds(): List<String>
 }
+
+internal val activeRelayCustodyStatuses = RelayParcelStatus.entries.filterNot { it.hasClearedRelayCustody }
+
+fun RelayParcelRecordRepository.activeCustodyLockerIds(relayPointId: String): List<String> =
+    findCustodyLockerIds(relayPointId, activeRelayCustodyStatuses)
+
+fun RelayParcelRecordRepository.hasActiveLockerCustody(lockerId: String): Boolean =
+    existsByLockerIdAndStatusIn(lockerId, activeRelayCustodyStatuses)
+
 interface RelayPickupCodeRecordRepository : JpaRepository<RelayPickupCodeRecord, String> {
     fun findFirstByRelayParcelIdOrderByCreatedAtDesc(relayParcelId: String): RelayPickupCodeRecord?
     fun findFirstByCodeHashOrQrNonceHash(codeHash: String, qrNonceHash: String): RelayPickupCodeRecord?

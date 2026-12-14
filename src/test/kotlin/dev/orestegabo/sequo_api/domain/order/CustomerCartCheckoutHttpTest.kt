@@ -1970,11 +1970,31 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         fun setSlotStatus(status: HubLockerStatus) {
             relayLockers.findById(site.slotId).orElseThrow().also { it.status = status; relayLockers.save(it) }
         }
+        fun setGridActive(active: Boolean) {
+            jdbc.update("update relay_locker_grids set active=? where id=?", active, site.id)
+        }
         setSlotStatus(HubLockerStatus.OCCUPIED)
         reject("relay_slot_occupied")
         setSlotStatus(HubLockerStatus.MAINTENANCE)
         reject("relay_slot_unavailable")
         setSlotStatus(HubLockerStatus.AVAILABLE)
+        setGridActive(false)
+        val availablePoints = read("GET", "/api/cart/relay-points", cart.token).map { it["id"].asText() }
+        assertFalse(site.id in availablePoints)
+        assertTrue(other.id in availablePoints)
+        reject("relay_slot_unavailable")
+        setGridActive(true)
+        val legacyParcelId = "legacy-custody-${UUID.randomUUID()}"
+        jdbc.update("""
+            insert into relay_parcels (id, relay_point_id, locker_id, category, status, created_at, updated_at, version)
+            values (?, ?, ?, 'GeneralGoods', 'DEPOSITED', current_timestamp, current_timestamp, 0)
+        """.trimIndent(), legacyParcelId, other.id, site.slotId)
+        try {
+            assertFalse(read("GET", "/api/cart/relay-points", cart.token).any { it["id"].asText() == site.id })
+            reject("relay_slot_occupied")
+        } finally {
+            jdbc.update("delete from relay_parcels where id=?", legacyParcelId)
+        }
         relayPoints.findById(site.id).orElseThrow().also { it.status = "INACTIVE"; relayPoints.save(it) }
         reject("relay_site_unavailable")
         relayPoints.findById(site.id).orElseThrow().also { it.status = "ACTIVE"; relayPoints.save(it) }
@@ -2026,6 +2046,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
             assertEquals("RELAY_POINT", closed["destinationType"].asText())
             assertEquals(recorded["relayDepositedAt"], closed["relayDepositedAt"])
         }
+        setGridActive(false)
         val retries = (1..2).map { CompletableFuture.supplyAsync { call("POST", path, journey.rider, deposit()) } }
         retries.forEach {
             val response = it.join()
@@ -2066,6 +2087,8 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         assertEquals(200, call("POST", "/api/relay/parcels/$parcelId/release", site.operator,
             """{"relayPointId":"${site.id}","rawNumericCode":"123456","identityDocumentMatched":true,"eventId":"release-$parcelId","idempotencyKey":"release-$parcelId"}""").statusCode())
         assertEquals(dev.orestegabo.sequo_api.domain.hub.HubLockerStatus.AVAILABLE, relayLockers.findById(site.slotId).orElseThrow().status)
+        assertFalse(read("GET", "/api/cart/relay-points", cart.token).any { it["id"].asText() == site.id })
+        setGridActive(true)
         assertTrue(read("GET", "/api/cart/relay-points", cart.token).any { it["id"].asText() == site.id })
         val releaseHistory = read("GET", historyPath, journey.rider).single { it["id"].asText() == journey.missionId }
         assertPrivateRiderRead(releaseHistory)
