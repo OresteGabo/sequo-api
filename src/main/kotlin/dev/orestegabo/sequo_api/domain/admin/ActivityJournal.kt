@@ -110,10 +110,10 @@ class ActivityJournalController(private val records: ActivityJournalRepository) 
             operationFilter?.let { predicates += builder.equal(root.get<String>("operationId"), it) }
             since?.let { predicates += builder.greaterThanOrEqualTo(root.get<Instant>("createdAt"), it) }
             until?.let { predicates += builder.lessThan(root.get<Instant>("createdAt"), it) }
-            if (operationalOnly) predicates += builder.notEqual(root.get<String>("action"), "POST /api/references/resolve")
             builder.and(*predicates.toTypedArray())
         }
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(records.findAll(filters,
+        val history = if (operationalOnly) filters.and(operationalActivity()) else filters
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(records.findAll(history,
             PageRequest.of(page, limit, Sort.by(Sort.Direction.DESC, "createdAt", "id"))).content)
     }
 }

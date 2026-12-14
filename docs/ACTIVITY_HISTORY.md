@@ -50,12 +50,17 @@ journal starts at deployment of migration V64. Past events are not fabricated.
 
 ## Searching
 
-The Activity panel requests `operationalOnly=true` to omit reference lookups
-before pagination. For investigations, the API defaults to the full journal and
-supports exact actor ID, exact target reference (for example `userId=…`),
-operation ID, from/until timestamps and page number (starting at 0). Time filters
-are inclusive from / exclusive until. Results show newest first, 50 per page by
-default, maximum 100. Multiple path IDs form a sorted reference, for example
+The Activity panel requests `operationalOnly=true`. Each phone or email sign-in
+request shows one row for its furthest recorded stage. The panel omits routine
+sign-in HTTP steps and reference lookups. Failed requests, rejected approval
+codes and requests with no recorded completion remain visible. Filters and
+pagination apply to the displayed rows.
+
+For investigations, the API defaults to the full append-only journal and supports
+exact actor ID, exact target reference (for example `userId=…`), operation ID,
+from/until timestamps and page number (starting at 0). The start is inclusive and
+the end is exclusive. Results show newest first, 50 per page by default and up
+to 100. Multiple path IDs form a sorted reference such as
 `merchantId=…; userId=…`.
 
 ## Preservation and deployment
