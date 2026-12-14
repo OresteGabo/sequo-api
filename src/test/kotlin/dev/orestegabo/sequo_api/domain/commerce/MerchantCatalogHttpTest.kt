@@ -18,6 +18,7 @@ import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
 import java.net.URI
+import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -59,6 +60,80 @@ class MerchantCatalogHttpTest @Autowired constructor(
     private val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
     private val json = ObjectMapper()
     private val endpoint = "/api/merchant/catalog/products"
+
+    @Test
+    fun adminsFindDistinctShopListingsAndOpenTheExactProduct() {
+        val firstShop = "admin-listings-first"
+        val secondShop = "admin-listings-second"
+        merchants.saveAll(listOf(
+            MerchantRecord(id = firstShop, name = "North Market", status = "INACTIVE"),
+            MerchantRecord(id = secondShop, name = "South Market"),
+        ))
+        val firstId = "admin-listings-coffee-a"
+        val secondId = "admin-listings-coffee-b"
+        val archivedId = "admin-listings-coffee-c"
+        val unassignedId = "admin-listings-coffee-d"
+        val name = "Admin Café_20%"
+        products.saveAll(listOf(
+            ProductRecord(id = firstId, merchantId = firstShop, name = name, basePriceCfa = 1500, outOfStock = true),
+            ProductRecord(id = secondId, merchantId = secondShop, name = name, basePriceCfa = 2100),
+            ProductRecord(id = archivedId, merchantId = secondShop, name = name, status = CatalogProductStatus.ARCHIVED),
+            ProductRecord(id = unassignedId, name = name),
+            ProductRecord(id = "admin-listings-decoy", merchantId = firstShop, name = "Admin CaféA20Z"),
+        ))
+        val admin = fixtureToken("admin-listings-operations", RoleCode.ADMIN)
+        val customer = fixtureToken("admin-listings-customer", RoleCode.CUSTOMER)
+        val merchantOwner = token(firstShop)
+        val search = "/api/admin/web/catalog/listings"
+        val detail = "/api/catalog/products"
+        fun query(term: String) = URLEncoder.encode(term, Charsets.UTF_8)
+        fun listings(filters: String): JsonNode {
+            val response = request("GET", "$search?$filters", admin)
+            assertEquals(200, response.statusCode(), response.body())
+            assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow())
+            return json.readTree(response.body())
+        }
+
+        assertEquals(400, request("GET", search, admin).statusCode())
+        assertEquals(400, request("GET", "$search?merchantId=$firstShop&unassigned=true", admin).statusCode())
+        assertEquals(400, request("GET", "$search?merchantId=$firstShop&limit=101", admin).statusCode())
+        assertEquals(400, request("GET", "$search?merchantId=$firstShop&page=1001", admin).statusCode())
+        assertEquals(403, request("GET", "$search?merchantId=$firstShop").statusCode())
+        assertEquals(403, request("GET", "$search?merchantId=$firstShop", customer).statusCode())
+        assertEquals(403, request("GET", "$search?merchantId=$firstShop", merchantOwner).statusCode())
+
+        val term = "q=${query(name.uppercase())}"
+        val matching = listings(term).path("items")
+        assertEquals(listOf(firstId, secondId, unassignedId), matching.map { it.path("id").asText() })
+        assertEquals(listOf("North Market", "South Market"), matching.take(2).map { it.path("merchantName").asText() })
+        assertEquals(listOf(1500, 2100), matching.take(2).map { it.path("priceCfa").asInt() })
+        assertTrue(matching.first().path("outOfStock").asBoolean())
+        assertTrue(matching.last().path("merchantId").isNull)
+        assertTrue(listings("$term&limit=1").path("hasNext").asBoolean())
+        val next = listings("$term&limit=1&page=1")
+        assertEquals(1, next.path("page").asInt())
+        assertEquals(secondId, next.path("items").single().path("id").asText())
+        assertEquals(unassignedId, listings("$term&unassigned=true").path("items").single().path("id").asText())
+
+        val scoped = listings("merchantId=$secondShop&includeArchived=true").path("items")
+        assertEquals(listOf(secondId, archivedId), scoped.map { it.path("id").asText() })
+        val archivedReference = scoped.last().path("publicReference").asText()
+        assertTrue(archivedReference.isNotBlank())
+        assertEquals(archivedId, listings("q=$archivedReference&includeArchived=true").path("items").single().path("id").asText())
+        assertEquals(archivedId, listings("q=$archivedId&includeArchived=true").path("items").single().path("id").asText())
+        assertTrue(listings("q=$archivedReference&merchantId=$firstShop&includeArchived=true").path("items").isEmpty)
+
+        val exact = "$detail?productId=$archivedReference&includeArchived=true"
+        assertEquals(401, request("GET", exact).statusCode())
+        assertEquals(403, request("GET", exact, merchantOwner).statusCode())
+        val loaded = request("GET", exact, admin)
+        assertEquals(200, loaded.statusCode(), loaded.body())
+        val opened = json.readTree(loaded.body()).single()
+        assertEquals(archivedId, opened.path("id").asText())
+        assertEquals("ARCHIVED", opened.path("status").asText())
+        assertEquals(secondShop, opened.path("merchantId").asText())
+        assertTrue(json.readTree(request("GET", "$exact&merchantId=$firstShop", admin).body()).isEmpty)
+    }
 
     @Test
     fun merchantListingReturnsOwnActiveAndUnpublishedOffersAndAnEmptyNewShop() {

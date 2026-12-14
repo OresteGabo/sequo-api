@@ -102,6 +102,7 @@ private fun isSearch(method: String, path: String): Boolean =
 
 private val searchPaths = setOf(
     "/api/admin/web/users/search", "/api/admin/web/merchants/search",
+    "/api/admin/web/catalog/listings",
     "/api/catalog/products", "/api/catalog/merchants", "/api/catalog/product-references",
 )
 

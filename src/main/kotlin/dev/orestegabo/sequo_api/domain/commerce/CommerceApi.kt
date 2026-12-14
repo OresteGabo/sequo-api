@@ -56,6 +56,7 @@ import jakarta.persistence.OneToOne
 import jakarta.persistence.Table
 import jakarta.persistence.Version
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor
 import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.domain.PageRequest
@@ -217,7 +218,7 @@ interface CatalogCategoryRepository : JpaRepository<CatalogCategoryRecord, Strin
     fun findByActiveTrueOrderBySortOrderAsc(): List<CatalogCategoryRecord>
 }
 
-interface CommerceProductRepository : JpaRepository<ProductRecord, String> {
+interface CommerceProductRepository : JpaRepository<ProductRecord, String>, JpaSpecificationExecutor<ProductRecord> {
     fun findByStatusOrderBySortOrderAscCreatedAtDesc(status: CatalogProductStatus): List<ProductRecord>
     fun findByIdAndStatus(id: String, status: CatalogProductStatus): ProductRecord?
     fun findByIdAndMerchantId(id: String, merchantId: String): ProductRecord?
@@ -682,13 +683,19 @@ class CommerceService(
     }
 
     @Transactional(readOnly = true)
-    fun listProducts(category: String?, subcategory: String?, merchantId: String?, includeArchived: Boolean): List<CatalogProductDto> {
+    fun listProducts(
+        category: String?, subcategory: String?, merchantId: String?, includeArchived: Boolean, productId: String? = null,
+    ): List<CatalogProductDto> {
         val allowedStatuses = if (includeArchived) {
             setOf(CatalogProductStatus.ACTIVE, CatalogProductStatus.INACTIVE, CatalogProductStatus.ARCHIVED)
         } else {
             setOf(CatalogProductStatus.ACTIVE)
         }
-        val visible = products.findAll()
+        val candidates = if (productId == null) products.findAll() else {
+            val id = publicId(PublicReferenceKind.PRODUCT, productId, "productId")
+            listOfNotNull(products.findById(id).orElse(null))
+        }
+        val visible = candidates
             .filter { it.status in allowedStatuses }
             .filter { category == null || it.category == category }
             .filter { subcategory == null || it.subcategory == subcategory }
@@ -1454,18 +1461,30 @@ class CatalogController(private val commerce: CommerceService) {
         @RequestParam(required = false) subcategory: String?,
         @RequestParam(required = false) merchantId: String?,
         @RequestParam(defaultValue = "false") includeArchived: Boolean,
-    ): ResponseEntity<Any> = ok {
-        val scope = ApiInputPolicy.optionalIdentifier(merchantId, "merchantId")
-        val canReadInactive = authentication != null && authentication.isLoggedIn() && (
-            authentication.hasAnyRole(RoleGroups.AdminOnly) ||
-                (scope != null && authentication.hasAnyRole(merchantCatalogRoles) && scope in authentication.merchantScopeIds())
-        )
-        commerce.listProducts(
-            ApiInputPolicy.optionalIdentifier(category, "category"),
-            ApiInputPolicy.optionalShortText(subcategory, "subcategory"),
-            scope,
-            includeArchived && canReadInactive,
-        )
+        @RequestParam(required = false) productId: String?,
+    ): ResponseEntity<Any> {
+        if (productId != null) return adminCatalogAccess(authentication) {
+            commerce.listProducts(
+                ApiInputPolicy.optionalIdentifier(category, "category"),
+                ApiInputPolicy.optionalShortText(subcategory, "subcategory"),
+                ApiInputPolicy.optionalIdentifier(merchantId, "merchantId"),
+                includeArchived,
+                productId,
+            )
+        }
+        return ok {
+            val scope = ApiInputPolicy.optionalIdentifier(merchantId, "merchantId")
+            val canReadInactive = authentication != null && authentication.isLoggedIn() && (
+                authentication.hasAnyRole(RoleGroups.AdminOnly) ||
+                    (scope != null && authentication.hasAnyRole(merchantCatalogRoles) && scope in authentication.merchantScopeIds())
+            )
+            commerce.listProducts(
+                ApiInputPolicy.optionalIdentifier(category, "category"),
+                ApiInputPolicy.optionalShortText(subcategory, "subcategory"),
+                scope,
+                includeArchived && canReadInactive,
+            )
+        }
     }
 
     @GetMapping("/merchants/{merchantId}")
