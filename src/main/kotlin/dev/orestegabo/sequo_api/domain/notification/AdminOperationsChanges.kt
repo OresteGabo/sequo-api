@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.notification
 
+import dev.orestegabo.sequo_api.domain.admin.PartnerApplicationRecord
+import dev.orestegabo.sequo_api.domain.admin.PartnerKind
 import dev.orestegabo.sequo_api.domain.delivery.ConsolidationManifestRecord
 import dev.orestegabo.sequo_api.domain.delivery.CourierAvailabilityRecord
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMission
@@ -40,6 +42,7 @@ import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
 
 internal const val AdminOperationsChangesTopic = "/topic/admin/operations/changes"
+internal const val AdminPartnerApplicationChangesTopic = "/topic/admin/partner-applications/changes"
 private const val AdminNotificationChangesQueue = "/queue/admin-notification-changes"
 internal const val AdminNotificationChangesDestination = "/user$AdminNotificationChangesQueue"
 
@@ -47,6 +50,7 @@ enum class AdminOperationsArea { ORDERS, DELIVERIES, LOCKERS, DASHBOARD }
 
 data class AdminOperationsChanged(val areas: List<AdminOperationsArea>, val version: Int = 1)
 private data class AdminNotificationsChanged(val version: Int = 1)
+private data class AdminPartnerApplicationsChanged(val kinds: List<PartnerKind>, val version: Int = 1)
 
 @Component
 internal class AdminOperationsChanges(
@@ -72,6 +76,10 @@ internal class AdminOperationsChanges(
             if (entity.appFamily == NotificationAppFamily.SEQUO_ADMIN) {
                 pendingChanges()?.inboxes?.add(entity.recipientUserId)
             }
+            return
+        }
+        if (entity is PartnerApplicationRecord) {
+            pendingChanges()?.partnerKinds?.add(entity.kind)
             return
         }
         val changedAreas = when (entity) {
@@ -103,11 +111,17 @@ internal class AdminOperationsChanges(
     private inner class PendingChanges : TransactionSynchronization {
         val areas: EnumSet<AdminOperationsArea> = EnumSet.noneOf(AdminOperationsArea::class.java)
         val inboxes = mutableSetOf<String>()
+        val partnerKinds: EnumSet<PartnerKind> = EnumSet.noneOf(PartnerKind::class.java)
 
         override fun afterCommit() {
             if (areas.isNotEmpty()) {
                 publish("operations") {
                     messaging.convertAndSend(AdminOperationsChangesTopic, AdminOperationsChanged(areas.toList()))
+                }
+            }
+            if (partnerKinds.isNotEmpty()) {
+                publish("partner application") {
+                    messaging.convertAndSend(AdminPartnerApplicationChangesTopic, AdminPartnerApplicationsChanged(partnerKinds.toList()))
                 }
             }
             for (recipient in inboxes) {

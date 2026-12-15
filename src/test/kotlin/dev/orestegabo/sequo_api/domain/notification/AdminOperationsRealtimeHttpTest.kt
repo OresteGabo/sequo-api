@@ -1,6 +1,9 @@
 package dev.orestegabo.sequo_api.domain.notification
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.domain.admin.PartnerApplicationRecord
+import dev.orestegabo.sequo_api.domain.admin.PartnerApplicationRepository
+import dev.orestegabo.sequo_api.domain.admin.PartnerKind
 import dev.orestegabo.sequo_api.domain.auth.AppSource
 import dev.orestegabo.sequo_api.domain.auth.AuthService
 import dev.orestegabo.sequo_api.domain.auth.DeviceBinding
@@ -52,6 +55,7 @@ class AdminOperationsRealtimeHttpTest @Autowired constructor(
     private val deliveries: NotificationDeliveryRepository,
     private val outbox: NotificationOutboxRepository,
     private val transactions: TransactionTemplate,
+    private val applications: PartnerApplicationRepository,
 ) {
     @LocalServerPort private var port = 0
     private val client = HttpClient.newHttpClient()
@@ -249,6 +253,118 @@ class AdminOperationsRealtimeHttpTest @Autowired constructor(
         }
     }
 
+    @Test
+    fun partnerSubmissionAndRejectionUpdateBothReviewersAndSkipOperationsOnlySessions() {
+        val owner = account(RoleCode.SUPER_ADMIN)
+        val manager = account(RoleCode.STAFF_MANAGER)
+        val operator = account(RoleCode.ADMIN)
+        val ownerToken = adminToken(owner)
+        openBrowserSocket().use { ownerTab ->
+            openBrowserSocket().use { managerTab ->
+                openBrowserSocket().use { operatorTab ->
+                    val managerToken = adminToken(manager)
+                    for ((socket, token, user) in listOf(
+                        Triple(ownerTab, ownerToken, owner),
+                        Triple(managerTab, managerToken, manager),
+                    )) {
+                        socket.connect(token)
+                        socket.expect("CONNECTED")
+                        socket.subscribe(AdminPartnerApplicationChangesTopic)
+                        awaitSubscription(requireNotNull(user.id), AdminPartnerApplicationChangesTopic)
+                    }
+                    operatorTab.connect(adminToken(operator))
+                    operatorTab.expect("CONNECTED")
+                    operatorTab.subscribe(AdminPartnerApplicationChangesTopic)
+                    operatorTab.subscribe(NotificationsTopic, "after-partner-denial")
+                    awaitSubscription(requireNotNull(operator.id), NotificationsTopic)
+
+                    val pendingBefore = api("GET", PartnerPendingCountsPath, managerToken)
+                    val counts = json.readTree(pendingBefore.body())
+                    assertEquals(200, pendingBefore.statusCode())
+                    assertTrue(counts["changesAvailable"].booleanValue())
+                    var vendorId = ""
+                    for (kind in PartnerKind.entries) {
+                        val result = api("POST", "/api/partner-applications", body = mapOf(
+                            "kind" to kind.name,
+                            "details" to mapOf(
+                                "displayName" to "Fixture applicant",
+                                "businessName" to "Fixture business",
+                                "phoneNumber" to "+22890000000",
+                                "city" to "Lomé",
+                                "neighborhood" to "Tokoin",
+                                "vehicleType" to if (kind == PartnerKind.RIDER) "Moto" else null,
+                            ),
+                            "acknowledged" to true,
+                            "idempotencyKey" to UUID.randomUUID().toString(),
+                        ))
+                        assertEquals(200, result.statusCode(), result.body())
+                        if (kind == PartnerKind.VENDOR) vendorId = json.readTree(result.body())["id"].asText()
+                        expectPartnerChanges(ownerTab, kind)
+                        expectPartnerChanges(managerTab, kind)
+                    }
+                    val submitted = json.readTree(api("GET", PartnerPendingCountsPath, managerToken).body())
+                    for (kind in PartnerKind.entries) {
+                        assertEquals(counts[kind.name].intValue() + 1, submitted[kind.name].intValue())
+                    }
+                    val applicationPath = "/api/admin/web/partner-applications/$vendorId"
+                    val application = json.readTree(api("GET", applicationPath, ownerToken).body())
+                    val review = mapOf(
+                        "reason" to "Fixture application rejection",
+                        "idempotencyKey" to UUID.randomUUID().toString(),
+                        "expectedApplicationUpdatedAt" to application["updatedAt"].asText(),
+                    )
+
+                    val rejected = api("POST", "$applicationPath/reject", ownerToken, review)
+                    assertEquals(200, rejected.statusCode(), rejected.body())
+                    expectPartnerChanges(ownerTab, PartnerKind.VENDOR)
+                    expectPartnerChanges(managerTab, PartnerKind.VENDOR)
+                    val finalCounts = json.readTree(api("GET", PartnerPendingCountsPath, managerToken).body())
+                    assertEquals(counts["VENDOR"].intValue(), finalCounts["VENDOR"].intValue())
+                    assertEquals(200, api("POST", "$applicationPath/reject", ownerToken, review).statusCode())
+                    ownerTab.expectNoDelivery()
+                    managerTab.expectNoDelivery()
+                    operatorTab.expectNoDelivery()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun partnerChangesAreCoalescedAfterCommitAndStopWhenReviewerAccessIsRevoked() {
+        val manager = account(RoleCode.STAFF_MANAGER)
+        val managerId = requireNotNull(manager.id)
+        val token = adminToken(manager)
+        openBrowserSocket().use { tab ->
+            tab.connect(token)
+            tab.expect("CONNECTED")
+            tab.subscribe(AdminPartnerApplicationChangesTopic)
+            awaitSubscription(managerId, AdminPartnerApplicationChangesTopic)
+            transactions.executeWithoutResult { transaction ->
+                applications.saveAndFlush(PartnerApplicationRecord(kind = PartnerKind.VENDOR, submittedJson = "{}"))
+                tab.expectNoDelivery()
+                transaction.setRollbackOnly()
+            }
+            tab.expectNoDelivery()
+
+            transactions.executeWithoutResult {
+                applications.saveAllAndFlush(listOf(PartnerKind.VENDOR, PartnerKind.VENDOR, PartnerKind.HUB).map {
+                    PartnerApplicationRecord(kind = it, submittedJson = "{}")
+                })
+                tab.expectNoDelivery()
+            }
+            expectPartnerChanges(tab, PartnerKind.VENDOR, PartnerKind.HUB)
+            tab.expectNoDelivery()
+
+            val current = users.findById(managerId).orElseThrow()
+            current.roles.remove(RoleCode.STAFF_MANAGER)
+            current.roles.add(RoleCode.ADMIN)
+            users.saveAndFlush(current)
+            assertEquals(403, api("GET", PartnerPendingCountsPath, token).statusCode())
+            applications.saveAndFlush(PartnerApplicationRecord(kind = PartnerKind.RIDER, submittedJson = "{}"))
+            tab.expectNoDelivery()
+        }
+    }
+
     private fun notification(
         recipientUserId: String,
         family: NotificationAppFamily = NotificationAppFamily.SEQUO_ADMIN,
@@ -266,9 +382,13 @@ class AdminOperationsRealtimeHttpTest @Autowired constructor(
         archivedAt = archivedAt,
     )
 
-    private fun api(method: String, path: String, token: String? = null): HttpResponse<String> {
+    private fun api(method: String, path: String, token: String? = null, body: Any? = null): HttpResponse<String> {
         val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
-            .method(method, HttpRequest.BodyPublishers.noBody())
+        val data = if (body != null) {
+            request.header("Content-Type", "application/json")
+            HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))
+        } else HttpRequest.BodyPublishers.noBody()
+        request.method(method, data)
         if (token != null) request.header("Authorization", "Bearer $token")
         return client.send(request.build(), HttpResponse.BodyHandlers.ofString())
     }
@@ -292,6 +412,13 @@ class AdminOperationsRealtimeHttpTest @Autowired constructor(
     private fun expectInboxChange(socket: StompFixture) {
         val payload = json.readTree(socket.expect("MESSAGE").substringAfter("\n\n").removeSuffix("\u0000"))
         assertEquals(json.readTree("""{"version":1}"""), payload)
+    }
+
+    private fun expectPartnerChanges(socket: StompFixture, vararg kinds: PartnerKind) {
+        val payload = json.readTree(socket.expect("MESSAGE").substringAfter("\n\n").removeSuffix("\u0000"))
+        assertEquals(setOf("version", "kinds"), payload.fieldNames().asSequence().toSet())
+        assertEquals(1, payload["version"].intValue())
+        assertEquals(kinds.map { it.name }, payload["kinds"].map { it.asText() })
     }
 
     private fun openBrowserSocket(origin: String = AllowedOrigin): StompFixture {
@@ -367,6 +494,7 @@ class AdminOperationsRealtimeHttpTest @Autowired constructor(
     private companion object {
         const val AllowedOrigin = "https://admin.fixture.invalid"
         const val NotificationsTopic = "/user/queue/notifications"
+        const val PartnerPendingCountsPath = "/api/admin/web/partner-applications/pending-counts"
         const val UnreadCountPath = "/api/admin/web/notifications/unread-count"
         const val TestNotificationPath = "/api/admin/web/notifications/test"
     }

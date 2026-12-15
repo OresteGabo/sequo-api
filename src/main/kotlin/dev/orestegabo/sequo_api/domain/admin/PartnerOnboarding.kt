@@ -364,7 +364,9 @@ class PartnerOnboardingController(
     @GetMapping("/api/admin/web/onboarding/operations/{key}") fun operation(a: Authentication?, @PathVariable key: String) = staff(a) { mapOf("operation" to service.operation(key)) }
     @GetMapping("/api/admin/web/partner-applications") fun list(a: Authentication?, @RequestParam kind: PartnerKind, @RequestParam(defaultValue = "PENDING") state: PartnerApplicationState, @RequestParam(defaultValue = "50") limit: Int) = staff(a) { service.list(kind, state, limit) }
     @GetMapping("/api/admin/web/partner-applications/pending-counts")
-    fun pendingCounts(a: Authentication?) = staff(a) { service.pendingCounts() }
+    fun pendingCounts(a: Authentication?) = staff(a) {
+        service.pendingCounts().mapKeys { it.key.name } + ("changesAvailable" to true)
+    }
 
     @GetMapping("/api/admin/web/partner-applications/{id}") fun detail(a: Authentication?, @PathVariable id: String) = staff(a) { service.application(id) }
     @PostMapping("/api/admin/web/partner-applications/{id}/approve") fun approve(a: Authentication?, @PathVariable id: String, @RequestBody r: PartnerRegisterRequest) = staff(a) { service.approve(a!!.name, id, r) }

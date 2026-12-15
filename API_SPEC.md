@@ -139,7 +139,10 @@ Implemented current routes use `/api/admin-auth/...`; see `MOBILE_API_GUIDE.md` 
 
 `GET /api/admin/web/partner-applications/pending-counts` requires an active Owner or
 Staff manager session. It returns an object with `VENDOR`, `RIDER`, and `HUB` counts
-across the entire pending queue, including zero counts.
+across the entire pending queue, including zero counts. `changesAvailable: true`
+indicates that the reviewer can subscribe to `/topic/admin/partner-applications/changes`
+on the existing Admin connection. The signal reports only affected application kinds
+after commit. The count and application list remain HTTP reads.
 
 `POST /api/admin/web/partner-applications/{id}/reject` uses the existing review
 revision and idempotency key. For applications with an email address, the decision

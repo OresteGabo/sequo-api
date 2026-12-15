@@ -25,7 +25,9 @@ class AccountAccessPolicy(
             device.adminWebAuthenticated && device.isAuthenticationSessionActive(Instant.now())
     }
 
-    fun allows(session: UserSession): Boolean {
+    fun allows(session: UserSession): Boolean = allows(session, emptySet())
+
+    internal fun allows(session: UserSession, requiredRoles: Set<RoleCode>): Boolean {
         val sessionId = session.sessionId
         if (sessionId != null) {
             val now = Instant.now()
@@ -35,6 +37,7 @@ class AccountAccessPolicy(
         }
 
         val user = users.findById(session.userId).orElse(null) ?: return false
-        return session.authorizationVersion == user.authorizationVersion && canAuthenticate(user)
+        return session.authorizationVersion == user.authorizationVersion &&
+            (requiredRoles.isEmpty() || user.roles.any(requiredRoles::contains)) && canAuthenticate(user)
     }
 }

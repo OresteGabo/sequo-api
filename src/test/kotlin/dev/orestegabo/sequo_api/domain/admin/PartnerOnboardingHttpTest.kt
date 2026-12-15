@@ -63,6 +63,7 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
             assertEquals(200, response.statusCode())
             assertEquals("no-store", response.headers().firstValue("cache-control").orElse(null))
             val counts = tree(response)
+            assertTrue(counts.required("changesAvailable").booleanValue())
             assertEquals(before.required("RIDER").asLong() + 52, counts.required("RIDER").asLong())
             assertEquals(before.required("VENDOR").asLong() + 1, counts.required("VENDOR").asLong())
             assertEquals(before.required("HUB").asLong(), counts.required("HUB").asLong())

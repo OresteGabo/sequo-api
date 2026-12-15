@@ -148,10 +148,14 @@ class RealtimeSessionAccess(
         return message
     }
 
-    fun authorizeDelivery(message: Message<*>): Message<*>? =
-        if (SimpMessageHeaderAccessor.getMessageType(message.headers) == SimpMessageType.MESSAGE &&
-            !isAllowed(SimpMessageHeaderAccessor.getSessionId(message.headers))
-        ) null else message
+    fun authorizeDelivery(message: Message<*>): Message<*>? {
+        if (SimpMessageHeaderAccessor.getMessageType(message.headers) != SimpMessageType.MESSAGE) return message
+        val connectionId = SimpMessageHeaderAccessor.getSessionId(message.headers)
+        val allowed = if (SimpMessageHeaderAccessor.getDestination(message.headers) == AdminPartnerApplicationChangesTopic) {
+            isPartnerReviewerConnection(connectionId)
+        } else isAllowed(connectionId)
+        return message.takeIf { allowed }
+    }
 
     @EventListener
     fun disconnected(event: SessionDisconnectEvent) {
@@ -159,8 +163,14 @@ class RealtimeSessionAccess(
     }
 
     internal fun isAllowed(connectionId: String?, now: Instant = Instant.now()): Boolean =
+        isAllowed(connectionId, now, accountAccess::allows)
+
+    internal fun isPartnerReviewerConnection(connectionId: String?): Boolean =
+        isAllowed(connectionId, Instant.now()) { accountAccess.allows(it, RoleGroups.StaffManagers) }
+
+    private fun isAllowed(connectionId: String?, now: Instant, policy: (UserSession) -> Boolean): Boolean =
         connectionId?.let(sessions::get)?.session?.let { session ->
-            session.accessTokenExpiresAt?.isAfter(now) == true && accountAccess.allows(session)
+            session.accessTokenExpiresAt?.isAfter(now) == true && policy(session)
         } == true
 
     internal fun isAdminWebSession(authentication: Authentication): Boolean =
@@ -217,6 +227,9 @@ class StompSubscriptionAuthorizationInterceptor(
         if (destination == AdminNotificationChangesDestination && !sessionAccess.isAdminWebSession(authentication)) {
             throw RealtimeAuthorizationException()
         }
+        if (destination == AdminPartnerApplicationChangesTopic && !sessionAccess.isPartnerReviewerConnection(connectionId)) {
+            throw RealtimeAuthorizationException()
+        }
         sessionAccess.addSubscription(connectionId, id, destination)
         return message
     }
@@ -259,6 +272,11 @@ class RealtimeSubscriptionAuthorizationService {
                 authentication,
                 RoleGroups.AdminOnly,
                 "Admin operations changes require admin access.",
+            )
+            destination == AdminPartnerApplicationChangesTopic -> requireAnyRole(
+                authentication,
+                RoleGroups.StaffManagers,
+                "Partner application changes require reviewer access.",
             )
             destination == AdminNotificationChangesDestination -> requireAnyRole(
                 authentication,
