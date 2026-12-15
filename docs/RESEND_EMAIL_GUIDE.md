@@ -51,7 +51,7 @@ The current root-domain records are documented in [RESEND_ROOT_DOMAIN_DNS.md](RE
 
 ## Branded email design
 
-Admin codes are delivered as both styled HTML and a plain-text fallback. The email leads with the Sequo logo, a selectable code, its expiry, and short French and English instructions. The PNG logo is attached inline using a content ID. Clients that hide images can still display the SEQUO alt text and the actual code.
+Admin codes are delivered as both styled HTML and a plain-text fallback. The email follows the Admin workspace’s warm paper, charcoal header and white Sequo logo. A selectable code, its expiry, and short French and English instructions follow. The PNG logo is attached inline using a content ID. Clients that hide images can still display the SEQUO alt text and the actual code.
 
 The sign-in code comes first in the inbox preview and plain-text version. Preview visibility depends on the recipient's mail settings. Copy the code using the mail client's text selection, or choose the suggested code in Safari when available.
 
