@@ -6,21 +6,18 @@ import java.util.Base64
 
 /** Shared HTML layout and embedded artwork for Sequo's transactional mail. */
 internal object SequoEmail {
-    enum class Template(val file: String, val title: String, val preheader: String, val category: String) {
+    enum class Template(val file: String, val title: String, val preheader: String) {
         ADMIN_SIGN_IN(
             "admin-sign-in.html", "Votre code de connexion Sequo Admin",
             "Votre code de connexion à usage unique. Your one-time Sequo Admin sign-in code.",
-            "Sequo Admin",
         ),
         PARTNER_DECISION(
             "partner-decision.html", "Décision sur votre candidature",
             "Consultez la décision sur votre candidature Sequo. Read the decision on your Sequo application.",
-            "Candidatures / Applications",
         ),
         COOPERATIVE_MEMBERSHIP(
             "cooperative-membership.html", "Votre adhésion à une coopérative",
             "Votre adhésion est en attente de validation. Your cooperative membership is pending approval.",
-            "Coopératives / Cooperatives",
         ),
     }
 
@@ -45,7 +42,6 @@ internal object SequoEmail {
         return fill(layout, mapOf(
             "TITLE" to escape(template.title),
             "PREHEADER" to escape(preheader),
-            "CATEGORY" to escape(template.category),
             "CONTENT" to content,
         ))
     }

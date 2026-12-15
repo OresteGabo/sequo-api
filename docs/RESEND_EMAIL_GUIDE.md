@@ -51,13 +51,13 @@ The current root-domain records are documented in [RESEND_ROOT_DOMAIN_DNS.md](RE
 
 ## Branded email design
 
-Admin codes are delivered as both styled HTML and a plain-text fallback. The HTML uses the approved green SEQUO brand, a prominent code panel, expiry, and French/English instructions. The approved PNG logo is attached inline using a content ID; no external image host, font or tracking pixel is required. Clients that hide images can still display the SEQUO alt text and the actual code.
+Admin codes are delivered as both styled HTML and a plain-text fallback. The email leads with the Sequo logo, a selectable code, its expiry, and short French and English instructions. The PNG logo is attached inline using a content ID. Clients that hide images can still display the SEQUO alt text and the actual code.
 
 The sign-in code comes first in the inbox preview and plain-text version. Preview visibility depends on the recipient's mail settings. Copy the code using the mail client's text selection, or choose the suggested code in Safari when available.
 
 Partner application decisions and cooperative membership notices use the same Sequo layout, inline logo and French/English copy. Each keeps a plain-text fallback. Retries reuse their original saved payload regardless of template updates.
 
-Desktop and 375-pixel phone previews were visually checked, with no horizontal overflow. Browser previews do not guarantee identical rendering in every email client. Resend's own HTML preview does not display inline attachments; this is a dashboard limitation, not evidence that the logo is missing from the sent message. See [Resend's inline-image documentation](https://resend.com/docs/dashboard/emails/embed-inline-images).
+The three templates were checked in Chrome and WebKit at 720, 375 and 320 pixels. Check the email in the receiving mail client for an inbox rendering. Resend's HTML preview omits the attached logo. [Resend's inline-image documentation](https://resend.com/docs/dashboard/emails/embed-inline-images)
 
 Synthetic previews (sample code only): [desktop](branding/email/desktop-preview.png), [phone](branding/email/mobile-preview.png), [standalone HTML](branding/email/preview.html).
 
