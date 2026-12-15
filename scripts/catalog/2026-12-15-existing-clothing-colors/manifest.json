@@ -1,0 +1,268 @@
+{
+  "products": [
+    {
+      "productId": "demo-v1-mode-01",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-01-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-01-indigo.jpg",
+          "sha256": "7ef261413ba7f5ec2e4755be313b4b26f639a2df8e52761d1437644ceb40972f"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-01-sable.jpg",
+          "sha256": "a0531fbccf5b66d79ca9bff66154be58000a2e0499fe9fa56d9aa1e07795ab98"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-01-corail.jpg",
+          "sha256": "719ce2482bf375ca667bbbed67004bd7673b69b143f2d2da32e144e85a48b8df"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-02",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-02-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-02-indigo.jpg",
+          "sha256": "48ca0d0a1f5baf5e66436f3688764d543df45ba624e2685fdf119b74430d3a5f"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-02-sable.jpg",
+          "sha256": "def578180d5867a83cc3ef0c1b578d71bde5807e0557633281dd335e8b8a4629"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-02-corail.jpg",
+          "sha256": "9e391c0025b2a762f6dabcc5d4667c57a36eefab83e2c58bdca4103e61a99659"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-03",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-03-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-03-indigo.jpg",
+          "sha256": "69158d5242332c9afbef66d6ce49594a24ab1d1e8e1f44b062982f4634ebe59c"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-03-sable.jpg",
+          "sha256": "ac1a21c8faa746409861553d4158138e23287edaf682585aabdd9e704c57204f"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-03-corail.jpg",
+          "sha256": "2e7271f16f99fb75414c02ca414f3282515b9ed29414b055fcf2d68b43ad85c2"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-04",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-04-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-04-indigo.jpg",
+          "sha256": "17dcba8c5c97950e3fb1336cf37c66e3ab69672a106fa62971968048a5ebb6b0"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-04-sable.jpg",
+          "sha256": "417e4f8debd3a0b01ebdd562939adcc0da445d72b36a8f8e4fb9dc40c2814d17"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-04-corail.jpg",
+          "sha256": "4a19fe267bb7eb2fcd0f12305e91b5e4d04c51e84714592292c69643d5c9badd"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-05",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-05-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-05-indigo.jpg",
+          "sha256": "3a7dad574e5ec6a0dae565f70a3cb54ea2b645394e620701544682b789144936"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-05-sable.jpg",
+          "sha256": "59a277e15cb3e84a55e5349bab1bbaa0c24891b504f16d22bd28a29b7cb73728"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-05-corail.jpg",
+          "sha256": "34c51570afe91fa1156b4d1ce36ff8235b06ca41c4e09b2bc7be6a4bb7962a19"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-06",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-06-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-06-indigo.jpg",
+          "sha256": "763612eaa7cfb25353ba0ac411eb20e6fc326fbd9f986fe88fc671ca971ff790"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-06-sable.jpg",
+          "sha256": "3f426788a8a02bde5fb97830092f2cd0ba85cec69a4016b5cfb0de4f9b314e1f"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-06-corail.jpg",
+          "sha256": "4e591de662181e26e0f1b6219b95d98b0c88740d7b121ea144ec3d5fa0d05262"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-07",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-07-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-07-indigo.jpg",
+          "sha256": "62cccb171acb1456fe1a0caa603602e3dd57d57bbf7188d30c72660fb5c560a1"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-07-sable.jpg",
+          "sha256": "1a375e58cae1edbc717684f1256636bf3835b4a2b4dc8d8dfc001460e8cd0c8c"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-07-corail.jpg",
+          "sha256": "c3ec9a7e888403ef8c3c4a2fa342fe3a37802906403c8e868d18e492ef141735"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-08",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-08-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-08-indigo.jpg",
+          "sha256": "1d51e40fa422337472fc8bebaf0f48d380a952406a1e3575bbab0cb6c6964362"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-08-sable.jpg",
+          "sha256": "5bea9c73402ab312920718d2277db8874bebae6427dc97f771616154f5b733db"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-08-corail.jpg",
+          "sha256": "40d3676be622a52a15316d9820d0cc732af97902671e20b9911efc9d10567a57"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-09",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-09-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-09-indigo.jpg",
+          "sha256": "6d1e79790cac9a2e82f025adc5e520b15dd35afa0e616fb36420218e28e98fba"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-09-sable.jpg",
+          "sha256": "1151808a40441506d7e891292d0f7d6c385e5c198c5ae9d120c67ab6c9b4a59f"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-09-corail.jpg",
+          "sha256": "a3152d204003d1535b88321325e51cbf8428b9b5da52f61843937d753f939667"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-10",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-10-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-10-indigo.jpg",
+          "sha256": "165128dc9f270525768338d269c05f721db3e40effffdb662b16f9380cd9a445"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-10-sable.jpg",
+          "sha256": "4d10228c3c3fea841f9754f902aa43723436b30d9d78cc60292fddb7f2df0316"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-10-corail.jpg",
+          "sha256": "bcac36f1f5a558d499a0f6ce123fe68cebf32ce8815de9a8c2781abf5cc8c2ee"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-11",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-11-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-11-indigo.jpg",
+          "sha256": "543e1de33b29bdcf98e6d237aef341ddd0dd62ec5030510a34637b5e1dce2033"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-11-sable.jpg",
+          "sha256": "b7f5a549f6f0688be108b577e88f5dd89eee402fe7b9223a61884faeb260e2f5"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-11-corail.jpg",
+          "sha256": "7f4a7bd2248c153f8114168d9456f07838d7b0d12b1089607f0d4d19ec0a34d2"
+        }
+      ]
+    },
+    {
+      "productId": "demo-v1-mode-12",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-12-20261208.jpg",
+      "views": [
+        {
+          "color": "Indigo",
+          "file": "demo-v1-mode-12-indigo.jpg",
+          "sha256": "99aea4e79965d9af6fc2927cdf4205da00aa407c44bd44ab4cb5a19404955984"
+        },
+        {
+          "color": "Sable",
+          "file": "demo-v1-mode-12-sable.jpg",
+          "sha256": "f92252b6aaaf46a92d6d90988d141c72a1b2b61dbfe94bb39c103779915f01a5"
+        },
+        {
+          "color": "Corail",
+          "file": "demo-v1-mode-12-corail.jpg",
+          "sha256": "3ca44cf42b259d1406f9c2c245882fea93e5e872a490cb529b187da508d8b5bc"
+        }
+      ]
+    }
+  ]
+}
