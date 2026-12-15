@@ -29,13 +29,14 @@ class PartnerRejectionEmailTest {
     }
 
     @Test
-    fun messageContainsReviewedReasonAsPlainTextAndNoInternalReviewerFields() {
+    fun messageShowsTheReviewedReasonInTextAndEscapedHtmlWithoutInternalFields() {
         val json = ObjectMapper()
         val operation = PartnerOnboardingOperation(
             id = "fixture-rejection", actorUserId = "internal-reviewer", applicationId = "internal-application",
             kind = PartnerKind.HUB, action = "REJECT", userId = null, entityId = null,
             detailsJson = json.writeValueAsString(PartnerDetails(email = "Original@fixture.invalid", phoneNumber = "+22890123458")),
-            reason = "La zone indiquée n’est pas encore desservie. <Motif>", idempotencyKey = "private-retry", intentHash = "private-intent",
+            reason = "La zone indiquée n’est pas encore desservie. <Motif> & adresse\nVérifiez votre dossier.",
+            idempotencyKey = "private-retry", intentHash = "private-intent",
         )
         val sends = mutableListOf<String>()
         val mailer = PartnerRejectionMailer(true, "fixture-key", "partners@fixture.invalid",
@@ -44,7 +45,14 @@ class PartnerRejectionEmailTest {
         val message = json.readTree(payload)
         assertEquals("original@fixture.invalid", message["to"].single().asText())
         assertTrue(message["text"].asText().contains(operation.reason))
-        assertFalse(message.has("html"))
+        val html = message["html"].asText()
+        assertTrue(html.contains("Votre candidature n’a pas été retenue"))
+        assertTrue(html.contains("Your application to become a SEQUO partner was declined."))
+        assertTrue(html.contains("&lt;Motif&gt; &amp; adresse<br>Vérifiez votre dossier."))
+        assertFalse(html.contains("<Motif>"))
+        assertFalse(html.contains("{{REASON}}"))
+        assertTrue(html.contains("src=\"cid:sequo-logo\""))
+        assertEquals("sequo-logo", message["attachments"].single()["content_id"].asText())
         assertFalse(listOf("internal-reviewer", "internal-application", "private-retry", "+22890123458").any { payload.contains(it) })
 
         assertTrue(mailer.send(ClaimedPartnerRejectionEmail(operation.id, "synthetic-lease", payload)))

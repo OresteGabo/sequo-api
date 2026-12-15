@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.AdminEmailTransport
+import dev.orestegabo.sequo_api.domain.notification.SequoEmail
 import dev.orestegabo.sequo_api.domain.operations.ScheduledJob
 import jakarta.annotation.PreDestroy
 import jakarta.persistence.Column
@@ -171,6 +172,8 @@ class PartnerRejectionMailer(
             "from" to "SEQUO <${ApiInputPolicy.normalizedIdentityEmail(from)}>",
             "to" to listOf(ApiInputPolicy.normalizedIdentityEmail(recipient)),
             "subject" to "SEQUO — Décision sur votre candidature / Application decision",
+            "html" to SequoEmail.html(SequoEmail.Template.PARTNER_DECISION, mapOf("REASON" to operation.reason)),
+            "attachments" to SequoEmail.attachments(),
             "text" to "Bonjour,\n\nAprès examen, votre candidature de partenaire SEQUO n’a pas été retenue.\n" +
                 "After review, your SEQUO partner application was declined.\n\n" +
                 "Motif / Reason:\n${operation.reason}\n\nL’équipe SEQUO / The SEQUO team",

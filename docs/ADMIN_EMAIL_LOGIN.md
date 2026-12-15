@@ -4,7 +4,7 @@ Owner guide to costs, quotas, billing behavior and sign-in: [RESEND_EMAIL_GUIDE.
 
 ## Implemented behavior
 
-The existing admin code flow now has an opt-in Resend HTTPS transport. No email SDK/dependency or database migration was added. The sender uses a fixed HTTPS endpoint, disallows redirects, sets 5-second connect and 10-second request timeouts, checks provider acknowledgement, and supplies an opaque stable per-code idempotency key. Codes, credentials and provider response bodies are not logged or returned to clients. A bilingual plain-text email includes the code, expiry and unsolicited-request warning.
+The existing admin code flow now has an opt-in Resend HTTPS transport. No email SDK/dependency or database migration was added. The sender uses a fixed HTTPS endpoint, disallows redirects, sets 5-second connect and 10-second request timeouts, checks provider acknowledgement, and supplies an opaque stable per-code idempotency key. Codes, credentials and provider response bodies are not logged or returned to clients. Both the bilingual HTML email and its plain-text fallback include the code, expiry and unsolicited-request warning.
 
 When delivery is disabled, all addresses receive the same HTTP 503 `admin_email_unavailable`. With delivery enabled, unknown, inactive and non-admin accounts keep the generic request response and receive no email. Provider rejection records a sanitized audit event, saves no new usable code and keeps the same generic response to avoid disclosing account eligibility. Only hashes are stored. Verification checks the current active account and admin role, expiry and code, and locks the code row so concurrent requests cannot consume it twice. Existing device-bound sessions, rate limits and role checks remain.
 

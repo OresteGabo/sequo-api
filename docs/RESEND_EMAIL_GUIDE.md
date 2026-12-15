@@ -53,6 +53,8 @@ The current root-domain records are documented in [RESEND_ROOT_DOMAIN_DNS.md](RE
 
 Admin codes are delivered as both styled HTML and a plain-text fallback. The HTML uses the approved green SEQUO brand, a prominent code panel, expiry, and French/English instructions. The approved PNG logo is attached inline using a content ID; no external image host, font or tracking pixel is required. Clients that hide images can still display the SEQUO alt text and the actual code.
 
+Partner application decisions and cooperative membership notices use the same Sequo layout, inline logo and French/English copy. Each keeps a plain-text fallback. Retries reuse their original saved payload regardless of template updates.
+
 Desktop and 375-pixel phone previews were visually checked, with no horizontal overflow. Browser previews do not guarantee identical rendering in every email client. Resend's own HTML preview does not display inline attachments; this is a dashboard limitation, not evidence that the logo is missing from the sent message. See [Resend's inline-image documentation](https://resend.com/docs/dashboard/emails/embed-inline-images).
 
 Synthetic previews (sample code only): [desktop](branding/email/desktop-preview.png), [phone](branding/email/mobile-preview.png), [standalone HTML](branding/email/preview.html).

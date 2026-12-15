@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.auth
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.domain.notification.SequoEmail
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import java.security.MessageDigest
@@ -42,15 +43,12 @@ class ResendAdminEmailCodeSender(
     override fun send(email: String, code: String, expiresAt: Instant) {
         checkAvailability()
         val recipient = ApiInputPolicy.normalizedIdentityEmail(email)
-        require(code.matches(Regex("[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{3}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{3}"))) {
-            "Invalid admin sign-in code format."
-        }
         val payload = json.writeValueAsString(mapOf(
             "from" to "SEQUO Admin <${ApiInputPolicy.normalizedIdentityEmail(from)}>",
             "to" to listOf(recipient),
             "subject" to "SEQUO Admin — Code de connexion / Sign-in code",
             "html" to AdminSignInEmail.html(code, expiresAt),
-            "attachments" to AdminSignInEmail.attachments(),
+            "attachments" to SequoEmail.attachments(),
             "text" to "Votre code de connexion SEQUO Admin / Your SEQUO Admin sign-in code:\n\n$code\n\n" +
                 "Expire à / Expires at: $expiresAt (UTC).\n" +
                 "Ce code est à usage unique. Ne le partagez pas. / This code is single-use. Do not share it.\n" +

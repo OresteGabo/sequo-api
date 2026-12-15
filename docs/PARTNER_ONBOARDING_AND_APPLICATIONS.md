@@ -69,7 +69,7 @@ or rejection serialize through the existing access-administration mutex and the
 application lock. One terminal decision wins; a stale decision returns HTTP 409.
 An already reviewed application cannot be silently reopened.
 
-A newly declined application with an email queues one plain-text message to the
+A newly declined application with an email queues one branded message with a plain-text fallback to the
 original submitted address. The message includes the reviewer’s decline reason,
 so enter language intended for the applicant. Phone-only applications can still
 be declined. Submission, approval and direct registration do not queue this email.
