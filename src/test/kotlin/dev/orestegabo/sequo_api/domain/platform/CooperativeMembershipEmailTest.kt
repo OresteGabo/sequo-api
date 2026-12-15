@@ -123,7 +123,17 @@ class CooperativeMembershipEmailTest @Autowired constructor(
         assertTrue(message["text"].asText().contains("Tokoin Market"))
         assertTrue(message["text"].asText().contains("Les commandes groupées nécessitent son approbation."))
         assertTrue(message["text"].asText().contains("Grouped orders require SEQUO approval."))
-        assertFalse(message.has("html"))
+        val html = message["html"].asText()
+        assertTrue(html.contains("Tokoin Market"))
+        assertTrue(html.contains("Primary shop"))
+        assertTrue(html.contains(cooperative.code))
+        assertTrue(html.contains("Grouped orders require SEQUO approval."))
+        assertTrue(html.contains("lang=\"en\""))
+        assertTrue(html.contains("src=\"cid:sequo-logo\""))
+        assertFalse(html.contains("src=\"http"))
+        val logo = message["attachments"].single()
+        assertEquals("sequo-logo", logo["content_id"].asText())
+        assertEquals("image/png", logo["content_type"].asText())
         val states = emails.findAll().associateBy { it.membershipId }
         for (member in added.members) {
             val email = states.getValue(member.id)
@@ -135,6 +145,30 @@ class CooperativeMembershipEmailTest @Autowired constructor(
         worker.deliverReady { now.plus(Duration.ofHours(1)) }
         assertEquals(3, sends.size)
         verifyNoInteractions(productionTransport)
+    }
+
+    @Test
+    fun namesAreRenderedAsTextInBothEmailFormats() {
+        val mailer = CooperativeMembershipMailer(true, "fixture-key", "partners@fixture.invalid") { _, _, _ ->
+            error("Preparing a message must not send email")
+        }
+        val cooperative = MerchantCooperativeRecord(
+            id = "coop-fixture",
+            code = "COOP-123",
+            name = "Tokoin <Market>",
+            city = "Lomé",
+            status = CooperativeApprovalStatus.PENDING_REVIEW,
+        )
+        val merchantName = "Shop <One> & {{CODE}}"
+        val message = ObjectMapper().readTree(mailer.prepare(cooperative, merchantName, "owner@fixture.invalid"))
+        val html = message["html"].asText()
+        assertTrue(html.contains("Shop &lt;One&gt; &amp; {{CODE}}"))
+        assertTrue(html.contains("Tokoin &lt;Market&gt;"))
+        assertTrue(html.contains("Code COOP-123"))
+        assertFalse(html.contains("<One>"))
+        assertFalse(html.contains("<Market>"))
+        assertTrue(message["text"].asText().contains(merchantName))
+        assertTrue(message["text"].asText().contains(cooperative.name))
     }
 
     @Test

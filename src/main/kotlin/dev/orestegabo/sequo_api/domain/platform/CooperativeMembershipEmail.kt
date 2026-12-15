@@ -9,6 +9,7 @@ import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
 import dev.orestegabo.sequo_api.domain.auth.AdminEmailTransport
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
+import dev.orestegabo.sequo_api.domain.notification.SequoEmail
 import dev.orestegabo.sequo_api.domain.operations.ScheduledJob
 import jakarta.annotation.PreDestroy
 import jakarta.persistence.Column
@@ -173,6 +174,12 @@ class CooperativeMembershipMailer(
             "from" to "SEQUO <${ApiInputPolicy.normalizedIdentityEmail(from)}>",
             "to" to listOf(recipient),
             "subject" to "SEQUO — Adhésion à une coopérative / Cooperative membership",
+            "html" to SequoEmail.html(SequoEmail.Template.COOPERATIVE_MEMBERSHIP, mapOf(
+                "MERCHANT" to merchantName,
+                "COOPERATIVE" to cooperative.name,
+                "CODE" to cooperative.code,
+            )),
+            "attachments" to SequoEmail.attachments(),
             "text" to """
                 Bonjour,
 
