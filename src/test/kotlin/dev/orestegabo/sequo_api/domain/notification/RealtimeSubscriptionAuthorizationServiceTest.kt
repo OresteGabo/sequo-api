@@ -1,8 +1,10 @@
 package dev.orestegabo.sequo_api.domain.notification
 
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.toGrantedAuthority
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
@@ -38,6 +40,14 @@ class RealtimeSubscriptionAuthorizationServiceTest {
         assertTrue(service.authorize(auth("support-1", RoleCode.SUPPORT_AGENT), "/topic/admin/operations").allowed)
         assertTrue(service.authorize(auth("admin-1", RoleCode.ADMIN), "/topic/admin/operations").allowed)
         assertFalse(service.authorize(auth("customer-1", RoleCode.CUSTOMER), "/topic/admin/operations").allowed)
+    }
+
+    @Test
+    fun operationsChangesUseTheAdminReadBoundary() {
+        RoleCode.entries.forEach { role ->
+            assertEquals(role in RoleGroups.AdminOnly, service.authorize(auth("fixture", role), AdminOperationsChangesTopic).allowed)
+        }
+        assertFalse(service.authorize(null, AdminOperationsChangesTopic).allowed)
     }
 
     @Test

@@ -46,6 +46,18 @@ class RealtimeSessionAccessTest {
     }
 
     @Test
+    fun rejectedFramesDoNotRetainTheBearerHeader() {
+        val rejectedConnect = frame(StompCommand.CONNECT, "invalid-fixture-token")
+        assertFailsWith<RealtimeAuthenticationException> { access.preSend(rejectedConnect, channel) }
+        assertNull(StompHeaderAccessor.wrap(rejectedConnect).getFirstNativeHeader("Authorization"))
+
+        connectFixture()
+        val rejectedSend = frame(StompCommand.SEND, "fixture-token", destination = AdminOperationsChangesTopic)
+        assertFailsWith<RealtimeAuthorizationException> { access.preSend(rejectedSend, channel) }
+        assertNull(StompHeaderAccessor.wrap(rejectedSend).getFirstNativeHeader("Authorization"))
+    }
+
+    @Test
     fun connectedSessionsHonorJwtExpiryAndStopDeliveringAfterRevocation() {
         val session = connectFixture()
         val expiry = requireNotNull(session.accessTokenExpiresAt)

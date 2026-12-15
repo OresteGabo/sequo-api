@@ -4,6 +4,7 @@ import dev.orestegabo.sequo_api.domain.auth.JwtService
 import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
 import dev.orestegabo.sequo_api.domain.auth.JwtAuthenticationDetails
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.UserSession
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.auth.toGrantedAuthority
@@ -76,7 +77,8 @@ internal class RealtimeClientErrorHandler : StompSubProtocolErrorHandler() {
     override fun handleClientMessageProcessingError(clientMessage: Message<ByteArray>?, ex: Throwable): Message<ByteArray> {
         val receipt = clientMessage?.let { StompHeaderAccessor.wrap(it).receipt }
         val requestId = UUID.randomUUID().toString()
-        logger.warn("Realtime request failed requestId={}", requestId, ex)
+        // Messaging exceptions can retain the inbound frame, including a CONNECT bearer token.
+        logger.warn("Realtime request failed requestId={} errorType={}", requestId, (ex.cause ?: ex).javaClass.simpleName)
         return errorFrame(receipt, requestId)
     }
 
@@ -105,6 +107,10 @@ class RealtimeSessionAccess(
 
     override fun preSend(message: Message<*>, channel: MessageChannel): Message<*>? {
         val accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor::class.java) ?: return message
+        val rawHeader = accessor.getFirstNativeHeader("Authorization") ?: accessor.getFirstNativeHeader("authorization")
+        // The channel may log a rejected frame. Remove credentials before validation or forwarding.
+        accessor.toNativeHeaderMap().keys.filter { it.equals("Authorization", ignoreCase = true) }
+            .forEach(accessor::removeNativeHeader)
         if (accessor.command != StompCommand.CONNECT) {
             if (accessor.command in ProtectedCommands && !isAllowed(accessor.sessionId)) {
                 throw RealtimeAuthenticationException()
@@ -114,10 +120,7 @@ class RealtimeSessionAccess(
             return message
         }
 
-        val rawHeader = accessor.getFirstNativeHeader("Authorization")
-            ?: accessor.getFirstNativeHeader("authorization")
-            ?: throw RealtimeAuthenticationException()
-        if (!rawHeader.startsWith("Bearer ")) {
+        if (rawHeader == null || !rawHeader.startsWith("Bearer ")) {
             throw RealtimeAuthenticationException()
         }
 
@@ -243,8 +246,13 @@ class RealtimeSubscriptionAuthorizationService {
             )
             destination == "/topic/admin/operations" -> requireAnyRole(
                 authentication,
-                dev.orestegabo.sequo_api.domain.auth.RoleGroups.AdminReaders,
+                RoleGroups.AdminReaders,
                 "Admin operations topic requires support or admin role.",
+            )
+            destination == AdminOperationsChangesTopic -> requireAnyRole(
+                authentication,
+                RoleGroups.AdminOnly,
+                "Admin operations changes require admin access.",
             )
             else -> deny("Realtime destination is not allowed.")
         }

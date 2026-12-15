@@ -133,6 +133,7 @@ STOMP subscription authorization must be as strict as REST API authorization.
 | `/topic/bargaining/{sessionId}` | Customer participant, merchant participant, support/admin. |
 | `/topic/relay/{relayPointId}/parcels` | Relay partner scoped to relay point, support/admin. |
 | `/topic/admin/operations` | Admin/support only. |
+| `/topic/admin/operations/changes` | Authenticated `ADMIN`, `STAFF_MANAGER`, or `SUPER_ADMIN`, matching the Admin web reads. |
 | `/app/*` send endpoints | Authenticated and role-authorized; server validates every command. |
 
 Important: topic names can expose identifiers. Use public operational IDs, not internal UUIDs, when possible. Even with opaque IDs, always authorize subscription.
@@ -160,6 +161,7 @@ Important: topic names can expose identifiers. Use public operational IDs, not i
 | `/topic/rider-radar/{zone}` | Live rider radar/offer feed. | Avoid leaking addresses before mission acceptance. |
 | `/topic/relay/{relayPointId}/parcels` | Relay parcel state. | Relay-scoped. |
 | `/topic/admin/operations` | Admin live operations board. | Aggregated metrics and incidents. |
+| `/topic/admin/operations/changes` | Admin workspace refresh hints. | Only affected workspace areas. |
 | `/topic/admin/settlements` | Finance/admin settlement updates. | Financial role required. |
 
 ### Client Commands
@@ -289,6 +291,8 @@ Do not include full customer address or phone number before the rider accepts an
 
 WebSocket is not durable by itself. The backend must persist important messages.
 
+For Admin workspace refresh hints, follow the [Admin reconnect flow](#delivery-and-reconnect) and recover through the existing Admin web reads.
+
 Client reconnect flow:
 
 1. Refresh access token if needed.
@@ -371,14 +375,30 @@ Radar dispatch rules:
 
 ## Admin Operations Realtime
 
-Admin dashboards can subscribe to aggregated topics:
+### Contract
 
-- `/topic/admin/operations`
-- `/topic/admin/delivery-capacity`
-- `/topic/admin/relay-delays`
-- `/topic/admin/settlements`
+The API exposes `/topic/admin/operations/changes` for the Sequo Admin browser integration. The browser upgrades at `/ws` from an origin configured in `CORS_ALLOWED_ORIGINS`, then sends its bearer token in the STOMP `CONNECT` authorization header. Wait for `CONNECTED` with a bounded timeout before subscribing. The subscription requires one of `ADMIN`, `STAFF_MANAGER`, or `SUPER_ADMIN`, the roles allowed to read the affected Admin web records.
 
-Admin payloads should be aggregated by default. Detailed PII requires explicit REST fetch with admin audit.
+```json
+{ "version": 1, "areas": ["ORDERS", "DELIVERIES", "LOCKERS", "DASHBOARD"] }
+```
+
+The `areas` array contains a nonempty set of the affected areas. Each hint contains only the version and those area names. The API aggregates changes during each database transaction and publishes one hint after a successful commit. Rolled-back transactions produce no hint.
+
+| Area | Writes that can affect it | Existing Admin reads |
+| --- | --- | --- |
+| `ORDERS` | Order, line, history, and merchant suborder writes from checkout completion, merchant preparation and cancellation, and delivery or return workflows that update the order. | `/api/admin/web/orders` and `/api/admin/web/orders/{orderId}`. |
+| `DELIVERIES` | Order, merchant suborder, mission, consolidation manifest, relay parcel, and relay site writes. Covers creation, assignment, pickup, handoff, completion, expiry, problem resolution, and site details shown in the journey. | `/api/delivery/missions`, `/api/delivery/missions/{missionId}`, and `/api/admin/web/deliveries`. |
+| `LOCKERS` | Relay site, grid, locker, and parcel writes. Covers setup, pauses, repair, deposits, pickups, and seller returns, including occupancy changes recorded through the hub and rider apps. | `/api/admin/web/relay-sites`, `/api/admin/web/relay-sites/{id}/setup`, and `/api/admin/web/relay`. |
+| `DASHBOARD` | Order, merchant suborder, mission, relay parcel, rider availability, return request, merchant payout accrual, and payment webhook event writes. Covers changes made by dispatch, delayed parcel, and settlement jobs. | `/api/admin/web/overview` and `/api/admin/monitoring/operations`. |
+
+### Delivery and reconnect
+
+Hibernate observes managed writes to the mapped records through the API, including dirty checking on records changed by workers. Direct database edits and values that change solely with the clock are outside that observation. Changes limited to dispatch diagnostics or the notification outbox are outside this topic's scope. HTTP remains the source of truth for reads and mutations.
+
+The [documented VPS deployment](DEPLOYMENT.md) uses the [production Compose file](docker-compose.yml). A read-only Docker check on December 15, 2026 confirmed one running `api` container. Spring’s in-memory broker sends hints to clients connected to that instance. Delivery is best effort. Subscribe and reload the active data on connect and reconnect to catch up on missed hints. While connected, coalesce hints and refresh the affected data in the background. [Spring simple broker](https://docs.spring.io/spring-framework/reference/web/websocket/stomp/handle-simple-broker.html)
+
+With multiple API instances, a commit can happen on a different instance from the browser’s connection. Cross-instance delivery requires shared event distribution, such as a STOMP broker relay. [Spring external broker](https://docs.spring.io/spring-framework/reference/web/websocket/stomp/handle-broker-relay.html)
 
 ## Security Checklist
 
