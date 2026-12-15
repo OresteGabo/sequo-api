@@ -123,7 +123,7 @@ class DevelopmentAdminSessionService(
         val deviceId = ApiInputPolicy.requiredIdentifier(request.deviceId ?: "", "deviceId")
         val user = users.lockCheckoutOwner(policy.settings.userId) ?: return null
         if (!user.active || !user.status.canAuthenticate() || user.roles.none { it in RoleGroups.AdminOnly }) return null
-        val tokens = authService.issueTokensForExistingUser(requireNotNull(user.id), user.provider, DeviceBinding(
+        val tokens = authService.issueAdminWebTokensForExistingUser(requireNotNull(user.id), user.provider, DeviceBinding(
             deviceId = deviceId,
             appSource = AppSource.SEQUO_ADMIN,
             fcmToken = null,

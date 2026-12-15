@@ -72,6 +72,7 @@ class DevelopmentAdminSessionHttpTest @Autowired constructor(
         assertEquals(fixtureId, session.userId)
         assertEquals(setOf(RoleCode.ADMIN), session.roles)
         assertEquals(AppSource.SEQUO_ADMIN, devices.findByDeviceId("local-browser")?.appSource)
+        assertTrue(requireNotNull(devices.findByDeviceId("local-browser")).adminWebAuthenticated)
         assertEquals(200, send("GET", "/api/admin/web/overview", token = access).statusCode())
         val customer = jwt.generateAccessToken(UserSession("other-customer", null, AuthProvider.EMAIL, setOf(RoleCode.CUSTOMER)))
         assertEquals(403, send("GET", "/api/admin/web/overview", token = customer).statusCode())

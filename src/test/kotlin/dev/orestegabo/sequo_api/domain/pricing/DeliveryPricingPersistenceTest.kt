@@ -45,8 +45,15 @@ class DeliveryPricingPersistenceTest @Autowired constructor(
         val now = Instant.parse("2026-10-01T00:00:00Z")
         repository.save(DeliveryPricingSettingsRecord("effective-fixture", "LOCAL_FIXTURE_ONLY", 400, 100, 5, true, now.minusSeconds(1)))
         repository.save(DeliveryPricingSettingsRecord("future-fixture", "LOCAL_FIXTURE_ONLY", 900, 300, 1, true, now.plusSeconds(1)))
+        repository.save(DeliveryPricingSettingsRecord("ignored-inactive", "LOCAL_FIXTURE_ONLY", 800, 300, 1, false, now.plusMillis(100)))
+        repository.save(DeliveryPricingSettingsRecord("later-future", "LOCAL_FIXTURE_ONLY", 900, 300, 1, true, now.plusSeconds(9)))
         val fixed = DeliveryPricingService(repository, Clock.fixed(now, ZoneOffset.UTC))
         assertEquals("effective-fixture", fixed.effectiveRecord()?.id)
         assertEquals(400, fixed.calculate(DeliveryPricingInput(1.0)).finalDeliveryFeeCfa)
+        assertEquals("effective-fixture", fixed.schedule().effective?.id)
+        assertEquals(now.plusSeconds(1), fixed.schedule().nextEffectiveAt)
+        val atActivation = DeliveryPricingService(repository, Clock.fixed(now.plusSeconds(1), ZoneOffset.UTC)).schedule()
+        assertEquals("future-fixture", atActivation.effective?.id)
+        assertEquals(now.plusSeconds(9), atActivation.nextEffectiveAt)
     }
 }

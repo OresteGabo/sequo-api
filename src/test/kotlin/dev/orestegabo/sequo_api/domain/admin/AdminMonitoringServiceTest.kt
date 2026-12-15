@@ -81,6 +81,7 @@ class AdminMonitoringServiceTest @Autowired constructor(
         assertAll(
             { assertEquals(4, queues.returnsAwaitingHandoff) },
             { assertEquals(1, queues.returnsAwaitingInspection) },
+            { assertEquals(1, service.awaitingReturnInspectionCount()) },
             { assertEquals(1, queues.returnsWaitingRelayAction) },
             { assertEquals(1, queues.returnsWaitingSequoCollection) },
         )

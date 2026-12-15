@@ -14,7 +14,9 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.context.event.EventListener
 import org.springframework.messaging.Message
@@ -28,6 +30,8 @@ import org.springframework.messaging.simp.stomp.StompHeaderAccessor
 import org.springframework.messaging.support.ChannelInterceptor
 import org.springframework.messaging.support.MessageHeaderAccessor
 import org.springframework.messaging.support.MessageBuilder
+import org.springframework.scheduling.TaskScheduler
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
 import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Component
@@ -41,6 +45,7 @@ import org.springframework.web.socket.messaging.StompSubProtocolErrorHandler
 @EnableWebSocketMessageBroker
 class RealtimeWebSocketConfig(
     private val sessionAccess: RealtimeSessionAccess,
+    @Qualifier("stompHeartbeatScheduler") private val heartbeatScheduler: TaskScheduler,
     @Value("\${sequo.security.cors.allowed-origins:}") private val corsAllowedOrigins: List<String>,
 ) : WebSocketMessageBrokerConfigurer {
     override fun registerStompEndpoints(registry: StompEndpointRegistry) {
@@ -54,6 +59,8 @@ class RealtimeWebSocketConfig(
         registry.setApplicationDestinationPrefixes("/app")
         registry.setUserDestinationPrefix("/user")
         registry.enableSimpleBroker("/topic", "/queue")
+            .setTaskScheduler(heartbeatScheduler)
+            .setHeartbeatValue(longArrayOf(15_000, 15_000))
     }
 
     override fun configureClientInboundChannel(registration: ChannelRegistration) {
@@ -68,6 +75,16 @@ class RealtimeWebSocketConfig(
             override fun preSend(message: Message<*>, channel: MessageChannel): Message<*>? =
                 sessionAccess.authorizeDelivery(message)
         })
+    }
+}
+
+@Configuration(proxyBeanMethods = false)
+class RealtimeHeartbeatConfiguration {
+    @Bean(defaultCandidate = false)
+    fun stompHeartbeatScheduler() = ThreadPoolTaskScheduler().apply {
+        poolSize = 1
+        setThreadNamePrefix("stomp-heartbeat-")
+        setRemoveOnCancelPolicy(true)
     }
 }
 
@@ -139,10 +156,13 @@ class RealtimeSessionAccess(
             merchantScopeIds = session.merchantScopeIds,
             authorizationVersion = session.authorizationVersion,
         )
-        val appFamily = accessor.getFirstNativeHeader(WebSocketPresenceEventListener.NotificationAppFamilyHeader)
+        val requestedFamily = accessor.getFirstNativeHeader(WebSocketPresenceEventListener.NotificationAppFamilyHeader)
             ?.let(::parseAppFamily)
-            ?: NotificationAppFamily.SEQUO_CUSTOMER
-        if (sessions.putIfAbsent(connectionId, Connection(session)) != null) throw RealtimeAuthenticationException()
+        val verifiedAdminWeb = session.roles.any { it in RoleGroups.AdminOnly } && accountAccess.isAdminWebSession(authentication)
+        val appFamily = if (verifiedAdminWeb) {
+            NotificationAppFamily.SEQUO_ADMIN
+        } else requestedFamily?.takeUnless { it == NotificationAppFamily.SEQUO_ADMIN } ?: NotificationAppFamily.SEQUO_CUSTOMER
+        if (sessions.putIfAbsent(connectionId, Connection(session, verifiedAdminWeb)) != null) throw RealtimeAuthenticationException()
         accessor.sessionAttributes?.put(WebSocketPresenceEventListener.NotificationAppFamilyAttribute, appFamily)
         accessor.user = authentication
         return message
@@ -151,9 +171,11 @@ class RealtimeSessionAccess(
     fun authorizeDelivery(message: Message<*>): Message<*>? {
         if (SimpMessageHeaderAccessor.getMessageType(message.headers) != SimpMessageType.MESSAGE) return message
         val connectionId = SimpMessageHeaderAccessor.getSessionId(message.headers)
-        val allowed = if (SimpMessageHeaderAccessor.getDestination(message.headers) == AdminPartnerApplicationChangesTopic) {
-            isPartnerReviewerConnection(connectionId)
-        } else isAllowed(connectionId)
+        val allowed = when (SimpMessageHeaderAccessor.getDestination(message.headers)) {
+            AdminOperationsChangesTopic -> isAdminOperationsConnection(connectionId)
+            AdminPartnerApplicationChangesTopic -> isPartnerReviewerConnection(connectionId)
+            else -> isAllowed(connectionId)
+        }
         return message.takeIf { allowed }
     }
 
@@ -163,18 +185,20 @@ class RealtimeSessionAccess(
     }
 
     internal fun isAllowed(connectionId: String?, now: Instant = Instant.now()): Boolean =
-        isAllowed(connectionId, now, accountAccess::allows)
+        isAllowed(connectionId, now, policy = accountAccess::allows)
 
     internal fun isPartnerReviewerConnection(connectionId: String?): Boolean =
-        isAllowed(connectionId, Instant.now()) { accountAccess.allows(it, RoleGroups.StaffManagers) }
+        isAllowed(connectionId, Instant.now(), requireAdminWeb = true) { accountAccess.allows(it, RoleGroups.StaffManagers) }
 
-    private fun isAllowed(connectionId: String?, now: Instant, policy: (UserSession) -> Boolean): Boolean =
-        connectionId?.let(sessions::get)?.session?.let { session ->
+    internal fun isAdminOperationsConnection(connectionId: String?): Boolean =
+        isAllowed(connectionId, Instant.now(), requireAdminWeb = true) { accountAccess.allows(it, RoleGroups.AdminOnly) }
+
+    private fun isAllowed(
+        connectionId: String?, now: Instant, requireAdminWeb: Boolean = false, policy: (UserSession) -> Boolean,
+    ): Boolean =
+        connectionId?.let(sessions::get)?.takeIf { !requireAdminWeb || it.verifiedAdminWeb }?.session?.let { session ->
             session.accessTokenExpiresAt?.isAfter(now) == true && policy(session)
         } == true
-
-    internal fun isAdminWebSession(authentication: Authentication): Boolean =
-        accountAccess.isAdminWebSession(authentication)
 
     internal fun addSubscription(connectionId: String, id: String, destination: String) {
         val connection = sessions[connectionId] ?: throw RealtimeAuthenticationException()
@@ -195,7 +219,11 @@ class RealtimeSessionAccess(
     private fun parseAppFamily(rawValue: String): NotificationAppFamily? =
         NotificationAppFamily.entries.firstOrNull { it.name == rawValue.trim().uppercase() }
 
-    private class Connection(val session: UserSession, val subscriptions: MutableMap<String, String> = mutableMapOf())
+    private class Connection(
+        val session: UserSession,
+        val verifiedAdminWeb: Boolean,
+        val subscriptions: MutableMap<String, String> = mutableMapOf(),
+    )
 
     private companion object {
         const val MaxSubscriptions = 4
@@ -224,12 +252,13 @@ class StompSubscriptionAuthorizationInterceptor(
             ?: throw RealtimeAuthorizationException()
         val decision = authorization.authorize(authentication, destination)
         if (!decision.allowed) throw RealtimeAuthorizationException()
-        if (destination == AdminNotificationChangesDestination && !sessionAccess.isAdminWebSession(authentication)) {
-            throw RealtimeAuthorizationException()
+        val allowed = when (destination) {
+            AdminOperationsChangesTopic, AdminNotificationChangesDestination ->
+                sessionAccess.isAdminOperationsConnection(connectionId)
+            AdminPartnerApplicationChangesTopic -> sessionAccess.isPartnerReviewerConnection(connectionId)
+            else -> true
         }
-        if (destination == AdminPartnerApplicationChangesTopic && !sessionAccess.isPartnerReviewerConnection(connectionId)) {
-            throw RealtimeAuthorizationException()
-        }
+        if (!allowed) throw RealtimeAuthorizationException()
         sessionAccess.addSubscription(connectionId, id, destination)
         return message
     }

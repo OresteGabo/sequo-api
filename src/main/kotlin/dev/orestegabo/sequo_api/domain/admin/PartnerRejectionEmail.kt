@@ -1,5 +1,7 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import dev.orestegabo.sequo_api.domain.notification.AdminPartnerApplicationStatusChanged
+import org.springframework.context.ApplicationEventPublisher
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
@@ -81,6 +83,7 @@ class PartnerRejectionEmailOutbox(
     private val emails: PartnerRejectionEmailRepository,
     private val operations: PartnerOnboardingRepository,
     private val mailer: PartnerRejectionMailer,
+    private val events: ApplicationEventPublisher,
 ) {
     @Transactional(propagation = Propagation.MANDATORY)
     fun enqueue(operation: PartnerOnboardingOperation) {
@@ -101,7 +104,7 @@ class PartnerRejectionEmailOutbox(
         val email = emails.lockEmail(operationId) ?: return null
         if (email.status != PartnerRejectionEmailStatus.QUEUED || email.nextAttemptAt?.isAfter(now) != false) return null
         if (!email.mayRetryAt(now)) {
-            email.complete(PartnerRejectionEmailStatus.FAILED, now)
+            complete(email, PartnerRejectionEmailStatus.FAILED, now)
             return null
         }
         val payload = email.providerPayload ?: operations.findById(operationId).orElse(null)?.let { operation ->
@@ -114,7 +117,7 @@ class PartnerRejectionEmailOutbox(
             }
         }
         if (payload == null) {
-            email.complete(PartnerRejectionEmailStatus.FAILED, now)
+            complete(email, PartnerRejectionEmailStatus.FAILED, now)
             return null
         }
 
@@ -132,16 +135,23 @@ class PartnerRejectionEmailOutbox(
         val email = emails.lockEmail(claim.operationId) ?: return
         if (email.status != PartnerRejectionEmailStatus.QUEUED || email.leaseToken != claim.leaseToken) return
         if (sent) {
-            email.complete(PartnerRejectionEmailStatus.SENT, now)
+            complete(email, PartnerRejectionEmailStatus.SENT, now)
             return
         }
         val retryAt = now.plus(Duration.ofMinutes(email.attemptCount.toLong()))
         if (!email.mayRetryAt(retryAt)) {
-            email.complete(PartnerRejectionEmailStatus.FAILED, now)
+            complete(email, PartnerRejectionEmailStatus.FAILED, now)
             return
         }
         email.leaseToken = null
         email.nextAttemptAt = retryAt
+    }
+
+    private fun complete(email: PartnerRejectionEmail, status: PartnerRejectionEmailStatus, now: Instant) {
+        email.complete(status, now)
+        operations.findById(email.operationId).orElse(null)?.let {
+            events.publishEvent(AdminPartnerApplicationStatusChanged(it.kind))
+        }
     }
 }
 

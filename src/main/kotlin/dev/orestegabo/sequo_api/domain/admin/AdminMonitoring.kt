@@ -14,6 +14,7 @@ import dev.orestegabo.sequo_api.domain.relay.RelayParcelRecordRepository
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelStatus
 import dev.orestegabo.sequo_api.domain.returns.ReturnRequestRecordRepository
 import dev.orestegabo.sequo_api.domain.returns.ReturnStatus
+import org.springframework.http.CacheControl
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutStatus
 import dev.orestegabo.sequo_api.domain.settlement.SettlementPersistenceService
 import org.springframework.http.ResponseEntity
@@ -125,6 +126,8 @@ data class ReturnBottleneckSnapshot(
     val returnsAwaitingHandoff: Long,
     val returnsAwaitingInspection: Long,
 )
+
+data class AdminReturnInspectionCount(val awaitingInspection: Long)
 
 @Service
 class AdminMonitoringService(
@@ -281,8 +284,22 @@ class AdminMonitoringService(
             returnsAwaitingHandoff = returns.countByStatusIn(setOf(
                 ReturnStatus.AwaitingRelayDropoff, ReturnStatus.DroppedAtRelay, ReturnStatus.CollectedBySequo,
             )),
-            returnsAwaitingInspection = returns.countByStatusAndInspectionDecisionIsNull(ReturnStatus.ReceivedBySequo),
+            returnsAwaitingInspection = awaitingReturnInspectionCount(),
         )
+
+    @Transactional(readOnly = true)
+    fun awaitingReturnInspectionCount(): Long =
+        returns.countByStatusAndInspectionDecisionIsNull(ReturnStatus.ReceivedBySequo)
+}
+
+@RestController
+class AdminReturnInspectionCountController(private val service: AdminMonitoringService) {
+    @GetMapping("/api/admin/web/returns/inspection-count")
+    fun count(authentication: Authentication?): ResponseEntity<Any> = adminControlRead(authentication) {
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+            AdminReturnInspectionCount(service.awaitingReturnInspectionCount()),
+        )
+    }
 }
 
 @RestController

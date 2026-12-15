@@ -1,5 +1,8 @@
 package dev.orestegabo.sequo_api.domain.platform
 
+import dev.orestegabo.sequo_api.domain.notification.AdminOperationsArea.COOPERATIVES
+import dev.orestegabo.sequo_api.domain.notification.AdminWorkspaceDataChanged
+import org.springframework.context.ApplicationEventPublisher
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
@@ -516,6 +519,7 @@ class PlatformCommerceService(
     private val publicReferences: PublicReferenceRegistry? = null,
     private val jdbc: JdbcTemplate,
     private val membershipEmails: CooperativeMembershipEmailOutbox,
+    private val events: ApplicationEventPublisher,
 ) {
     private val cooperativeCodeRandom = SecureRandom()
     private val postgres by lazy {
@@ -922,6 +926,7 @@ class PlatformCommerceService(
                 status = CooperativeApprovalStatus.PENDING_REVIEW, createdAt = now,
             )
             if (insertCooperative(cooperative)) {
+                events.publishEvent(AdminWorkspaceDataChanged(COOPERATIVES))
                 val added = roles.map { (merchant, role) -> cooperativeMember(id, merchant, role, now) }
                 saveCooperativeMembers(added)
                 return cooperative.toDto(added, merchantNames(added))

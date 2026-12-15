@@ -20,6 +20,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.DayOfWeek
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import kotlin.test.*
@@ -199,6 +200,36 @@ class RelayOperatorHttpTest @Autowired constructor(
         assertEquals(400, call("POST", "$path/review", operator.second, review + ("idempotencyKey" to UUID.randomUUID().toString())).statusCode())
         assertEquals(400, call("POST", "$path/return-to-seller", admin.second, disposition + ("idempotencyKey" to UUID.randomUUID().toString())).statusCode())
         assertEquals(3, stored()["history"].size())
+    }
+
+    @Test fun overdueMetadataReportsTheNextSiteDeadlineEvenWhenTheQueueIsEmpty() {
+        val operator = token(RoleCode.RELAY_PARTNER)
+        val admin = token(RoleCode.ADMIN)
+        val site = "site-${UUID.randomUUID()}"
+        val otherSite = "site-${UUID.randomUUID()}"
+        points.save(RelayPointRecord(id = site, operatorUserId = operator.first, name = "Overdue fixture"))
+        points.save(RelayPointRecord(id = otherSite, name = "Unrelated overdue fixture"))
+        val now = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+        val depositAt = now.minus(6, ChronoUnit.DAYS)
+        legacyParcel(site, operator.first, depositAt)
+        legacyParcel(otherSite, admin.first, now.minus(7, ChronoUnit.DAYS))
+        val path = "/api/relay/parcels/overdue?relayPointId=$site"
+        val optIn = "$path&includeNextDeadline=true"
+
+        val response = call("GET", optIn, admin.second)
+        assertEquals(200, response.statusCode(), response.body())
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(null))
+        val queue = json.readTree(response.body())
+        assertTrue(queue["parcels"].isArray)
+        assertEquals(0, queue["parcels"].size())
+        assertEquals(depositAt.plus(8, ChronoUnit.DAYS).plusNanos(1), Instant.parse(queue["nextDeadlineAt"].asText()))
+        assertTrue(Instant.parse(queue["evaluatedAt"].asText()).isBefore(Instant.parse(queue["nextDeadlineAt"].asText())))
+
+        val legacy = call("GET", path, operator.second)
+        assertEquals(200, legacy.statusCode(), legacy.body())
+        assertEquals(json.readTree("[]"), json.readTree(legacy.body()))
+        assertEquals(403, call("GET", optIn, operator.second).statusCode())
+        assertEquals(403, call("GET", "/api/relay/parcels/overdue?relayPointId=$otherSite", operator.second).statusCode())
     }
 
     @Test fun twoOperatorsCannotReadOrMutateEachOthersSitesAndCredentialsAreSingleUse() {

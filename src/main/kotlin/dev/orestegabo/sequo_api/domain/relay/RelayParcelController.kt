@@ -10,6 +10,7 @@ import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
 import dev.orestegabo.sequo_api.domain.auth.hasRole
 import java.time.Instant
+import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.web.bind.annotation.PathVariable
@@ -257,6 +258,7 @@ class RelayParcelController(
     }
 
     data class AssignedRelay(val id: String, val name: String, val canReturnToSeller: Boolean)
+    data class OverdueQueueResponse(val parcels: List<ParcelResponse>, val nextDeadlineAt: Instant?, val evaluatedAt: Instant)
 
     @GetMapping("/sites")
     fun sites(authentication: Authentication?): ResponseEntity<Any> =
@@ -265,10 +267,25 @@ class RelayParcelController(
         }
 
     @GetMapping("/overdue")
-    fun overdue(authentication: Authentication?, @RequestParam relayPointId: String): ResponseEntity<Any> =
+    fun overdue(
+        authentication: Authentication?,
+        @RequestParam relayPointId: String,
+        @RequestParam(defaultValue = "false") includeNextDeadline: Boolean,
+    ): ResponseEntity<Any> =
         roleRequired(authentication, RoleGroups.RelayOperators) { actor ->
             if (!access.permits(actor, relayPointId)) return@roleRequired ResponseEntity.status(403).build()
-            ResponseEntity.ok(service.listParcels(relayPointId).filter { parcel -> parcel.deadlines()?.let { it.storageFeeEligible || it.reviewDue } == true }.map { toResponse(it, references) })
+            if (includeNextDeadline && !actor.hasAnyRole(RoleGroups.AdminOnly)) {
+                return@roleRequired ResponseEntity.status(403).build()
+            }
+            val parcels = service.listParcels(relayPointId)
+            val now = Instant.now()
+            val overdue = parcels
+                .filter { parcel -> parcel.deadlines(now)?.let { it.storageFeeEligible || it.reviewDue } == true }
+                .map { toResponse(it, references, evaluatedAt = now) }
+            val response = if (includeNextDeadline) {
+                OverdueQueueResponse(overdue, parcels.mapNotNull { it.nextOverdueBoundary(now) }.minOrNull(), now)
+            } else overdue
+            ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(response)
         }
 
     @PostMapping("/deadlines/evaluate")
@@ -324,6 +341,7 @@ private fun toResponse(
     parcel: RelayParcel,
     references: PublicReferenceRegistry? = null,
     riderPickup: RelayRiderPickupView? = null,
+    evaluatedAt: Instant = Instant.now(),
 ) = RelayParcelController.ParcelResponse(
     id = parcel.id,
     publicReference = references.referenceOrNull(PublicReferenceKind.PARCEL, parcel.id),
@@ -344,7 +362,7 @@ private fun toResponse(
     collectedAt = parcel.collectedAt,
     createdAt = parcel.createdAt,
     updatedAt = parcel.updatedAt,
-    custody = parcel.deadlines(),
+    custody = parcel.deadlines(evaluatedAt),
     riderPickup = riderPickup,
     history = parcel.custodyEvents.map { RelayParcelController.CustodyHistoryEntry(it.type, it.createdAt,
         it.metadata.takeIf { _ -> it.type in setOf(RelayCustodyEventType.Review, RelayCustodyEventType.ReturnDropoff, RelayCustodyEventType.Delay) },
