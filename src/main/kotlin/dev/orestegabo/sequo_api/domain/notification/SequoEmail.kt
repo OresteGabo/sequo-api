@@ -37,14 +37,14 @@ internal object SequoEmail {
         ))
     }
 
-    fun html(template: Template, values: Map<String, String>): String {
+    fun html(template: Template, values: Map<String, String>, preheader: String = template.preheader): String {
         // Content fields are text only. Each slot is substituted once, even if its value resembles a slot.
         val content = fill(contents.getValue(template), values.mapValues { (_, value) ->
             escape(value).replace("\r\n", "\n").replace('\r', '\n').replace("\n", "<br>")
         })
         return fill(layout, mapOf(
             "TITLE" to escape(template.title),
-            "PREHEADER" to escape(template.preheader),
+            "PREHEADER" to escape(preheader),
             "CATEGORY" to escape(template.category),
             "CONTENT" to content,
         ))

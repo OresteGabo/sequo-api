@@ -11,9 +11,10 @@ internal object AdminSignInEmail {
 
     fun html(code: String, expiresAt: Instant): String {
         require(code.matches(codeFormat)) { "Invalid admin sign-in code format." }
-        return SequoEmail.html(SequoEmail.Template.ADMIN_SIGN_IN, mapOf(
-            "CODE" to code,
-            "EXPIRY" to expiryFormat.format(expiresAt),
-        ))
+        return SequoEmail.html(
+            template = SequoEmail.Template.ADMIN_SIGN_IN,
+            values = mapOf("CODE" to code, "EXPIRY" to expiryFormat.format(expiresAt)),
+            preheader = "$code · Code de connexion / Sign-in code",
+        )
     }
 }
