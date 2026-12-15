@@ -515,6 +515,7 @@ class PlatformCommerceService(
     @org.springframework.beans.factory.annotation.Qualifier("benefitsClock") private val benefitsClock: Clock,
     private val publicReferences: PublicReferenceRegistry? = null,
     private val jdbc: JdbcTemplate,
+    private val membershipEmails: CooperativeMembershipEmailOutbox,
 ) {
     private val cooperativeCodeRandom = SecureRandom()
     private val postgres by lazy {
@@ -922,7 +923,7 @@ class PlatformCommerceService(
             )
             if (insertCooperative(cooperative)) {
                 val added = roles.map { (merchant, role) -> cooperativeMember(id, merchant, role, now) }
-                cooperativeMembers.saveAll(added)
+                saveCooperativeMembers(added)
                 return cooperative.toDto(added, merchantNames(added))
             }
             if (retryKey != null) cooperatives.findById(id).orElse(null)?.let { existing ->
@@ -978,7 +979,7 @@ class PlatformCommerceService(
         if (newMembers.isEmpty()) return cooperative.toDto(current, merchantNames(current))
         val now = maxOf(Instant.now().truncatedTo(ChronoUnit.MICROS), cooperative.updatedAt.plus(1, ChronoUnit.MICROS))
         val added = newMembers.map { cooperativeMember(safeCooperativeId, it, role, now) }
-        cooperativeMembers.saveAll(added)
+        saveCooperativeMembers(added)
         cooperative.status = CooperativeApprovalStatus.PENDING_REVIEW
         cooperative.reviewedByUserId = null
         cooperative.reviewedAt = null
@@ -986,6 +987,11 @@ class PlatformCommerceService(
         cooperative.updatedAt = now
         val members = current + added
         return cooperative.toDto(members, merchantNames(members))
+    }
+
+    private fun saveCooperativeMembers(added: List<MerchantCooperativeMemberRecord>) {
+        cooperativeMembers.saveAllAndFlush(added)
+        membershipEmails.enqueue(added)
     }
 
     private fun cooperativeMember(id: String, merchantId: String, role: CooperativeMemberRole, createdAt: Instant) =
