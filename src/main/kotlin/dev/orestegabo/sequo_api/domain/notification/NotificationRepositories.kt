@@ -83,6 +83,11 @@ interface NotificationMessageRepository : JpaRepository<NotificationMessage, Str
     fun findByRecipientUserIdOrderByCreatedAtDesc(recipientUserId: String): List<NotificationMessage>
 
     fun findByIdAndRecipientUserId(id: String, recipientUserId: String): NotificationMessage?
+
+    fun countByRecipientUserIdAndAppFamilyAndReadAtIsNullAndArchivedAtIsNull(
+        recipientUserId: String,
+        appFamily: NotificationAppFamily,
+    ): Long
 }
 
 interface NotificationDeliveryRepository : JpaRepository<NotificationDelivery, String> {

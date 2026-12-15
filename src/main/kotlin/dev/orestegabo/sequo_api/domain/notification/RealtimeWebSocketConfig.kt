@@ -163,6 +163,9 @@ class RealtimeSessionAccess(
             session.accessTokenExpiresAt?.isAfter(now) == true && accountAccess.allows(session)
         } == true
 
+    internal fun isAdminWebSession(authentication: Authentication): Boolean =
+        accountAccess.isAdminWebSession(authentication)
+
     internal fun addSubscription(connectionId: String, id: String, destination: String) {
         val connection = sessions[connectionId] ?: throw RealtimeAuthenticationException()
         synchronized(connection) {
@@ -211,6 +214,9 @@ class StompSubscriptionAuthorizationInterceptor(
             ?: throw RealtimeAuthorizationException()
         val decision = authorization.authorize(authentication, destination)
         if (!decision.allowed) throw RealtimeAuthorizationException()
+        if (destination == AdminNotificationChangesDestination && !sessionAccess.isAdminWebSession(authentication)) {
+            throw RealtimeAuthorizationException()
+        }
         sessionAccess.addSubscription(connectionId, id, destination)
         return message
     }
@@ -253,6 +259,11 @@ class RealtimeSubscriptionAuthorizationService {
                 authentication,
                 RoleGroups.AdminOnly,
                 "Admin operations changes require admin access.",
+            )
+            destination == AdminNotificationChangesDestination -> requireAnyRole(
+                authentication,
+                RoleGroups.AdminOnly,
+                "Admin notification changes require admin access.",
             )
             else -> deny("Realtime destination is not allowed.")
         }

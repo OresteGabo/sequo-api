@@ -89,6 +89,7 @@ class SecurityConfig(
             paths.matcher(HttpMethod.PATCH, "/api/merchant/catalog/products/{productId}"),
             paths.matcher("/api/rider/missions/**"),
             paths.matcher("/api/notifications/inbox/**"),
+            paths.matcher("/api/admin/web/notifications/**"),
             paths.matcher("/api/notifications/devices/**"),
             paths.matcher("/api/notifications/preferences/**"),
         )

@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.auth
 
 import dev.orestegabo.sequo_api.domain.hub.AccountDeletionRequestRepository
 import dev.orestegabo.sequo_api.domain.hub.blocksAccountAccess
+import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Component
 import java.time.Instant
 
@@ -16,6 +17,13 @@ class AccountAccessPolicy(
 
     fun canAuthenticate(userId: String): Boolean =
         users.findById(userId).orElse(null)?.let(::canAuthenticate) == true
+
+    fun isAdminWebSession(authentication: Authentication): Boolean {
+        val sessionId = (authentication.details as? JwtAuthenticationDetails)?.sessionId ?: return false
+        val device = devices.findById(sessionId).orElse(null) ?: return false
+        return device.userId == authentication.name && device.appSource == AppSource.SEQUO_ADMIN &&
+            device.adminWebAuthenticated && device.isAuthenticationSessionActive(Instant.now())
+    }
 
     fun allows(session: UserSession): Boolean {
         val sessionId = session.sessionId

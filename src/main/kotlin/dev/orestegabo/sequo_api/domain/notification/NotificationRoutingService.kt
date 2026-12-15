@@ -43,6 +43,7 @@ class NotificationRoutingService {
     ): List<NotificationRecipient> {
         val recipients = linkedSetOf<NotificationRecipient>()
         when (eventType) {
+            NotificationEventType.ADMIN_LIVE_UPDATE_TEST -> Unit
             NotificationEventType.ORDER_CREATED,
             NotificationEventType.PAYMENT_CONFIRMED -> {
                 addCustomer(recipients, context)

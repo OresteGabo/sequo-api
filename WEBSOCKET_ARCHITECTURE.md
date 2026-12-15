@@ -396,6 +396,8 @@ The `areas` array contains a nonempty set of the affected areas. Each hint conta
 
 Hibernate observes managed writes to the mapped records through the API, including dirty checking on records changed by workers. Direct database edits and values that change solely with the clock are outside that observation. Changes limited to dispatch diagnostics or the notification outbox are outside this topic's scope. HTTP remains the source of truth for reads and mutations.
 
+The personal Admin inbox uses a separate `/user/queue/admin-notification-changes` subscription. Only active Admin web sessions may subscribe. Inbox creates, reads and archives signal the affected operator’s tabs after commit with `{"version":1}`. Tabs load the count and any visible inbox data through HTTP.
+
 The [documented VPS deployment](DEPLOYMENT.md) uses the [production Compose file](docker-compose.yml). A read-only Docker check on December 15, 2026 confirmed one running `api` container. Spring’s in-memory broker sends hints to clients connected to that instance. Delivery is best effort. Subscribe and reload the active data on connect and reconnect to catch up on missed hints. While connected, coalesce hints and refresh the affected data in the background. [Spring simple broker](https://docs.spring.io/spring-framework/reference/web/websocket/stomp/handle-simple-broker.html)
 
 With multiple API instances, a commit can happen on a different instance from the browser’s connection. Cross-instance delivery requires shared event distribution, such as a STOMP broker relay. [Spring external broker](https://docs.spring.io/spring-framework/reference/web/websocket/stomp/handle-broker-relay.html)

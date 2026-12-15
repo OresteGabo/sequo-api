@@ -216,6 +216,7 @@ private fun NotificationEventType.defaultSeverity(): NotificationSeverity =
 
 private fun NotificationEventType.defaultTitle(): String =
     when (this) {
+        NotificationEventType.ADMIN_LIVE_UPDATE_TEST -> AdminNotificationTestTitle
         NotificationEventType.ORDER_CREATED -> "Order created"
         NotificationEventType.PAYMENT_CONFIRMED -> "Payment confirmed"
         NotificationEventType.BARGAINING_PROPOSAL_CREATED -> "New bargaining proposal"
@@ -249,6 +250,7 @@ private fun NotificationEventType.defaultTitle(): String =
 
 private fun NotificationEventType.defaultBody(): String =
     when (this) {
+        NotificationEventType.ADMIN_LIVE_UPDATE_TEST -> AdminNotificationTestBody
         NotificationEventType.ORDER_CREATED -> "Your order has been created."
         NotificationEventType.PAYMENT_CONFIRMED -> "Payment was confirmed and fulfillment can continue."
         NotificationEventType.BARGAINING_PROPOSAL_CREATED -> "A customer sent a new price proposal."

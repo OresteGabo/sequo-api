@@ -1,6 +1,7 @@
 package dev.orestegabo.sequo_api.domain.notification
 
 import jakarta.persistence.Column
+import jakarta.persistence.ConstraintMode
 import jakarta.persistence.Entity
 import jakarta.persistence.EnumType
 import jakarta.persistence.Enumerated
@@ -74,6 +75,7 @@ enum class NotificationSeverity {
 }
 
 enum class NotificationEventType {
+    ADMIN_LIVE_UPDATE_TEST,
     ORDER_CREATED,
     PAYMENT_CONFIRMED,
     BARGAINING_PROPOSAL_CREATED,
@@ -270,7 +272,7 @@ class NotificationMessage(
     val eventId: String,
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "event_id", referencedColumnName = "event_id", insertable = false, updatable = false, foreignKey = ForeignKey(name = "fk_notification_messages_outbox_event"))
+    @JoinColumn(name = "event_id", referencedColumnName = "event_id", insertable = false, updatable = false, foreignKey = ForeignKey(ConstraintMode.NO_CONSTRAINT))
     val outboxEvent: NotificationOutbox? = null,
 
     @Column(name = "recipient_user_id", nullable = false)

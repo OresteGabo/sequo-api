@@ -31,21 +31,28 @@ import org.hibernate.event.spi.PostUpdateEvent
 import org.hibernate.event.spi.PostUpdateEventListener
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Qualifier
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor
+import org.springframework.messaging.simp.SimpMessageType
 import org.springframework.messaging.simp.SimpMessagingTemplate
+import org.springframework.messaging.simp.user.SimpUserRegistry
 import org.springframework.stereotype.Component
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
 
 internal const val AdminOperationsChangesTopic = "/topic/admin/operations/changes"
+private const val AdminNotificationChangesQueue = "/queue/admin-notification-changes"
+internal const val AdminNotificationChangesDestination = "/user$AdminNotificationChangesQueue"
 
 enum class AdminOperationsArea { ORDERS, DELIVERIES, LOCKERS, DASHBOARD }
 
 data class AdminOperationsChanged(val areas: List<AdminOperationsArea>, val version: Int = 1)
+private data class AdminNotificationsChanged(val version: Int = 1)
 
 @Component
 internal class AdminOperationsChanges(
     entityManagerFactory: EntityManagerFactory,
     @Qualifier("brokerMessagingTemplate") private val messaging: SimpMessagingTemplate,
+    private val users: SimpUserRegistry,
 ) : PostInsertEventListener, PostUpdateEventListener, PostDeleteEventListener {
     private val logger = LoggerFactory.getLogger(javaClass)
 
@@ -61,6 +68,12 @@ internal class AdminOperationsChanges(
     override fun onPostDelete(event: PostDeleteEvent) = recordChange(event.entity)
 
     private fun recordChange(entity: Any) {
+        if (entity is NotificationMessage) {
+            if (entity.appFamily == NotificationAppFamily.SEQUO_ADMIN) {
+                pendingChanges()?.inboxes?.add(entity.recipientUserId)
+            }
+            return
+        }
         val changedAreas = when (entity) {
             is CustomerOrderRecord, is MerchantSubOrder -> EnumSet.of(ORDERS, DELIVERIES, DASHBOARD)
             is CustomerOrderEventRecord, is CustomerOrderLineRecord -> EnumSet.of(ORDERS)
@@ -73,27 +86,58 @@ internal class AdminOperationsChanges(
             is PaymentWebhookEventRecord -> EnumSet.of(DASHBOARD)
             else -> return
         }
+        pendingChanges()?.areas?.addAll(changedAreas)
+    }
+
+    private fun pendingChanges(): PendingChanges? {
         if (!TransactionSynchronizationManager.isSynchronizationActive() ||
             !TransactionSynchronizationManager.isActualTransactionActive()
-        ) return
+        ) return null
 
         // Observe actual writes at flush, including dirty checking and writes by mobile clients or workers.
         // Spring suspends these synchronizations for REQUIRES_NEW and discards them on rollback.
-        val pending = TransactionSynchronizationManager.getSynchronizations().filterIsInstance<PendingChanges>().firstOrNull()
+        return TransactionSynchronizationManager.getSynchronizations().filterIsInstance<PendingChanges>().firstOrNull()
             ?: PendingChanges().also(TransactionSynchronizationManager::registerSynchronization)
-        pending.areas.addAll(changedAreas)
     }
 
     private inner class PendingChanges : TransactionSynchronization {
         val areas: EnumSet<AdminOperationsArea> = EnumSet.noneOf(AdminOperationsArea::class.java)
+        val inboxes = mutableSetOf<String>()
 
         override fun afterCommit() {
-            try {
-                messaging.convertAndSend(AdminOperationsChangesTopic, AdminOperationsChanged(areas.toList()))
-            } catch (failure: RuntimeException) {
-                // This hint is advisory. A broker error must not turn a committed write into an HTTP failure.
-                logger.warn("Could not publish Admin operations changes", failure)
+            if (areas.isNotEmpty()) {
+                publish("operations") {
+                    messaging.convertAndSend(AdminOperationsChangesTopic, AdminOperationsChanged(areas.toList()))
+                }
             }
+            for (recipient in inboxes) {
+                publishInboxChange(recipient)
+            }
+        }
+    }
+
+    private fun publishInboxChange(recipient: String) {
+        val sessions = users.getUser(recipient)?.sessions.orEmpty()
+        for (session in sessions) {
+            if (session.subscriptions.none { it.destination == AdminNotificationChangesDestination }) continue
+            // Ordered STOMP delivery needs a fresh message per session. A shared multi-session send
+            // freezes its headers after the first delivery, interrupting delivery to the other tabs.
+            val headers = SimpMessageHeaderAccessor.create(SimpMessageType.MESSAGE).apply {
+                sessionId = session.id
+                setLeaveMutable(true)
+            }
+            publish("inbox") {
+                messaging.convertAndSendToUser(session.id, AdminNotificationChangesQueue, AdminNotificationsChanged(), headers.messageHeaders)
+            }
+        }
+    }
+
+    private fun publish(scope: String, send: () -> Unit) {
+        try {
+            send()
+        } catch (failure: RuntimeException) {
+            // These hints are advisory. A broker error must not turn a committed write into an HTTP failure.
+            logger.warn("Could not publish Admin {} changes", scope, failure)
         }
     }
 }

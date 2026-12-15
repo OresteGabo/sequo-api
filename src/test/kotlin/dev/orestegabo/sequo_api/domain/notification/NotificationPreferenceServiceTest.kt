@@ -160,13 +160,17 @@ class NotificationPreferenceServiceTest @Autowired constructor(
     }
 
     @Test
-    fun preferenceEventTypesCoverEveryNotificationEventType() {
+    fun preferenceEventTypesCoverEveryAutomaticallyDeliveredNotificationEventType() {
         val preferenceEventNames = NotificationPreferenceEventType.entries
             .filterNot { it == NotificationPreferenceEventType.ALL }
             .map { it.name }
             .toSet()
 
-        assertEquals(NotificationEventType.entries.map { it.name }.toSet(), preferenceEventNames)
+        val deliveryEventNames = NotificationEventType.entries
+            .filterNot { it == NotificationEventType.ADMIN_LIVE_UPDATE_TEST }
+            .map { it.name }
+            .toSet()
+        assertEquals(deliveryEventNames, preferenceEventNames)
     }
 
     private fun createUser(email: String): String =
