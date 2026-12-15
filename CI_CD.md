@@ -88,7 +88,7 @@ Add this repository variable in `Settings > Secrets and variables > Actions > Va
 | Variable | Value | Purpose |
 | --- | --- | --- |
 | `AUTO_DEPLOY_ENABLED` | `true` | Technical auto-deployment switch. Keep false while staging/access is unverified. |
-| `PAID_LAUNCH_APPROVED` | unset / `false` | Separate production gate. Set true only after provider sandbox, operational reconciliation, rollout and applicable acceptance gates are verified in writing. Both providers currently remain NOT_CONNECTED. |
+| `PAID_LAUNCH_APPROVED` | unset / `false` | Separate production gate. Set true only after the [paid-launch requirements](docs/TASK28_RELEASE_RUNBOOK.md#7-separate-paid-launch-gate) are verified in writing. The [KKiaPay setup guide](docs/KKIAPAY_SETUP.md) covers the sandbox path for both Mixx by Yas and Flooz. |
 
 The VPS must already have:
 

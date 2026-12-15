@@ -12,7 +12,7 @@ Collection defaults to disabled. Missing keys never enable payments. Live collec
 
 Keep credentials in private server environment files, never Git, mobile resources, screenshots, chat or command-line arguments. The ignored local `.env.kkiapay.local` file is a staging file only; Docker Compose does **not** load it automatically. `.env.example` contains blank placeholders.
 
-Set these in the deployed backend's private `.env`, preserving all existing unrelated settings:
+For sandbox testing, use the authorized isolated staging API and database from the [release runbook](TASK28_RELEASE_RUNBOOK.md). Set these in the private staging environment file, preserving unrelated settings:
 
 ```dotenv
 KKIAPAY_ENABLED=false
@@ -22,18 +22,18 @@ KKIAPAY_PUBLIC_KEY=
 KKIAPAY_PRIVATE_KEY=
 KKIAPAY_SECRET_KEY=
 KKIAPAY_WEBHOOK_SECRET=
-KKIAPAY_PUBLIC_BASE_URL=https://api.sequoservice.com
+KKIAPAY_PUBLIC_BASE_URL=https://<approved-staging-api-host>
 KKIAPAY_REFUNDS_ENABLED=false
 ```
 
 1. Complete KKiaPay's company/identity verification with the company's authorized representative. Do not assume sandbox keys are live keys.
 2. Store the three **sandbox** keys privately. Choose a separate, random webhook secret of at least 32 characters. Never reuse a wallet PIN or an account password.
-3. In KKiaPay, register `https://api.sequoservice.com/api/payments/kkiapay/webhook` for payment success/failure events, with that same secret (`x-kkiapay-secret`). The handler verifies every transaction with KKiaPay's authenticated server API; webhook fields alone never authorize an order.
-4. Set `KKIAPAY_ENABLED=true`, retain sandbox mode and live approval false, then recreate only the API service using the existing deployment workflow. No mobile keys are needed.
+3. In the KKiaPay sandbox, register `https://<approved-staging-api-host>/api/payments/kkiapay/webhook` for payment success/failure events with that same secret (`x-kkiapay-secret`). The API verifies each transaction with KKiaPay's authenticated server API.
+4. Set `KKIAPAY_ENABLED=true` in the private staging environment file and recreate only the API service in the isolated staging Compose project. Staging enforces sandbox mode. No mobile keys are needed.
 5. Use products and relay points confirmed in the test manifests. Choose the KKiaPay option rather than manual simulation. Use only KKiaPay-provided synthetic **Togo** wallet values. The published sandbox guide has inconsistencies in its Togo examples; ask KKiaPay for working Togo Yas/Moov sandbox numbers if needed. Do not enable Benin or cards as a workaround.
 6. Verify both permitted operators, failed/cancelled/pending payments, closing/reopening the browser, repeat callbacks, wrong amounts, wrong checkout ownership, webhook authentication and delayed confirmation. Confirm one order and one transaction claim, with no real financial accrual or dispatch.
 7. Confirm the provider's actual authenticated status response matches the strict parser: transaction ID, integer amount, XOF (or documented XOF default), `DEBIT`, `MOBILE_MONEY`, `source_common_name` of `mixx-tg` / legacy `tmoney-tg` / `moov-tg`, and an unambiguous `partnerId` or `externalTransactionId` matching the session. These fields are covered by synthetic fixtures but cannot be confirmed against this merchant account until keys are available. Unknown schemas or operators fail closed; inspect privately and update tests before enabling collection.
-8. After successful sandbox verification and merchant approval for the Sequo marketplace use case, install live keys and the matching live webhook, set `KKIAPAY_SANDBOX=false` and explicitly set `KKIAPAY_LIVE_APPROVED=true`. Resolve all outstanding sandbox payments before changing mode. Check actual fees and settlement terms with KKiaPay. Complete any real-money acceptance payment yourself with a known amount.
+8. After successful sandbox verification, merchant approval for Sequo's marketplace, and written approval of the [paid-launch requirements](TASK28_RELEASE_RUNBOOK.md#7-separate-paid-launch-gate), configure separate live keys on production and register `https://api.sequoservice.com/api/payments/kkiapay/webhook` in the live account. Resolve outstanding sandbox payments and confirm fees and settlement terms with KKiaPay before activating `KKIAPAY_SANDBOX=false` and `KKIAPAY_LIVE_APPROVED=true` on production. Use a known amount for any approved real-money acceptance payment.
 
 Adding keys alone intentionally does not enable live charging. Check `/api/payments/providers`: the KKiaPay row must show `checkoutConnected=true`, with the correct `sandbox` value. Explicit database readiness `DISABLED` blocks new collection even with valid credentials. Previously made payments can still be reconciled while new collection is disabled, provided the matching credentials/mode remain configured.
 
