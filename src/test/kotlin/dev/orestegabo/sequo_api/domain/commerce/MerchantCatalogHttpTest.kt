@@ -932,6 +932,99 @@ class MerchantCatalogHttpTest @Autowired constructor(
     }
 
     @Test
+    fun colorChoicesExposeOnlyTheirOwnVisibleApprovedPhotoAndKeepItThroughLegacyEdits() {
+        val shop = "color-photo-shop"
+        val id = "color-photo-shirt"
+        val other = "color-photo-other-shirt"
+        val owner = token(shop)
+        val mediaBase = "https://api.sequoservice.com/test-catalog/"
+        val blueUrl = "${mediaBase}color-option-blue.jpg"
+        merchants.saveAndFlush(MerchantRecord(id = shop, name = "Color photo shop"))
+        storefronts.saveAndFlush(MerchantStorefrontRecord(merchantId = shop))
+        val product = products.saveAndFlush(ProductRecord(
+            id = id, merchantId = shop, name = "Shirt", kind = CatalogProductKind.GenericSealedItem,
+            imageUrl = "${mediaBase}color-option-cover.jpg", basePriceCfa = 1500,
+        ))
+        products.saveAndFlush(ProductRecord(id = other, merchantId = shop, name = "Other shirt"))
+        insertGalleryImage(id, "color-photo-blue", blueUrl, "SequoManaged")
+        insertGalleryImage(id, "color-photo-hidden", "${mediaBase}color-option-hidden.jpg", "SequoManaged")
+        insertGalleryImage(id, "color-photo-review", "${mediaBase}color-option-review.jpg", "SequoManaged", "NeedsReview")
+        insertGalleryImage(other, "color-photo-other", "${mediaBase}color-option-other.jpg", "SequoManaged")
+
+        val merchantOptions = "$endpoint/$id/customizations?merchantId=$shop"
+        val create = request("PUT", merchantOptions, owner, """{
+            "expectedRevision":${product.version},"groups":[
+                {"name":"Color","type":"COLOR","options":[
+                    {"name":"Blue"},{"name":"Red"},{"name":"Orange"},{"name":"Green"},{"name":"Black","active":false}
+                ]},
+                {"name":"Size","type":"SIZE","options":[{"name":"M"}]}
+            ]
+        }""")
+        assertEquals(200, create.statusCode(), create.body())
+        val initialGroups = json.readTree(create.body())
+        val revision = create.headers().firstValue("X-Catalog-Revision").orElseThrow().toLong()
+        val gallery = request("PUT", "$endpoint/$id/gallery?merchantId=$shop", owner,
+            galleryOrder(revision, listOf("primary", "catalog:color-photo-blue"), "primary"))
+        assertEquals(200, gallery.statusCode(), gallery.body())
+
+        fun choices(groups: JsonNode) = groups.flatMap { it.path("options") }.associateBy { it.path("name").asText() }
+        val initialChoices = choices(initialGroups)
+        val fixturePhotos = mapOf(
+            "Blue" to "color-photo-blue",
+            "Red" to "color-photo-hidden",
+            "Orange" to "color-photo-review",
+            "Green" to "color-photo-other",
+            "Black" to "color-photo-blue",
+            "M" to "color-photo-blue",
+        )
+        for ((name, imageId) in fixturePhotos) {
+            assertEquals(1, jdbc.update("update product_customization_options set catalog_image_id = ? where id = ?",
+                imageId, initialChoices.getValue(name).path("id").asText()))
+        }
+
+        val publicProduct = "/api/catalog/products/$id"
+        fun read(path: String): JsonNode = request("GET", path).let {
+            assertEquals(200, it.statusCode(), it.body())
+            json.readTree(it.body())
+        }
+        fun checkImages(groups: JsonNode) {
+            val current = choices(groups)
+            assertEquals(blueUrl, current.getValue("Blue").path("imageUrl").asText())
+            for (name in listOf("Red", "Orange", "Green", "Black", "M")) {
+                assertTrue(current.getValue(name).path("imageUrl").isMissingNode, "Unexpected photo for $name")
+            }
+        }
+        checkImages(read("$publicProduct/customizations"))
+        checkImages(read(publicProduct).path("customizations"))
+        checkImages(read("/api/catalog/products?merchantId=$shop").single { it.path("id").asText() == id }.path("customizations"))
+
+        fun legacyEdit(currentRevision: Long, blueName: String): JsonNode {
+            val groups = initialGroups.map { group ->
+                mapOf(
+                    "id" to group.path("id").asText(), "name" to group.path("name").asText(),
+                    "type" to group.path("type").asText(), "options" to group.path("options").map { option ->
+                        val name = option.path("name").asText()
+                        mapOf(
+                            "id" to option.path("id").asText(), "name" to (if (name == "Blue") blueName else name),
+                            "active" to option.path("active").asBoolean(),
+                        )
+                    },
+                )
+            }
+            val saved = request("PUT", merchantOptions, owner,
+                json.writeValueAsString(mapOf("expectedRevision" to currentRevision, "groups" to groups)))
+            assertEquals(200, saved.statusCode(), saved.body())
+            return json.readTree(saved.body())
+        }
+        val galleryRevision = json.readTree(gallery.body()).path("revision").asLong()
+        assertEquals(blueUrl, choices(legacyEdit(galleryRevision, "BLUE")).getValue("BLUE").path("imageUrl").asText())
+        val renamed = choices(legacyEdit(galleryRevision + 1, "Sand")).getValue("Sand")
+        assertEquals(initialChoices.getValue("Blue").path("id").asText(), renamed.path("id").asText())
+        assertTrue(renamed.path("imageUrl").isMissingNode)
+        assertTrue(choices(read("$publicProduct/customizations")).getValue("Sand").path("imageUrl").isMissingNode)
+    }
+
+    @Test
     fun approvedLegacyGalleryCanBeReorderedAndRemovedWithoutExposingForeignOrRejectedMedia() {
         val shop = "gallery-http-owner"
         val otherShop = "gallery-http-other"

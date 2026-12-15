@@ -815,8 +815,8 @@ class CommerceService(
     ): List<CatalogProductDto> {
         val sharedReferences = productReferences?.byIds(records.mapNotNull { it.productReferenceId }).orEmpty()
         val productIds = records.map { it.id }
-        val menus = platformCommerce.customizationsByProduct(productIds)
         val galleries = catalogGallery.galleries(records)
+        val menus = platformCommerce.customizationsByProduct(productIds, galleries)
         return records.map { record ->
             val groups = menus[record.id].orEmpty()
             val gallery = galleries.getValue(record.id)

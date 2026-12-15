@@ -32,6 +32,8 @@ Example measured group (product base price is per kilogram):
 {"groups":[{"name":"Weight","type":"MEASURE","unit":"KG","minChoices":1,"maxChoices":1,"options":[{"name":"0.5 kg","measureAmount":"0.5"},{"name":"1 kg","measureAmount":"1"}]}]}
 ```
 
+An active COLOR choice may include an `imageUrl` in the catalog and customization responses. It identifies an approved photo visible in the same product’s gallery. When the field is absent, use the usual product photo. Saving an existing choice preserves its photo association while the option ID and color stay the same.
+
 Use the returned group/option IDs in `POST /api/catalog/products/{productId}/customizations/quote` and cart requests. Quote responses expose the measured `basePriceCfa`, additive `optionPriceCfa`, total `unitPriceCfa`, and optional `measurementAmount`/`measurementUnit`. Measurement groups do not accept price supplements. Other groups may retain nonnegative supplements.
 
 V68 adds typed option metadata and an order-line `option_label` snapshot. It does not rewrite product catalog data. Older editors that omit the new metadata preserve it when round-tripping existing groups/options. Seller and customer selection labels survive payment reconciliation and fulfillment snapshots.

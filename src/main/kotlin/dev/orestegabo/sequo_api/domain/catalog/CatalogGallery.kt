@@ -50,6 +50,11 @@ internal data class CatalogGallerySelection(val imageIds: List<String>, val cove
 
 internal data class CatalogGalleryView(val images: List<CatalogGalleryImage>, val coverId: String?) {
     val cover = images.firstOrNull { it.id == coverId }
+
+    fun approvedPhotoUrl(catalogImageId: String): String? =
+        images.firstOrNull {
+            it.id == "catalog:$catalogImageId" && it.moderationStatus == ProductMediaModerationStatus.Approved
+        }?.publicUrl
 }
 
 @Service

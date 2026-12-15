@@ -41,6 +41,8 @@ import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
+import dev.orestegabo.sequo_api.domain.catalog.CatalogGallery
+import dev.orestegabo.sequo_api.domain.catalog.CatalogGalleryView
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
 import dev.orestegabo.sequo_api.domain.catalog.CatalogUnavailabilityCode
@@ -217,6 +219,7 @@ class ProductCustomizationOptionRecord(
     @Column(name = "sort_order", nullable = false) var sortOrder: Int = 0,
     @Column(nullable = false) var active: Boolean = true,
     @Column(name = "measure_amount", precision = 12, scale = 3) var measureAmount: java.math.BigDecimal? = null,
+    @Column(name = "catalog_image_id", length = 255) var catalogImageId: String? = null,
 )
 
 @Entity
@@ -466,6 +469,8 @@ data class ProductCustomizationOptionDto(
     val sortOrder: Int,
     val active: Boolean,
     val measureAmount: String? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val imageUrl: String? = null,
 )
 data class CooperativeDto(
     val id: String,
@@ -504,6 +509,7 @@ class PlatformCommerceService(
     private val paymentConfiguration: PaymentConfigurationStatus,
     private val products: CommerceProductRepository,
     private val publication: CatalogPublication,
+    private val catalogGallery: CatalogGallery,
     private val merchantStores: MerchantStoreService,
     private val customizationGroups: ProductCustomizationGroupRepository,
     private val customizationOptions: ProductCustomizationOptionRepository,
@@ -691,9 +697,12 @@ class PlatformCommerceService(
         }
 
     @Transactional(readOnly = true)
-    fun customizations(productId: String): List<ProductCustomizationGroupDto> {
+    fun customizations(productId: String, includeColorPhotos: Boolean = false): List<ProductCustomizationGroupDto> {
         val id = ApiInputPolicy.requiredIdentifier(productId, "productId")
-        return customizationsByProduct(listOf(id))[id].orEmpty()
+        val galleries = if (includeColorPhotos) {
+            catalogGallery.galleries(products.findAllById(listOf(id)))
+        } else emptyMap()
+        return customizationsByProduct(listOf(id), galleries)[id].orEmpty()
     }
 
     @Transactional(readOnly = true)
@@ -701,16 +710,20 @@ class PlatformCommerceService(
         val id = ApiInputPolicy.requiredIdentifier(productId, "productId")
         val product = products.findByIdAndStatus(id, CatalogProductStatus.ACTIVE) ?: return emptyList()
         if (!publication.visible(product)) return emptyList()
-        return customizations(id).filter { it.active }
+        val galleries = catalogGallery.galleries(listOf(product))
+        return customizationsByProduct(listOf(id), galleries)[id].orEmpty().filter { it.active }
     }
 
     @Transactional(readOnly = true)
-    fun customizationsByProduct(productIds: Collection<String>): Map<String, List<ProductCustomizationGroupDto>> {
+    internal fun customizationsByProduct(
+        productIds: Collection<String>,
+        galleries: Map<String, CatalogGalleryView> = emptyMap(),
+    ): Map<String, List<ProductCustomizationGroupDto>> {
         if (productIds.isEmpty()) return emptyMap()
         val groups = customizationGroups.findByProductIdInOrderBySortOrderAscIdAsc(productIds)
         if (groups.isEmpty()) return emptyMap()
         val options = customizationOptions.findByGroupIdInOrderBySortOrderAscIdAsc(groups.map { it.id }).groupBy { it.groupId }
-        return groups.groupBy({ it.productId }, { it.toDto(options[it.id].orEmpty()) })
+        return groups.groupBy({ it.productId }, { it.toDto(options[it.id].orEmpty(), galleries[it.productId]) })
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, noRollbackFor = [IllegalArgumentException::class])
@@ -799,8 +812,11 @@ class PlatformCommerceService(
             if (stale) throw MerchantCatalogStaleProduct()
             throw error
         }
-        val before = existing.map { it.toDto(existingOptions[it.id].orEmpty()) }
-        val after = requestedGroups.map { (group, options) -> group.toDto(options) }
+        val gallery = if (existingOptions.values.any { options -> options.any { it.catalogImageId != null } }) {
+            catalogGallery.galleries(listOf(product))[safeId]
+        } else null
+        val before = existing.map { it.toDto(existingOptions[it.id].orEmpty(), gallery) }
+        val after = requestedGroups.map { (group, options) -> group.toDto(options, gallery) }
         if (before == after) return SavedProductCustomizations(before, product.version)
         if (stale) throw MerchantCatalogStaleProduct()
 
@@ -879,8 +895,13 @@ class PlatformCommerceService(
                 require(input.measureAmount == null) { "Only measurement options can specify an amount." }
                 null
             }
+            // Older editors do not send photo associations. Preserve the photo only for the same color.
+            val catalogImageId = previous?.takeIf {
+                group.type == ProductOptionType.COLOR && it.name.equals(name, ignoreCase = true)
+            }?.catalogImageId
             ProductCustomizationOptionRecord(id, group.id, name = name, priceDeltaCfa = delta,
-                sortOrder = input.sortOrder ?: 0, active = input.active ?: true, measureAmount = amount)
+                sortOrder = input.sortOrder ?: 0, active = input.active ?: true, measureAmount = amount,
+                catalogImageId = catalogImageId)
         }.sortedWith(compareBy(ProductCustomizationOptionRecord::sortOrder, ProductCustomizationOptionRecord::id))
     }
 
@@ -1117,7 +1138,8 @@ class ProductCustomizationController(private val service: PlatformCommerceServic
         if (!includeInactive) platformSafe { service.publicCustomizations(productId) }
         else if (authentication?.isAuthenticated != true || !authentication.hasAnyRole(RoleGroups.AdminOnly)) {
             ResponseEntity.status(403).cacheControl(org.springframework.http.CacheControl.noStore()).build()
-        } else ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(service.customizations(productId))
+        } else ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+            .body(service.customizations(productId, includeColorPhotos = true))
 
     @PostMapping("/quote")
     fun quote(@PathVariable productId: String, @RequestBody request: QuoteProductCustomizationsRequest): ResponseEntity<Any> =
@@ -1192,8 +1214,12 @@ private fun PaymentProviderConfigurationRecord.toDto(): PaymentProviderConfigura
         notes,
     )
 
-private fun ProductCustomizationGroupRecord.toDto(options: List<ProductCustomizationOptionRecord>): ProductCustomizationGroupDto =
-    ProductCustomizationGroupDto(
+private fun ProductCustomizationGroupRecord.toDto(
+    options: List<ProductCustomizationOptionRecord>,
+    gallery: CatalogGalleryView?,
+): ProductCustomizationGroupDto {
+    val colorGallery = gallery?.takeIf { active && type == ProductOptionType.COLOR }
+    return ProductCustomizationGroupDto(
         id,
         productId,
         name,
@@ -1201,13 +1227,17 @@ private fun ProductCustomizationGroupRecord.toDto(options: List<ProductCustomiza
         maxChoices,
         sortOrder,
         active,
-        options.map { it.toDto() },
+        options.map { option ->
+            val imageUrl = option.catalogImageId?.takeIf { option.active }?.let { colorGallery?.approvedPhotoUrl(it) }
+            ProductCustomizationOptionDto(
+                option.id, option.name, option.priceDeltaCfa, option.sortOrder, option.active,
+                option.measureAmount?.stripTrailingZeros()?.toPlainString(), imageUrl,
+            )
+        },
         type,
         unit,
     )
-
-private fun ProductCustomizationOptionRecord.toDto(): ProductCustomizationOptionDto =
-    ProductCustomizationOptionDto(id, name, priceDeltaCfa, sortOrder, active, measureAmount?.stripTrailingZeros()?.toPlainString())
+}
 
 private fun MerchantCooperativeRecord.toCooperativeDto(members: List<MerchantCooperativeMemberRecord>): CooperativeDto =
     CooperativeDto(id, code, name, city, area, status, members.map { it.toDto() }, reviewedByUserId, reviewedAt, reviewReason, dev.orestegabo.sequo_api.domain.delivery.readHistory(reviewHistoryJson))
