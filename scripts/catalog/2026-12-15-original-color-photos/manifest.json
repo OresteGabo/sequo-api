@@ -1,0 +1,224 @@
+{
+  "products": [
+    {
+      "productId": "demo-v1-mode-01",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-01-20261208.jpg",
+      "file": "demo-v1-mode-01-original.jpg",
+      "sha256": "4edee539c08549ba9e296a07bba7aa942da3e7a46185d1b8a9122a06aaecc272",
+      "originalColor": "Écru",
+      "action": "add",
+      "optionId": "demo-v1-mode-01-color-cover"
+    },
+    {
+      "productId": "demo-v1-mode-02",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-02-20261208.jpg",
+      "file": "demo-v1-mode-02-original.jpg",
+      "sha256": "4b447ea7c79e3ad0a1835415f01d44de35b46aba0fa616e481f44add2545a2ae",
+      "originalColor": "Bleu ciel",
+      "action": "add",
+      "optionId": "demo-v1-mode-02-color-cover"
+    },
+    {
+      "productId": "demo-v1-mode-03",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-03-20261208.jpg",
+      "file": "demo-v1-mode-03-original.jpg",
+      "sha256": "7330d86ccde805a56775f4b64b9e4533ec802bf991b9f36ac478f2b2f23ed883",
+      "originalColor": "Terracotta",
+      "action": "add",
+      "optionId": "demo-v1-mode-03-color-cover"
+    },
+    {
+      "productId": "demo-v1-mode-04",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-04-20261208.jpg",
+      "file": "demo-v1-mode-04-indigo.jpg",
+      "sha256": "17dcba8c5c97950e3fb1336cf37c66e3ab69672a106fa62971968048a5ebb6b0",
+      "originalColor": "Indigo",
+      "action": "reuse",
+      "optionId": "demo-v1-mode-04-color-0"
+    },
+    {
+      "productId": "demo-v1-mode-05",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-05-20261208.jpg",
+      "file": "demo-v1-mode-05-original.jpg",
+      "sha256": "406678e2a56e2bf1ad7059e7e51c5fe32722bd22c65410567ef708dbd0765fb1",
+      "originalColor": "Vert sauge",
+      "action": "add",
+      "optionId": "demo-v1-mode-05-color-cover"
+    },
+    {
+      "productId": "demo-v1-mode-06",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-06-20261208.jpg",
+      "file": "demo-v1-mode-06-sable.jpg",
+      "sha256": "3f426788a8a02bde5fb97830092f2cd0ba85cec69a4016b5cfb0de4f9b314e1f",
+      "originalColor": "Sable",
+      "action": "reuse",
+      "optionId": "demo-v1-mode-06-color-1"
+    },
+    {
+      "productId": "demo-v1-mode-07",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-07-20261208.jpg",
+      "file": "demo-v1-mode-07-original.jpg",
+      "sha256": "c8ce6964bbea4ae612e0550d355ee54902cf33c973d2a04bd3ea05da1ebac176",
+      "originalColor": "Vert sapin",
+      "action": "add",
+      "optionId": "demo-v1-mode-07-color-cover"
+    },
+    {
+      "productId": "demo-v1-mode-08",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-08-20261208.jpg",
+      "file": "demo-v1-mode-08-original.jpg",
+      "sha256": "0b5c25141368b8a004f994faa7f7a599d5ff66c3af997fd03eb46c17c874a102",
+      "originalColor": "Gris chiné",
+      "action": "add",
+      "optionId": "demo-v1-mode-08-color-cover"
+    },
+    {
+      "productId": "demo-v1-mode-09",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-09-20261208.jpg",
+      "file": "demo-v1-mode-09-original.jpg",
+      "sha256": "c8240769bd1a9667ccb0b11234a4f9578d42fec2af1c2535472cbe79a896ff6d",
+      "originalColor": "Kaki",
+      "action": "add",
+      "optionId": "demo-v1-mode-09-color-cover"
+    },
+    {
+      "productId": "demo-v1-mode-10",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-10-20261208.jpg",
+      "file": "demo-v1-mode-10-original.jpg",
+      "sha256": "52d32de86683ed216fc4bede25b2dbd49237a5e687ead41164549cdbdf0b9a06",
+      "originalColor": "Ivoire",
+      "action": "add",
+      "optionId": "demo-v1-mode-10-color-cover"
+    },
+    {
+      "productId": "demo-v1-mode-11",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-11-20261208.jpg",
+      "file": "demo-v1-mode-11-indigo.jpg",
+      "sha256": "543e1de33b29bdcf98e6d237aef341ddd0dd62ec5030510a34637b5e1dce2033",
+      "originalColor": "Indigo",
+      "action": "reuse",
+      "optionId": "demo-v1-mode-11-color-0"
+    },
+    {
+      "productId": "demo-v1-mode-12",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-12-20261208.jpg",
+      "file": "demo-v1-mode-12-original.jpg",
+      "sha256": "b2cfa992b18276f9e9250bd8f301522b4f44121e825592817f21726cac86daa7",
+      "originalColor": "Blanc",
+      "action": "add",
+      "optionId": "demo-v1-mode-12-color-cover"
+    },
+    {
+      "productId": "demo-v1-mode-14",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-14-expanded-20261208.jpg",
+      "file": "demo-v1-mode-14-original.jpg",
+      "sha256": "b0c320f2a00da97011c25afdfe463c2dd8f67824336ae77ffbdc03b45162cbab",
+      "originalColor": "Écru",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-mode-14-00"
+    },
+    {
+      "productId": "demo-v1-mode-15",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-15-expanded-20261208.jpg",
+      "file": "demo-v1-mode-15-original.jpg",
+      "sha256": "df871b3179b4deaf02ad22a38b50e36d83af3039beb4ea40b0f5a0a7d3ba447b",
+      "originalColor": "Vert olive",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-mode-15-00"
+    },
+    {
+      "productId": "demo-v1-mode-16",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-16-expanded-20261208.jpg",
+      "file": "demo-v1-mode-16-original.jpg",
+      "sha256": "98fbaaa37109ff38e46d5ceca16c57639fd617fa52cf42394bb87ccae6ed9699",
+      "originalColor": "Blanc",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-mode-16-00"
+    },
+    {
+      "productId": "demo-v1-mode-24",
+      "merchantId": "demo-v1-shop-mode",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-mode-24-expanded-20261208.jpg",
+      "file": "demo-v1-mode-24-original.jpg",
+      "sha256": "639426e406b86b103e1606427a8085dc10bd6c050c9ee39519f6b4c3168fdf6b",
+      "originalColor": "Beige",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-mode-24-00"
+    },
+    {
+      "productId": "demo-v1-petits-01",
+      "merchantId": "demo-v1-shop-petits",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-petits-01-20261208.jpg",
+      "file": "demo-v1-petits-01-original.jpg",
+      "sha256": "8c56b18549e5ff34e8cead8b58f7fc2dcadbaa7d971156da2985b0e28de37b76",
+      "originalColor": "Moutarde",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-petits-01-00"
+    },
+    {
+      "productId": "demo-v1-petits-02",
+      "merchantId": "demo-v1-shop-petits",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-petits-02-20261208.jpg",
+      "file": "demo-v1-petits-02-original.jpg",
+      "sha256": "533d549f9a8caff5a99811f4e9cfd069d04b737ef204460c7fe4d9189541a7e5",
+      "originalColor": "Rose corail",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-petits-02-00"
+    },
+    {
+      "productId": "demo-v1-petits-06",
+      "merchantId": "demo-v1-shop-petits",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-petits-06-20261208.jpg",
+      "file": "demo-v1-petits-06-original.jpg",
+      "sha256": "b4fec4142541f60283ea5ea4abd60f8f6a42f8f87b84361505e8d3e283dab561",
+      "originalColor": "Violet",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-petits-06-00"
+    },
+    {
+      "productId": "demo-v1-petits-07",
+      "merchantId": "demo-v1-shop-petits",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-petits-07-20261208.jpg",
+      "file": "demo-v1-petits-07-original.jpg",
+      "sha256": "7c4252cccc11160052ea6848df11714137587fe3b37f66b25c8f52e54210e9ed",
+      "originalColor": "Vert menthe",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-petits-07-00"
+    },
+    {
+      "productId": "demo-v1-petits-09",
+      "merchantId": "demo-v1-shop-petits",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-petits-09-20261208.jpg",
+      "file": "demo-v1-petits-09-original.jpg",
+      "sha256": "4f1bba805461edcf15e786cd2c6e4d22157c10ab7bdd6851c6afb989150f0358",
+      "originalColor": "Bleu marine",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-petits-09-00"
+    },
+    {
+      "productId": "demo-v1-petits-13",
+      "merchantId": "demo-v1-shop-petits",
+      "expectedCoverUrl": "https://api.sequoservice.com/test-catalog/demo-v1-petits-13-expanded-20261208.jpg",
+      "file": "demo-v1-petits-13-original.jpg",
+      "sha256": "83517f4fd59ba528f3d4375061bb8ef7971501fe9dd318e348115cde55d88a70",
+      "originalColor": "Terracotta",
+      "action": "link",
+      "optionId": "sequo-demo-color-v1-demo-v1-petits-13-00"
+    }
+  ]
+}
