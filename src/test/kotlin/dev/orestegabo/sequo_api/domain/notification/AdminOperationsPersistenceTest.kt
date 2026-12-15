@@ -7,6 +7,12 @@ import dev.orestegabo.sequo_api.domain.delivery.CourierAvailabilityStatus
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMission
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordDestination
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordMode
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationAction
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationOutcome
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationRecord
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationReviewDecision
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationReviewRecord
+import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrder
 import dev.orestegabo.sequo_api.domain.hub.HubLockerStatus
 import dev.orestegabo.sequo_api.domain.hub.RelayLockerGridRecord
 import dev.orestegabo.sequo_api.domain.hub.RelayLockerRecord
@@ -18,6 +24,7 @@ import dev.orestegabo.sequo_api.domain.order.OrderServiceLevel
 import dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutRecord
 import dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutStatus
 import dev.orestegabo.sequo_api.domain.party.CourierRecord
+import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.party.RelayPointRecord
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
 import jakarta.persistence.EntityManager
@@ -143,6 +150,52 @@ class AdminOperationsPersistenceTest @Autowired constructor(transactionManager: 
             ))
         }
         assertEquals(setOf(AdminOperationsArea.DELIVERIES, AdminOperationsArea.DASHBOARD), events().single().areas.toSet())
+    }
+
+    @Test
+    fun `cancellation reviews refresh the Orders queue even when the order row stays unchanged`() {
+        val orderId = "test-order-cancellation-review"
+        val merchantId = "test-shop-cancellation-review"
+        val cancellationId = "test-cancellation-review"
+        val (partId, actorId) = requireNotNull(transaction.execute {
+            insertOrder("cancellation-review")
+            entityManager.persist(MerchantRecord(id = merchantId, name = "Fixture shop"))
+            val part = MerchantSubOrder(subOrderCode = cancellationId, orderId = orderId, merchantId = merchantId)
+            entityManager.persist(part)
+            requireNotNull(part.id) to entityManager.find(CustomerOrderRecord::class.java, orderId).customerId
+        })
+        clearInvocations(broker)
+
+        transaction.executeWithoutResult {
+            entityManager.persist(MerchantCancellationRecord(
+                cancellationId, orderId, partId, merchantId,
+                MerchantCancellationAction.REQUEST_REVIEW, MerchantCancellationOutcome.REVIEW_REQUESTED,
+                actorId, "Fixture cancellation request", "fixture-cancel", now,
+            ))
+            entityManager.flush()
+            assertEquals(emptyList(), events())
+        }
+        assertEquals(listOf(AdminOperationsArea.ORDERS), events().single().areas)
+        clearInvocations(broker)
+
+        fun resolveReview() = entityManager.persist(MerchantCancellationReviewRecord(
+            cancellationId, MerchantCancellationReviewDecision.CONTINUE_FULFILLMENT,
+            "Fixture resolution", actorId, "fixture-resolve", now,
+        ))
+        transaction.executeWithoutResult { status ->
+            resolveReview()
+            entityManager.flush()
+            assertEquals(emptyList(), events())
+            status.setRollbackOnly()
+        }
+        assertEquals(emptyList(), events())
+
+        transaction.executeWithoutResult {
+            resolveReview()
+            entityManager.flush()
+            assertEquals(emptyList(), events())
+        }
+        assertEquals(listOf(AdminOperationsArea.ORDERS), events().single().areas)
     }
 
     private fun events(): List<AdminOperationsChanged> = mockingDetails(broker).invocations

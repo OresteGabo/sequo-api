@@ -5,6 +5,8 @@ import dev.orestegabo.sequo_api.domain.admin.PartnerKind
 import dev.orestegabo.sequo_api.domain.delivery.ConsolidationManifestRecord
 import dev.orestegabo.sequo_api.domain.delivery.CourierAvailabilityRecord
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMission
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationRecord
+import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationReviewRecord
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrder
 import dev.orestegabo.sequo_api.domain.hub.RelayLockerGridRecord
 import dev.orestegabo.sequo_api.domain.hub.RelayLockerRecord
@@ -84,7 +86,8 @@ internal class AdminOperationsChanges(
         }
         val changedAreas = when (entity) {
             is CustomerOrderRecord, is MerchantSubOrder -> EnumSet.of(ORDERS, DELIVERIES, DASHBOARD)
-            is CustomerOrderEventRecord, is CustomerOrderLineRecord -> EnumSet.of(ORDERS)
+            is CustomerOrderEventRecord, is CustomerOrderLineRecord,
+            is MerchantCancellationRecord, is MerchantCancellationReviewRecord -> EnumSet.of(ORDERS)
             is DeliveryMission, is CourierAvailabilityRecord -> EnumSet.of(DELIVERIES, DASHBOARD)
             is ConsolidationManifestRecord, is CourierRecord -> EnumSet.of(DELIVERIES)
             is RelayLockerRecord, is RelayLockerGridRecord -> EnumSet.of(LOCKERS)

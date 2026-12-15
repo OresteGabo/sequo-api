@@ -4,6 +4,7 @@ Reads and daily operations use the authenticated Operations (`ADMIN`), `STAFF_MA
 
 | Method and path | Contract |
 | --- | --- |
+| `GET /api/admin/web/orders/queue` | `view` selects `all`, `pending` or `attention`. The zero-based `page` returns up to 50 orders. Set `q` to search by full or partial public order and customer references |
 | `GET /api/admin/web/orders/{id}` | Recorded order header, priced lines/quantities, recorded food selection IDs/label, checkout delivery destination and actor/time event history |
 | `GET /api/admin/web/couriers` | Real courier IDs, linked user/display name, status, workforce/vehicle, pause state, active mission count, exact `updatedAt` |
 | `GET /api/admin/web/couriers/{id}` | `{courier, payOverview, history}`; payOverview reuses recorded-pay calculations and is null for an unlinked legacy courier |
@@ -14,6 +15,8 @@ Reads and daily operations use the authenticated Operations (`ADMIN`), `STAFF_MA
 | `PUT /api/admin/web/relay-sites/{id}/operator` | `{operatorUserId, reason, expectedUpdatedAt, idempotencyKey}` |
 | `DELETE /api/admin/web/relay-sites/{id}/operator` | Explicit removal with `{reason, expectedUpdatedAt, idempotencyKey}` |
 | `GET /api/catalog/products/{id}/customizations?includeInactive=true` | Complete recorded food menu, including inactive products/groups/options, for admin editing; default public reads remain unchanged |
+
+The Orders queue uses persisted merchant deadlines, unresolved merchant reviews and current delivery and outbound relay issues. Pending and Needs attention count open orders across all pages. Relay custody events supply the recorded incident time when available. Delivery problems and older relay issues use the last recorded update time when a separate incident time is unavailable. The queue is read-only and requires no schema migration.
 
 Order detail never returns raw checkout payloads, payment/provider references, PINs, credential hashes or free-text proof metadata. Destination/contact is available only on the selected admin order detail. A missing, malformed or mismatched legacy checkout snapshot preserves recorded order lines/amounts and returns `snapshotState=UNAVAILABLE_LEGACY` with unknown selections/destination; it does not infer data from today's catalog or customer profile.
 
