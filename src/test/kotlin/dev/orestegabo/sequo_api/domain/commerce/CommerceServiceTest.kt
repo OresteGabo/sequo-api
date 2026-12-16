@@ -13,6 +13,7 @@ import dev.orestegabo.sequo_api.domain.catalog.ProductMediaSource
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryModeChoice
 import dev.orestegabo.sequo_api.domain.platform.CustomerAddressKind
 import dev.orestegabo.sequo_api.domain.platform.CustomerAddressRecord
 import dev.orestegabo.sequo_api.domain.platform.CustomerAddressRepository
@@ -38,6 +39,11 @@ import kotlin.test.assertFailsWith
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.flyway.enabled=false",
         "sequo.cart.straight-line-dispatch-origin=0,0",
+        "sequo.delivery.zone-id=COMMERCE_TEST",
+        "sequo.delivery.max-distance-km=20",
+        "sequo.delivery.modes.express.enabled=true",
+        "sequo.delivery.modes.express.eta-min-minutes=30",
+        "sequo.delivery.modes.express.eta-max-minutes=60",
         "sequo.catalog.approved-generic-image-url=https://cdn.sequo.example/catalog/rice.webp",
     ]
 )
@@ -186,6 +192,7 @@ class CommerceServiceTest @Autowired constructor(
                 "Lomé", latitude = 0.0, longitude = Math.toDegrees(meters / 6_371_000.0),
             ))
             val quote = quotes.quote(customer, id)
+            assertEquals(DeliveryModeChoice.EXPRESS, quote.deliveryOption?.id)
             assertEquals(meters, quote.distanceMeters)
             assertEquals(fee, quote.deliveryFeeCfa)
             assertEquals(8500, quote.productTotalCfa)
