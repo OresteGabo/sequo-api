@@ -17,25 +17,33 @@ import dev.orestegabo.sequo_api.domain.commerce.CommerceProductRepository
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.payment.PaymentWebhookFixtureConfiguration
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
+import dev.orestegabo.sequo_api.domain.payment.SequoPaymentProviders
 import dev.orestegabo.sequo_api.domain.platform.CustomerAddressKind
 import dev.orestegabo.sequo_api.domain.platform.CustomerAddressRecord
 import dev.orestegabo.sequo_api.domain.platform.CustomerAddressRepository
+import dev.orestegabo.sequo_api.domain.store.MerchantNotAcceptingOrders
 import dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitsService
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Clock
 import java.time.Instant
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.mockito.Mockito.`when`
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.context.annotation.Import
 import org.springframework.context.ApplicationEventPublisher
+import org.springframework.test.context.bean.override.mockito.MockitoBean
 import org.springframework.transaction.support.TransactionTemplate
 
 @Import(PaymentWebhookFixtureConfiguration::class)
@@ -50,6 +58,9 @@ import org.springframework.transaction.support.TransactionTemplate
         "sequo.delivery.modes.express.enabled=true",
         "sequo.delivery.modes.express.eta-min-minutes=30",
         "sequo.delivery.modes.express.eta-max-minutes=60",
+        "sequo.delivery.modes.classic.enabled=true",
+        "sequo.delivery.modes.classic.eta-min-minutes=90",
+        "sequo.delivery.modes.classic.eta-max-minutes=120",
         "sequo.delivery.modes.deferred.enabled=true",
         "sequo.delivery.modes.deferred.eta-min-minutes=1440",
         "sequo.delivery.modes.deferred.eta-max-minutes=2880",
@@ -68,14 +79,22 @@ class ScheduledDeliveryCheckoutHttpTest @Autowired constructor(
     private val products: CommerceProductRepository,
     private val addresses: CustomerAddressRepository,
     private val pending: PendingPaymentCheckoutRepository,
+    private val legacyOrderController: OrderController,
+    private val checkoutPersistence: PendingPaymentCheckoutService,
     private val orders: CustomerOrderRecordRepository,
     private val events: ApplicationEventPublisher,
     private val transaction: TransactionTemplate,
     private val benefits: DeliveryBenefitsService,
 ) {
     @LocalServerPort private var port = 0
+    @MockitoBean(name = "merchantStoreClock") private lateinit var storeClock: Clock
     private val http = HttpClient.newHttpClient()
     private val mapper = ObjectMapper()
+
+    @BeforeEach
+    fun resetStoreTime() {
+        `when`(storeClock.instant()).thenReturn(Instant.now())
+    }
 
     @Test
     fun scheduledWaiverUsesStrictSubtotalAndOnlyCoversWeightThroughFifteenKilograms() {
@@ -112,11 +131,23 @@ class ScheduledDeliveryCheckoutHttpTest @Autowired constructor(
         val bulky = product(fixture, price = 1000, weight = null)
         addToCart(fixture, standard)
         addToCart(fixture, heavy, quantity = 2)
-        addToCart(fixture, bulky)
+        val cart = addToCart(fixture, bulky)
+        val missingWeightItem = cart["items"].single { it["product"]["id"].asText() == bulky.id }
 
-        assertTrue(quote(fixture)["availableDeliveryModes"].none { it["id"].asText() == "DEFERRED" })
+        val withoutWeight = quote(fixture)
+        assertTrue(withoutWeight["availableDeliveryModes"].none { it["id"].asText() == "DEFERRED" })
+        val unavailable = withoutWeight["unavailableDeliveryModes"].single()
+        assertEquals("DEFERRED", unavailable["id"].asText())
+        assertEquals("MISSING_ITEM_WEIGHT", unavailable["reason"].asText())
+        assertEquals(listOf(missingWeightItem["id"].asText()), unavailable["cartItemIds"].map { it.asText() })
+
+        val unavailableSelection = call("GET", "/api/cart/quote?addressId=${fixture.addressId}&deliveryMode=DEFERRED", fixture.customerToken)
+        assertEquals(400, unavailableSelection.statusCode(), unavailableSelection.body())
+        assertEquals("delivery_option_unavailable", mapper.readTree(unavailableSelection.body())["code"].asText())
+
         assertTrue(patchProduct(fixture, bulky, """{"bulky":true}""")["bulky"].asBoolean())
         val selected = quote(fixture, "DEFERRED")
+        assertTrue(selected.path("unavailableDeliveryModes").isMissingNode)
         val breakdown = selected["deliveryOption"]["scheduledPricing"]
         assertEquals(400, breakdown["distanceBaseFeeCfa"].asInt())
         assertEquals(0, breakdown["distanceFeeCfa"].asInt())
@@ -142,6 +173,152 @@ class ScheduledDeliveryCheckoutHttpTest @Autowired constructor(
         assertEquals(2, savedBreakdown.specialItems.size)
         assertEquals(400, savedBreakdown.distanceBaseFeeCfa)
         assertEquals(withPoints["totalCfa"].asInt() + 1000, saved.amountCfa)
+    }
+
+    @Test
+    fun weeklyClosingChangesTheAvailableModeAndRejectsAnOldExpressCheckout() {
+        val fixture = fixture()
+        val pantry = product(fixture, price = 1000, weight = 1000).also {
+            it.category = "grocery"
+            it.subcategory = "Pantry"
+            products.save(it)
+        }
+        setStoreTime("2027-01-05T10:00:00Z")
+        setWeeklyStoreHours(fixture)
+        val cart = addToCart(fixture, pantry)
+        val itemId = cart["items"].single()["id"].asText()
+        val openQuote = quote(fixture, "EXPRESS")
+        assertEquals(setOf("EXPRESS", "CLASSIC", "DEFERRED"), openQuote["availableDeliveryModes"].map { it["id"].asText() }.toSet())
+
+        setStoreTime("2027-01-05T18:00:00Z")
+        val storefront = read("GET", "/api/catalog/merchants/${fixture.merchantId}", fixture.customerToken)
+        assertEquals("Closed", storefront["openStatus"].asText())
+        assertTrue(storefront["scheduledDeliveryOnly"].asBoolean())
+        assertTrue(storefront["canAcceptOrders"].asBoolean())
+        assertEquals("SCHEDULED_ONLY", storefront["products"].single()["orderingMode"].asText())
+        assertTrue(storefront["products"].single()["canAcceptOrders"].asBoolean())
+
+        val stale = call("POST", "/api/orders/checkouts", fixture.customerToken,
+            checkoutBody(fixture, openQuote).replace("DEFERRED", "EXPRESS"))
+        assertEquals(409, stale.statusCode(), stale.body())
+        assertEquals("quote_changed", mapper.readTree(stale.body())["code"].asText())
+        assertTrue(pending.findByCustomerIdOrderByCreatedAtDesc(fixture.customerId).isEmpty())
+        val staleImplicit = call("POST", "/api/orders/checkouts", fixture.customerToken,
+            checkoutBody(fixture, openQuote).replace(",\"deliveryMode\":\"DEFERRED\"", ""))
+        assertEquals(409, staleImplicit.statusCode(), staleImplicit.body())
+
+        addToCart(fixture, pantry, quantity = 2)
+        val afterHours = quote(fixture)
+        assertEquals("DEFERRED", afterHours["deliveryOption"]["id"].asText())
+        assertEquals("DEFERRED", afterHours["availableDeliveryModes"].single()["id"].asText())
+        val closedOptions = afterHours["unavailableDeliveryModes"].associateBy { it["id"].asText() }
+        assertEquals(setOf("EXPRESS", "CLASSIC"), closedOptions.keys)
+        assertTrue(closedOptions.values.all {
+            it["reason"].asText() == "STORE_CLOSED" && it["cartItemIds"].single().asText() == itemId
+        })
+
+        val placed = call("POST", "/api/orders/checkouts", fixture.customerToken, checkoutBody(fixture, afterHours))
+        assertEquals(202, placed.statusCode(), placed.body())
+        val saved = pending.findByCustomerIdOrderByCreatedAtDesc(fixture.customerId).single()
+        assertEquals("DEFERRED", mapper.readPendingRequest(saved.requestPayload).deliveryOption?.id?.name)
+    }
+
+    @Test
+    fun perishablesRequireAnOpenStoreAndAnExpressOffer() {
+        val fixture = fixture()
+        val fresh = product(fixture, price = 1500, weight = 1000).also {
+            it.category = "grocery"
+            it.subcategory = "Produce"
+            products.save(it)
+        }
+        val pantry = product(fixture, price = 1000, weight = 1000)
+        setStoreTime("2027-01-05T10:00:00Z")
+        setWeeklyStoreHours(fixture)
+        addToCart(fixture, pantry)
+        val cart = addToCart(fixture, fresh)
+        val freshItemId = cart["items"].single { it["product"]["id"].asText() == fresh.id }["id"].asText()
+
+        val openQuote = quote(fixture)
+        assertEquals("EXPRESS", openQuote["availableDeliveryModes"].single()["id"].asText())
+        assertEquals("EXPRESS", openQuote["deliveryOption"]["id"].asText())
+        val product = read("GET", "/api/catalog/products/${fresh.id}", fixture.customerToken)
+        assertEquals("EXPRESS_ONLY", product["orderingMode"].asText())
+        assertTrue(product["canAcceptOrders"].asBoolean())
+        val restrictions = openQuote["unavailableDeliveryModes"].associateBy { it["id"].asText() }
+        assertEquals(setOf("CLASSIC", "DEFERRED"), restrictions.keys)
+        assertTrue(restrictions.values.all {
+            it["reason"].asText() == "ITEMS_NOT_SUPPORTED" && it["cartItemIds"].single().asText() == freshItemId
+        })
+        val classic = call("GET", "/api/cart/quote?addressId=${fixture.addressId}&deliveryMode=CLASSIC", fixture.customerToken)
+        assertEquals(400, classic.statusCode(), classic.body())
+        assertEquals("delivery_option_unavailable", mapper.readTree(classic.body())["code"].asText())
+
+        setStoreTime("2027-01-05T18:00:00Z")
+        val closedProduct = read("GET", "/api/catalog/products/${fresh.id}", fixture.customerToken)
+        assertEquals("REQUIRES_OPEN_STORE", closedProduct["orderingMode"].asText())
+        assertTrue(!closedProduct["canAcceptOrders"].asBoolean())
+        val blocked = call("GET", "/api/cart/quote?addressId=${fixture.addressId}", fixture.customerToken)
+        assertEquals(400, blocked.statusCode(), blocked.body())
+        val blockedQuote = mapper.readTree(blocked.body())
+        assertEquals("delivery_mode_required", blockedQuote["code"].asText())
+        val modes = blockedQuote["details"]["unavailableDeliveryModes"].associateBy { it["id"].asText() }
+        assertEquals("STORE_CLOSED", modes.getValue("EXPRESS")["reason"].asText())
+        assertEquals("ITEMS_NOT_SUPPORTED", modes.getValue("DEFERRED")["reason"].asText())
+        assertEquals(freshItemId, modes.getValue("DEFERRED")["cartItemIds"].single().asText())
+        assertTrue(pending.findByCustomerIdOrderByCreatedAtDesc(fixture.customerId).isEmpty())
+
+        setWeeklyStoreHours(fixture, closedDate = "2027-01-05")
+        val exception = call("GET", "/api/cart/quote?addressId=${fixture.addressId}&deliveryMode=DEFERRED", fixture.customerToken)
+        assertEquals(400, exception.statusCode(), exception.body())
+        assertEquals("merchant_not_accepting_orders", mapper.readTree(exception.body())["code"].asText())
+    }
+
+    @Test
+    fun legacyPickupForAKnownMerchantNeedsOpenHoursAndKeepsExistingReplays() {
+        val fixture = fixture()
+        setStoreTime("2027-01-05T10:00:00Z")
+        setWeeklyStoreHours(fixture)
+        fun request(sellerId: String = fixture.merchantId): OrderProcessingRequest {
+            val checkoutId = "legacy-pickup-${UUID.randomUUID()}"
+            val line = OrderLineRequest("legacy-product", sellerId, "Fixture shop", "Fixture product",
+                OrderProductCategory.GenericSealedItem, 1, 1500, photoEvidence = ProductPhotoEvidence.GenericCatalogImage)
+            return OrderProcessingRequest(checkoutId, fixture.customerId, OrderServiceLevel.Regular,
+                OrderRoute.Pickup, listOf(line), 0.0, paymentProvider = SequoPaymentProviders.YasTogo,
+                paymentReference = checkoutId)
+        }
+
+        val existing = request()
+        val accepted = legacyOrderController.processOrder(fixture.customerId, existing)
+        assertEquals(202, accepted.statusCode.value())
+        val pendingResult = assertIs<OrderProcessingResult.AwaitingPaymentValidation>(accepted.body)
+        assertEquals(0, pendingResult.pricing.delivery.finalDeliveryFeeCfa)
+
+        setStoreTime("2027-01-05T18:00:00Z")
+        assertEquals(202, legacyOrderController.processOrder(fixture.customerId, existing).statusCode.value())
+        val fresh = request()
+        assertFailsWith<MerchantNotAcceptingOrders> {
+            legacyOrderController.processOrder(fixture.customerId, fresh)
+        }
+        assertFailsWith<MerchantNotAcceptingOrders> {
+            checkoutPersistence.recordLegacySubmission(fresh, pendingResult)
+        }
+        assertTrue(pending.findById(fresh.checkoutId).isEmpty)
+        assertEquals(202, legacyOrderController.processOrder(fixture.customerId, request("legacy-synthetic-shop")).statusCode.value())
+    }
+
+    private fun setStoreTime(time: String) {
+        `when`(storeClock.instant()).thenReturn(Instant.parse(time))
+    }
+
+    private fun setWeeklyStoreHours(fixture: Fixture, closedDate: String? = null) {
+        val path = "/api/merchant/store?merchantId=${fixture.merchantId}"
+        val revision = read("GET", path, fixture.vendorToken)["updatedAt"].asText()
+        val schedule = (1..7).joinToString(",") { day -> """{"dayOfWeek":$day,"opensAt":"09:00","closesAt":"17:00","closed":false}""" }
+        val exceptions = closedDate?.let { """[{"date":"$it","closed":true}]""" } ?: "[]"
+        read("PUT", path, fixture.vendorToken, """{"open":true,"acceptingOrders":true,"timezone":"Africa/Lome",
+            "openingHours":[$schedule],"temporaryExceptions":$exceptions,"temporaryClosure":null,"closureReason":null,
+            "reason":"Checkout fixture",
+            "expectedUpdatedAt":"$revision","idempotencyKey":"${UUID.randomUUID()}"}""")
     }
 
     @Test

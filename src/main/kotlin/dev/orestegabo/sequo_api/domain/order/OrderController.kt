@@ -87,6 +87,7 @@ class OrderController(
         )
         
         val result = pendingPaymentCheckouts.replayLegacySubmission(secureRequest) ?: run {
+            pendingPaymentCheckouts.requireLegacyPickupOpen(secureRequest)
             val computed = factory.processorFor(secureRequest.serviceLevel).process(secureRequest)
             try {
                 pendingPaymentCheckouts.recordLegacySubmission(secureRequest, computed)

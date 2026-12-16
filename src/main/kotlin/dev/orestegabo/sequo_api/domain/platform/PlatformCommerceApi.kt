@@ -57,7 +57,13 @@ import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_GROUPS
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_OPTIONS_PER_GROUP
 import dev.orestegabo.sequo_api.domain.catalog.validatedCustomizationSelections
 import dev.orestegabo.sequo_api.domain.referral.customerSignupReferralId
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryModeChoice
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryOptionsService
+import dev.orestegabo.sequo_api.domain.delivery.requiresExpressDelivery
+import dev.orestegabo.sequo_api.domain.pricing.ScheduledDeliveryPricingService
+import dev.orestegabo.sequo_api.domain.store.MerchantNotAcceptingOrders
 import dev.orestegabo.sequo_api.domain.store.MerchantStoreService
+import dev.orestegabo.sequo_api.domain.store.StoreOrderingAvailability
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.stereotype.Service
 import dev.orestegabo.sequo_api.domain.payment.PaymentConfigurationStatus
@@ -511,6 +517,8 @@ class PlatformCommerceService(
     private val publication: CatalogPublication,
     private val catalogGallery: CatalogGallery,
     private val merchantStores: MerchantStoreService,
+    private val deliveryOptions: DeliveryOptionsService,
+    private val scheduledPricing: ScheduledDeliveryPricingService,
     private val customizationGroups: ProductCustomizationGroupRepository,
     private val customizationOptions: ProductCustomizationOptionRepository,
     private val cooperatives: MerchantCooperativeRepository,
@@ -737,7 +745,10 @@ class PlatformCommerceService(
             ?: throw CatalogPurchaseUnavailable(CatalogUnavailabilityCode.OFFER_UNAVAILABLE, id)
         if (!publication.visible(product)) throw CatalogPurchaseUnavailable(CatalogUnavailabilityCode.OFFER_UNAVAILABLE, id)
         if (product.outOfStock) throw CatalogPurchaseUnavailable(CatalogUnavailabilityCode.OUT_OF_STOCK, product.id)
-        if (checkStoreAvailability) product.merchantId?.let { merchantStores.quoteRevisions(listOf(it)) }
+        val storeAvailability = if (checkStoreAvailability) product.merchantId?.let { merchantId ->
+            merchantStores.publicOrderingAvailability(listOf(merchantId))[merchantId]
+        } else null
+        if (storeAvailability == StoreOrderingAvailability.CLOSED) throw MerchantNotAcceptingOrders()
         val base = requireNotNull(product.basePriceCfa) { "Product has no listed price." }
         val configuredGroups = customizations(product.id).filter { it.active }
         val groups = configuredGroups.mapNotNull { group ->
@@ -771,8 +782,15 @@ class PlatformCommerceService(
         val measurement = selectedProductMeasurement(configuredGroups, request.selections)
         val measuredBase = priceForProductMeasure(base, measurement?.first)
         require(measuredBase.toLong() + options <= Int.MAX_VALUE) { "Customized product price is too large." }
-        return ProductCustomizationQuote(product.id, measuredBase, options.toInt(), (measuredBase + options).toInt(),
+        val quote = ProductCustomizationQuote(product.id, measuredBase, options.toInt(), (measuredBase + options).toInt(),
             measurement?.first, measurement?.second)
+        if (storeAvailability == StoreOrderingAvailability.OUTSIDE_HOURS) {
+            val weight = quote.measuredDeliveryWeightGrams() ?: product.unitDeliveryWeightGrams
+            if (requiresExpressDelivery(product.category, product.subcategory) ||
+                !deliveryOptions.configured(DeliveryModeChoice.DEFERRED) || !scheduledPricing.hasRequiredItemWeight(weight, product.bulky)
+            ) throw MerchantNotAcceptingOrders()
+        }
+        return quote
     }
 
     @Transactional

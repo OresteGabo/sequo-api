@@ -32,13 +32,21 @@ import dev.orestegabo.sequo_api.domain.catalog.MAX_CATALOG_CAPTURE_AGE_SECONDS
 import dev.orestegabo.sequo_api.domain.catalog.MAX_PUBLIC_JPEG_BYTES
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.catalog.catalogProductImagePath
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryModeChoice
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryOptionsService
+import dev.orestegabo.sequo_api.domain.delivery.requiresExpressDelivery
 import dev.orestegabo.sequo_api.domain.platform.PlatformCommerceService
+import dev.orestegabo.sequo_api.domain.platform.ProductMeasureUnit
+import dev.orestegabo.sequo_api.domain.platform.ProductOptionType
 import dev.orestegabo.sequo_api.domain.platform.ProductCustomizationGroupDto
 import dev.orestegabo.sequo_api.domain.platform.measuredDeliveryWeightGrams
 import dev.orestegabo.sequo_api.domain.platform.QuoteProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.platform.ReplaceProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import dev.orestegabo.sequo_api.domain.pricing.ScheduledDeliveryPricingService
+import dev.orestegabo.sequo_api.domain.store.MerchantStorePolicy
 import dev.orestegabo.sequo_api.domain.store.MerchantStorefrontProfileService
+import dev.orestegabo.sequo_api.domain.store.StoreOrderingAvailability
 import dev.orestegabo.sequo_api.domain.store.merchantStorefrontImageUrl
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelPolicy
 import dev.orestegabo.sequo_api.domain.relay.catalogRelayCategory
@@ -352,7 +360,11 @@ data class MerchantStorefrontDto(
     val coverUrl: String? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val canAcceptOrders: Boolean? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    val scheduledDeliveryOnly: Boolean = false,
 )
+
+enum class ProductOrderingMode { SCHEDULED_ONLY, EXPRESS_ONLY, REQUIRES_OPEN_STORE }
 
 data class CatalogProductDto(
     val id: String,
@@ -389,6 +401,8 @@ data class CatalogProductDto(
     val outOfStock: Boolean = false,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val canAcceptOrders: Boolean? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val orderingMode: ProductOrderingMode? = null,
 )
 
 data class CatalogPromotionDto(
@@ -593,6 +607,8 @@ class CommerceService(
     private val merchantStores: dev.orestegabo.sequo_api.domain.store.MerchantStoreService,
     private val publication: CatalogPublication,
     private val merchantProfiles: MerchantStorefrontProfileService,
+    private val deliveryOptions: DeliveryOptionsService,
+    private val scheduledPricing: ScheduledDeliveryPricingService,
     private val publicReferences: PublicReferenceRegistry? = null,
     private val productReferences: dev.orestegabo.sequo_api.domain.catalog.ProductReferenceService? = null,
 ) {
@@ -612,17 +628,21 @@ class CommerceService(
     private fun storefrontDto(
         shop: PublicCatalogShop,
         storeProducts: List<CatalogProductDto>,
-        openStatus: String?,
+        availability: StoreOrderingAvailability?,
         issueReferences: Boolean = true,
     ): MerchantStorefrontDto? {
         if (storeProducts.isEmpty()) return null
+        val openStatus = availability?.let { if (it == StoreOrderingAvailability.OPEN) "Open" else "Closed" }
+        val scheduledOnly = availability == StoreOrderingAvailability.OUTSIDE_HOURS &&
+            storeProducts.any { it.orderingMode == ProductOrderingMode.SCHEDULED_ONLY && it.canAcceptOrders == true }
         val merchant = shop.merchant
         val profile = shop.storefront
         val dto = profile?.toStorefrontDto(merchant, storeProducts)?.copy(openStatus = openStatus ?: profile.openStatus)
             ?: merchant.toMerchantStorefrontDto(storeProducts, openStatus)
         return dto.copy(
             publicReference = catalogReference(PublicReferenceKind.MERCHANT, merchant.id, issueReferences),
-            canAcceptOrders = openStatus != "Closed",
+            canAcceptOrders = openStatus != "Closed" || scheduledOnly,
+            scheduledDeliveryOnly = scheduledOnly,
         )
     }
 
@@ -631,10 +651,33 @@ class CommerceService(
 
     private fun publicCatalogDtos(
         records: List<ProductRecord>,
-        openStatuses: Map<String, String>,
+        storeAvailability: Map<String, StoreOrderingAvailability>,
         issueReferences: Boolean = true,
-    ): List<CatalogProductDto> = catalogDtos(records, showConfiguredBargaining = false, issueReferences = issueReferences).map { dto ->
-        dto.copy(canAcceptOrders = dto.merchantId != null && openStatuses[dto.merchantId] != "Closed" && dto.canSell())
+    ): List<CatalogProductDto> {
+        val expressConfigured = deliveryOptions.configured(DeliveryModeChoice.EXPRESS)
+        val deferredConfigured = deliveryOptions.configured(DeliveryModeChoice.DEFERRED)
+        return catalogDtos(records, showConfiguredBargaining = false, issueReferences = issueReferences).map { dto ->
+            val expressOnly = requiresExpressDelivery(dto.category, dto.subcategory)
+            val availability = storeAvailability[dto.merchantId] ?: StoreOrderingAvailability.OPEN
+            val orderMode = when {
+                availability == StoreOrderingAvailability.CLOSED -> null
+                availability == StoreOrderingAvailability.OUTSIDE_HOURS -> {
+                    val hasScheduledWeight = scheduledPricing.hasRequiredItemWeight(dto.unitDeliveryWeightGrams, dto.bulky) ||
+                        dto.customizations.any { group ->
+                            group.active && group.type == ProductOptionType.MEASURE &&
+                                (group.unit == ProductMeasureUnit.KG || group.unit == ProductMeasureUnit.G) &&
+                                group.options.any { it.active }
+                        }
+                    if (!expressOnly && deferredConfigured && hasScheduledWeight) ProductOrderingMode.SCHEDULED_ONLY
+                    else ProductOrderingMode.REQUIRES_OPEN_STORE
+                }
+                expressOnly -> ProductOrderingMode.EXPRESS_ONLY
+                else -> null
+            }
+            val accepts = availability != StoreOrderingAvailability.CLOSED && orderMode != ProductOrderingMode.REQUIRES_OPEN_STORE &&
+                (orderMode != ProductOrderingMode.EXPRESS_ONLY || expressConfigured)
+            dto.copy(canAcceptOrders = dto.merchantId != null && accepts && dto.canSell(), orderingMode = orderMode)
+        }
     }
 
     private fun publicId(kind: PublicReferenceKind, raw: String, field: String): String {
@@ -649,13 +692,13 @@ class CommerceService(
         val merchantIds = candidates.mapNotNull { it.merchantId }.distinct()
         val shops = publication.visibleShops(merchantIds)
         val activeProducts = candidates.visibleOffers(shops)
-        val storeOpenStatuses = merchantStores.publicOpenStatuses(shops.keys)
-        val catalogProducts = publicCatalogDtos(activeProducts, storeOpenStatuses)
+        val storeAvailability = merchantStores.publicOrderingAvailability(shops.keys)
+        val catalogProducts = publicCatalogDtos(activeProducts, storeAvailability)
         val productsByMerchant = catalogProducts.groupBy { it.merchantId }
         val storefrontDtos = merchantIds.mapNotNull(shops::get)
             .sortedBy { it.storefront?.sortOrder ?: Int.MAX_VALUE }
             .mapNotNull { shop ->
-                storefrontDto(shop, productsByMerchant[shop.merchant.id].orEmpty(), storeOpenStatuses[shop.merchant.id])
+                storefrontDto(shop, productsByMerchant[shop.merchant.id].orEmpty(), storeAvailability[shop.merchant.id])
             }
 
         return CommerceHomeDto(
@@ -703,7 +746,7 @@ class CommerceService(
             .sortedWith(compareBy<ProductRecord> { it.sortOrder }.thenByDescending { it.createdAt })
         if (includeArchived) return catalogDtos(visible, showConfiguredBargaining = true)
         val shops = publication.visibleShops(visible.mapNotNull { it.merchantId }.distinct())
-        return publicCatalogDtos(visible.visibleOffers(shops), merchantStores.publicOpenStatuses(shops.keys))
+        return publicCatalogDtos(visible.visibleOffers(shops), merchantStores.publicOrderingAvailability(shops.keys))
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -711,7 +754,7 @@ class CommerceService(
         val id = publicId(PublicReferenceKind.PRODUCT, productId, "productId")
         val product = products.findByIdAndStatus(id, CatalogProductStatus.ACTIVE) ?: return null
         if (!publication.visible(product)) return null
-        return publicCatalogDtos(listOf(product), merchantStores.publicOpenStatuses(listOfNotNull(product.merchantId))).single()
+        return publicCatalogDtos(listOf(product), merchantStores.publicOrderingAvailability(listOfNotNull(product.merchantId))).single()
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -721,8 +764,8 @@ class CommerceService(
         val published = products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(id)
             .filter { it.status == CatalogProductStatus.ACTIVE }
         if (published.isEmpty()) return null
-        val statuses = merchantStores.publicOpenStatuses(listOf(id))
-        return storefrontDto(shop, publicCatalogDtos(published, statuses), statuses[id])
+        val availability = merchantStores.publicOrderingAvailability(listOf(id))
+        return storefrontDto(shop, publicCatalogDtos(published, availability), availability[id])
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -734,10 +777,10 @@ class CommerceService(
         val visibleShop = approved && profile?.active != false
         val records = products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(merchantId)
         val publicRecords = if (visibleShop) records.filter { it.status == CatalogProductStatus.ACTIVE } else emptyList()
-        val shopOpenStatus = if (!store.configured) null else if (store.canAcceptOrders) "Open" else "Closed"
-        val openStatuses = if (shopOpenStatus == null) emptyMap() else mapOf(merchantId to shopOpenStatus)
-        val publicProducts = publicCatalogDtos(publicRecords, openStatuses, issueReferences = false)
-        val storefront = storefrontDto(PublicCatalogShop(merchant, profile), publicProducts, shopOpenStatus, issueReferences = false)
+        val availability = if (store.configured) MerchantStorePolicy.orderingAvailability(store.openStatus) else null
+        val storeAvailability = if (availability == null) emptyMap() else mapOf(merchantId to availability)
+        val publicProducts = publicCatalogDtos(publicRecords, storeAvailability, issueReferences = false)
+        val storefront = storefrontDto(PublicCatalogShop(merchant, profile), publicProducts, availability, issueReferences = false)
         val published = publicProducts.associateBy { it.id }
         val galleries = catalogGallery.galleries(records)
         val optionGroups = platformCommerce.customizationsByProduct(records.map { it.id })
@@ -805,7 +848,7 @@ class CommerceService(
         val target = products.findByIdAndStatus(targetId, CatalogProductStatus.ACTIVE) ?: return emptyList()
         if (!publication.visible(target)) return emptyList()
         val related = products.findRelatedActiveProductsByCategory(targetId, PageRequest.of(0, limit))
-        return publicCatalogDtos(related, merchantStores.publicOpenStatuses(related.mapNotNull { it.merchantId }.distinct()))
+        return publicCatalogDtos(related, merchantStores.publicOrderingAvailability(related.mapNotNull { it.merchantId }.distinct()))
     }
 
     private fun catalogDtos(

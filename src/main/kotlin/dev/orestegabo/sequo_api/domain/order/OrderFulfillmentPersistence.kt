@@ -26,6 +26,7 @@ import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelRecordRepository
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelStatus
 import dev.orestegabo.sequo_api.domain.relay.isRelayRiderPickupAttempt
+import dev.orestegabo.sequo_api.domain.returns.ReturnRequestRecord
 import dev.orestegabo.sequo_api.domain.returns.ReturnRequestRecordRepository
 import dev.orestegabo.sequo_api.domain.returns.ReturnStatus
 import dev.orestegabo.sequo_api.domain.settlement.DeliveryShortfallCommand
@@ -386,6 +387,7 @@ data class CustomerMerchantOrderProgress(
 )
 
 enum class CustomerRefundStatus { NOT_RECORDED, INSTRUCTION_RECORDED, UNCONFIRMED }
+enum class CustomerReturnState { ONGOING, CLOSED }
 
 data class CustomerOrderDetails(
     val order: CustomerOrderSnapshot,
@@ -396,6 +398,8 @@ data class CustomerOrderDetails(
     val deliveries: List<DeliveryTrackingSnapshot> = emptyList(),
     val orderUnderReview: Boolean,
     val refundStatus: CustomerRefundStatus,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val returnState: CustomerReturnState? = null,
 )
 
 data class OrderFulfillmentResponse(
@@ -421,7 +425,10 @@ class OrderFulfillmentPersistenceService(
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun listForCustomer(customerId: String): List<CustomerOrderDetails> {
         require(customerId.isNotBlank()) { "customerId cannot be blank." }
-        return orders.findByCustomerIdOrderByCreatedAtDesc(customerId).map(::toCustomerDetails)
+        val customerOrders = orders.findByCustomerIdOrderByCreatedAtDesc(customerId)
+        if (customerOrders.isEmpty()) return emptyList()
+        val returnsByOrder = returns.findByCustomerIdOrderByCreatedAtDesc(customerId).groupBy { it.orderId }
+        return customerOrders.map { toCustomerDetails(it, returnsByOrder[it.id].orEmpty()) }
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -430,7 +437,8 @@ class OrderFulfillmentPersistenceService(
         require(customerId.isNotBlank()) { "customerId cannot be blank." }
         val order = orders.findById(orderId).orElse(null) ?: return null
         if (order.customerId != customerId) return null
-        return toCustomerDetails(order)
+        val ownedReturns = returns.findByOrderIdOrderByCreatedAtDesc(order.id).filter { it.customerId == customerId }
+        return toCustomerDetails(order, ownedReturns)
     }
 
     @Transactional(readOnly = true)
@@ -480,7 +488,7 @@ class OrderFulfillmentPersistenceService(
             merchantSubOrders = merchantSubOrders,
         )
 
-    private fun toCustomerDetails(order: CustomerOrderRecord): CustomerOrderDetails {
+    private fun toCustomerDetails(order: CustomerOrderRecord, ownedReturns: List<ReturnRequestRecord>): CustomerOrderDetails {
         val parts = merchantParts.findByOrderId(order.id)
         val merchantsByPart = parts.associate { it.id to it.merchantId }
         val underReview = merchantFulfillment.orderUnderReview(order)
@@ -517,7 +525,12 @@ class OrderFulfillmentPersistenceService(
                 CustomerOrderTimelineItem(it.eventType, it.createdAt)
             },
             orderUnderReview = underReview,
-            refundStatus = refundStatus(order),
+            refundStatus = refundStatus(order, ownedReturns),
+            returnState = when {
+                ownedReturns.isEmpty() -> null
+                ownedReturns.all { it.status == ReturnStatus.Rejected } -> CustomerReturnState.CLOSED
+                else -> CustomerReturnState.ONGOING
+            },
         )
     }
 
@@ -539,11 +552,10 @@ class OrderFulfillmentPersistenceService(
         cancellationReviewPending = cancellationReviewPending,
     )
 
-    private fun refundStatus(order: CustomerOrderRecord): CustomerRefundStatus {
+    private fun refundStatus(order: CustomerOrderRecord, ownedReturns: List<ReturnRequestRecord>): CustomerRefundStatus {
         if (order.orderStatus !in setOf(CustomerOrderStatus.DELIVERED, CustomerOrderStatus.RETURN_REQUESTED, CustomerOrderStatus.REFUNDED)) {
             return CustomerRefundStatus.NOT_RECORDED
         }
-        val ownedReturns = returns.findByOrderIdOrderByCreatedAtDesc(order.id).filter { it.customerId == order.customerId }
         return when {
             order.orderStatus == CustomerOrderStatus.REFUNDED -> CustomerRefundStatus.UNCONFIRMED
             ownedReturns.any { it.refundInstructionId != null } -> CustomerRefundStatus.INSTRUCTION_RECORDED

@@ -216,6 +216,7 @@ class ReturnCustodyHttpTest @Autowired constructor(
         assertEquals("RETURN_REQUESTED", orderDetail["order"]["orderStatus"].asText())
         assertEquals("Validated", orderDetail["order"]["paymentStatus"].asText())
         assertEquals("INSTRUCTION_RECORDED", orderDetail["refundStatus"].asText())
+        assertEquals("ONGOING", orderDetail["returnState"].asText())
         assertFalse(orderDetail.toString().contains(instruction["id"].asText()))
         val merchant = get("/api/returns/merchant?merchantId=$merchantId", vendor.token).single()
         assertEquals(id, merchant["id"].asText())
@@ -347,6 +348,10 @@ class ReturnCustodyHttpTest @Autowired constructor(
         val inspected = post("$root/inspection", operations.token, ReturnCustodyFixtures.inspectionBody("inspection-$id", "REJECTED"))
         assertEquals("Rejected", inspected["status"].asText())
         assertEquals("REJECTED", inspected["inspectionDecision"].asText())
+        val orderDetail = get("/api/orders/${fixture.orderId}", fixture.owner.token)
+        assertEquals("CLOSED", orderDetail["returnState"].asText())
+        val historyRow = get("/api/orders", fixture.owner.token).single { it["order"]["id"].asText() == fixture.orderId }
+        assertEquals("CLOSED", historyRow["returnState"].asText())
         assertEquals(400, call("POST", "$root/refund", admin.token, ReturnCustodyFixtures.refundBody(3000, "refund-$id")).statusCode())
         assertTrue(get(root, admin.token).path("refundInstruction").isNull || get(root, admin.token).path("refundInstruction").isMissingNode)
         assertEquals(CustomerOrderStatus.RETURN_REQUESTED, orders.findById(fixture.orderId).orElseThrow().orderStatus)

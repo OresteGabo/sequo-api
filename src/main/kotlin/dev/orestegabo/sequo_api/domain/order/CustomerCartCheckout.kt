@@ -60,6 +60,7 @@ data class CustomerCheckoutSummary(
 )
 
 data class CheckoutLineSummary(
+    val productId: String,
     val productName: String,
     val quantity: Int,
     val optionLabel: String? = null,
@@ -215,7 +216,9 @@ class CustomerCartCheckoutService(
         checkoutId,
         if (status == PendingPaymentCheckoutStatus.COMPLETED) checkoutId.toOrderId() else null,
         status, amountCfa, paymentProvider, request.relayDestination?.name ?: request.homeDestination?.label, createdAt,
-        request.lines.map { CheckoutLineSummary(it.productName, it.quantity, it.optionLabel, it.preparationNote) },
+        request.lines.map { line ->
+            CheckoutLineSummary(line.productId, line.productName, line.quantity, line.optionLabel, line.preparationNote)
+        },
         publicReference = references.referenceOrNull(PublicReferenceKind.CHECKOUT, checkoutId),
         testOrder = dev.orestegabo.sequo_api.domain.testaccess.isNoFundsTestOrder(paymentReference),
         paymentSandbox = paymentReference.startsWith(dev.orestegabo.sequo_api.domain.payment.KKIAPAY_SANDBOX_REFERENCE),

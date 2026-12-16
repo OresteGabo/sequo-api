@@ -121,6 +121,7 @@ class PendingPaymentCheckoutService(
     private val claims: PaymentTransactionClaimRepository,
     private val orders: CustomerOrderRecordRepository,
     private val entityManager: jakarta.persistence.EntityManager,
+    private val merchantStores: dev.orestegabo.sequo_api.domain.store.MerchantStoreService,
 ) {
     private val objectMapper = ObjectMapper()
     private val logger = LoggerFactory.getLogger(javaClass)
@@ -159,6 +160,12 @@ class PendingPaymentCheckoutService(
         }
     }
 
+    internal fun requireLegacyPickupOpen(request: OrderProcessingRequest) {
+        if (request.route == OrderRoute.Pickup) {
+            merchantStores.requireOpenForLegacyPickup(request.lines.map { it.sellerId })
+        }
+    }
+
     @Transactional(rollbackFor = [Exception::class])
     fun recordLegacySubmission(
         request: OrderProcessingRequest,
@@ -166,6 +173,11 @@ class PendingPaymentCheckoutService(
         now: Instant = Instant.now(),
     ): OrderProcessingResult {
         replayLegacySubmission(request)?.let { return it }
+        if (request.route == OrderRoute.Pickup && result !is OrderProcessingResult.Rejected) {
+            merchantStores.lockKnownMerchantsForPickup(request.lines.map { it.sellerId })
+            replayLegacySubmission(request)?.let { return it }
+            requireLegacyPickupOpen(request)
+        }
         when (result) {
             is OrderProcessingResult.AwaitingPaymentValidation ->
                 recordCartCheckout(request, result.pricing, PendingPaymentCheckoutStatus.AWAITING_WEBHOOK, now)

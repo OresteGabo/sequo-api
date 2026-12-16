@@ -48,7 +48,14 @@ data class MerchantStoreState(val merchantId: String, val configured: Boolean, v
     val updatedAt: Instant, val canAcceptOrders: Boolean, val history: List<AdminPartyChangeDto> = emptyList())
 data class MerchantStoreQuoteRevision(val merchantId: String, val updatedAt: String?, val canAcceptOrders: Boolean)
 
-internal class MerchantNotAcceptingOrders : IllegalArgumentException(
+internal enum class StoreOrderingAvailability { OPEN, OUTSIDE_HOURS, CLOSED }
+
+internal data class MerchantCheckoutState(
+    val revision: MerchantStoreQuoteRevision,
+    val availability: StoreOrderingAvailability,
+)
+
+internal class MerchantNotAcceptingOrders(val cartItemIds: List<String> = emptyList()) : IllegalArgumentException(
     "A store is not accepting new orders. Refresh the basket and try again when it reopens.",
 )
 
@@ -142,6 +149,12 @@ object MerchantStorePolicy {
         return if (day == null || day.closed || !within(local.toLocalTime(), day.opensAt, day.closesAt)) "OUTSIDE_HOURS" else "OPEN"
     }
 
+    internal fun orderingAvailability(status: String) = when (status) {
+        "OPEN", "NOT_CONFIGURED" -> StoreOrderingAvailability.OPEN
+        "OUTSIDE_HOURS" -> StoreOrderingAvailability.OUTSIDE_HOURS
+        else -> StoreOrderingAvailability.CLOSED
+    }
+
     private fun within(now: LocalTime, opensAt: String?, closesAt: String?): Boolean = opensAt != null && closesAt != null &&
         !now.isBefore(LocalTime.parse(opensAt)) && now.isBefore(LocalTime.parse(closesAt))
 }
@@ -202,24 +215,43 @@ class MerchantStoreService(
         ids.distinct().sorted().forEach { id ->
             require(merchants.lockForCatalogCreate(id)?.status == "ACTIVE") { "A basket merchant is unavailable." }
         }
-        quoteRevisions(ids)
     }
 
-    @Transactional(readOnly = true, noRollbackFor = [MerchantNotAcceptingOrders::class])
-    fun quoteRevisions(ids: Collection<String>): List<MerchantStoreQuoteRevision> {
-        val byId = stores.findAllById(ids).associateBy { it.merchantId }
-        return ids.distinct().sorted().map { id ->
-            val record = byId[id]
-            val accepts = record == null || MerchantStorePolicy.status(read(record.settingsJson), clock.instant()) == "OPEN"
-            if (!accepts) throw MerchantNotAcceptingOrders()
-            MerchantStoreQuoteRevision(id, record?.updatedAt?.toString(), accepts)
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    internal fun lockKnownMerchantsForPickup(ids: Collection<String>) {
+        ids.distinct().sorted().forEach { merchants.lockForCatalogCreate(it) }
+    }
+
+    @Transactional(readOnly = true)
+    internal fun requireOpenForLegacyPickup(ids: Collection<String>) {
+        val knownMerchants = merchants.findAllById(ids.distinct())
+        if (knownMerchants.any { it.status != "ACTIVE" } ||
+            checkoutStates(knownMerchants.map { it.id }).any { it.availability != StoreOrderingAvailability.OPEN }
+        ) {
+            throw MerchantNotAcceptingOrders()
         }
     }
 
     @Transactional(readOnly = true)
-    fun publicOpenStatuses(ids: Collection<String>): Map<String, String> = stores.findAllById(ids).associate { record ->
-        record.merchantId to if (MerchantStorePolicy.status(read(record.settingsJson), clock.instant()) == "OPEN") "Open" else "Closed"
+    internal fun checkoutStates(ids: Collection<String>): List<MerchantCheckoutState> {
+        val records = stores.findAllById(ids).associateBy { it.merchantId }
+        val now = clock.instant()
+        return ids.distinct().sorted().map { id ->
+            val record = records[id]
+            val availability = record?.let { orderingAvailability(it, now) } ?: StoreOrderingAvailability.OPEN
+            MerchantCheckoutState(MerchantStoreQuoteRevision(id, record?.updatedAt?.toString(),
+                availability == StoreOrderingAvailability.OPEN), availability)
+        }
     }
+
+    @Transactional(readOnly = true)
+    internal fun publicOrderingAvailability(ids: Collection<String>): Map<String, StoreOrderingAvailability> {
+        val now = clock.instant()
+        return stores.findAllById(ids).associate { it.merchantId to orderingAvailability(it, now) }
+    }
+
+    private fun orderingAvailability(record: MerchantStoreRecord, now: Instant): StoreOrderingAvailability =
+        MerchantStorePolicy.orderingAvailability(MerchantStorePolicy.status(read(record.settingsJson), now))
 
     private fun state(merchant: MerchantRecord, record: MerchantStoreRecord?, history: Boolean): MerchantStoreState {
         val settings = record?.let { read(it.settingsJson) }

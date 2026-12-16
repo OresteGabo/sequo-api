@@ -67,6 +67,11 @@ import kotlin.test.assertTrue
         "spring.datasource.url=jdbc:h2:mem:cart_checkout_http;DB_CLOSE_DELAY=-1",
         "sequo.cart.straight-line-dispatch-origin=0,0",
         "sequo.testing.orders.enabled=true",
+        "sequo.delivery.zone-id=TEST_ZONE",
+        "sequo.delivery.max-distance-km=10",
+        "sequo.delivery.modes.express.enabled=true",
+        "sequo.delivery.modes.express.eta-min-minutes=30",
+        "sequo.delivery.modes.express.eta-max-minutes=60",
         "sequo.wallets.yas-togo.webhook-secret=isolated-fixture-webhook-secret",
         "sequo.wallets.yas-togo.api-base-url=https://wallet-fixture.sequo.tg",
         "sequo.wallets.yas-togo.api-key=isolated-fixture-key",
@@ -203,6 +208,10 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         assertEquals(fixture.addressId, request.homeDestination?.addressId)
         assertEquals("Original recipient", request.homeDestination?.recipientName)
         assertEquals(fixture.productId, request.lines.single().productId)
+        assertEquals(fixture.productId, checkout["lines"].single()["productId"].asText())
+        val reloaded = read("GET", "/api/orders/checkouts/$id", fixture.token)
+        assertEquals("AWAITING_WEBHOOK", reloaded["status"].asText())
+        assertEquals(fixture.productId, reloaded["lines"].single()["productId"].asText())
         assertEquals(2, request.lines.single().quantity)
         assertEquals(2000, request.lines.single().unitPriceCfa)
 
@@ -3118,6 +3127,9 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
             assertEquals(3, quote["availableDeliveryModes"].size())
             val body = """{"addressId":"${fixture.addressId}","quoteRevision":"${quote["revision"].asText()}","deliveryMode":"CLASSIC","paymentProvider":"yas_togo","subscriberPriority":true,"distanceKm":0,"totalCfa":1}"""
             settings["sequo.delivery.modes.classic.enabled"] = false
+            val unavailable = call("GET", "/api/cart/quote?addressId=${fixture.addressId}&deliveryMode=CLASSIC", fixture.token)
+            assertEquals(400, unavailable.statusCode(), unavailable.body())
+            assertEquals("delivery_option_unavailable", json.readTree(unavailable.body())["code"].asText())
             assertEquals(409, call("POST", "/api/orders/checkouts", fixture.token, body).statusCode())
             assertTrue(pending.findByCustomerIdOrderByCreatedAtDesc(fixture.userId).isEmpty())
             settings["sequo.delivery.modes.classic.enabled"] = true
@@ -3135,6 +3147,33 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
             val stored = pending.findByCustomerIdOrderByCreatedAtDesc(fixture.userId).single()
             assertFalse(json.readPendingRequest(stored.requestPayload).subscriberPriority)
         } finally { modeEnvironment.propertySources.remove("task16-fixture") }
+    }
+
+    @Test
+    fun implicitDeliveryChoiceUsesAvailableFallback() {
+        val settings = modeFixtureSettings()
+        modeEnvironment.propertySources.addFirst(org.springframework.core.env.MapPropertySource("delivery-offers-fixture", settings))
+        try {
+            val fixture = fixture()
+            fun quote() = read("GET", "/api/cart/quote?addressId=${fixture.addressId}", fixture.token)
+
+            assertEquals("EXPRESS", quote()["deliveryOption"]["id"].asText())
+            settings["sequo.delivery.modes.express.enabled"] = false
+            assertEquals("CLASSIC", quote()["deliveryOption"]["id"].asText())
+            settings["sequo.delivery.modes.classic.enabled"] = false
+            assertEquals("DEFERRED", quote()["deliveryOption"]["id"].asText())
+            settings["sequo.delivery.modes.deferred.enabled"] = false
+
+            val noOffers = quote()
+            assertTrue(noOffers.path("deliveryOption").isNull)
+            assertTrue(noOffers["availableDeliveryModes"].isEmpty)
+            val unavailable = noOffers["unavailableDeliveryModes"].single()
+            assertEquals("DEFERRED", unavailable["id"].asText())
+            assertEquals("UNAVAILABLE", unavailable["reason"].asText())
+            assertTrue(unavailable["cartItemIds"].isEmpty)
+        } finally {
+            modeEnvironment.propertySources.remove("delivery-offers-fixture")
+        }
     }
 
     @Test
