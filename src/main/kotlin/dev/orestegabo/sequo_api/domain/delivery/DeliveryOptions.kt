@@ -9,6 +9,15 @@ import org.springframework.stereotype.Service
 
 enum class DeliveryModeChoice { EXPRESS, CLASSIC, DEFERRED }
 
+internal fun requiresExpressDelivery(category: String?, subcategory: String?): Boolean = when (category?.lowercase()) {
+    "food", "perishable" -> true
+    "grocery" -> subcategory.equals("Produce", ignoreCase = true)
+    else -> false
+}
+
+internal class DeliveryOptionUnavailable :
+    IllegalArgumentException("Delivery option is unavailable. Review a new quote.")
+
 data class DeliveryModeOffer(val id: DeliveryModeChoice, val missionMode: DeliveryMissionRecordMode,
     val etaMinMinutes: Int, val etaMaxMinutes: Int, val zoneId: String, val deliveryFeeCfa: Int,
     val scheduledPricing: ScheduledDeliveryPricingBreakdown? = null)
@@ -46,9 +55,12 @@ class DeliveryOptionsService(private val environment: Environment, private val b
             }, min, max, zone, deliveryFeeCfa)
         }
     }
-    fun select(choice: String?, offers: List<DeliveryModeOffer>): DeliveryModeOffer? =
-        if (choice == null) offers.firstOrNull { it.id == DeliveryModeChoice.EXPRESS }
-        else requireNotNull(offers.firstOrNull { it.id.name == choice }) { "Delivery option is unavailable. Review a new quote." }
+    internal fun configured(choice: DeliveryModeChoice): Boolean = offers(0.0, 0).any { it.id == choice }
+
+    fun select(choice: String?, offers: List<DeliveryModeOffer>): DeliveryModeOffer? {
+        if (choice == null) return offers.firstOrNull { it.id == DeliveryModeChoice.EXPRESS } ?: offers.firstOrNull()
+        return offers.firstOrNull { it.id.name == choice } ?: throw DeliveryOptionUnavailable()
+    }
 
     fun subscriberPriority(customerId: String, now: Instant = Instant.now()): Boolean = benefits.subscriberPriority(customerId)
 }

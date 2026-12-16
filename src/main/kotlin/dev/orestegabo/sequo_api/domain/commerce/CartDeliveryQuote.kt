@@ -1,10 +1,13 @@
 package dev.orestegabo.sequo_api.domain.commerce
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
 import dev.orestegabo.sequo_api.api.ApiErrorResponse
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryModeChoice
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryOptionUnavailable
+import dev.orestegabo.sequo_api.domain.delivery.requiresExpressDelivery
 import dev.orestegabo.sequo_api.domain.order.HomeDeliveryDestination
 import dev.orestegabo.sequo_api.domain.order.OrderPricingSnapshot
 import java.security.MessageDigest
@@ -14,10 +17,12 @@ import dev.orestegabo.sequo_api.domain.pricing.DeliveryPricingInput
 import dev.orestegabo.sequo_api.domain.pricing.DeliveryPricingBreakdown
 import dev.orestegabo.sequo_api.domain.pricing.DeliveryPricingService
 import dev.orestegabo.sequo_api.domain.pricing.ScheduledDeliveryPricingService
+import dev.orestegabo.sequo_api.domain.pricing.ScheduledDeliveryResult
 import dev.orestegabo.sequo_api.domain.routing.GeoPoint
 import dev.orestegabo.sequo_api.domain.routing.RoutingDistanceRequest
 import dev.orestegabo.sequo_api.domain.routing.StraightLineRoutingDistanceProvider
 import dev.orestegabo.sequo_api.domain.store.MerchantNotAcceptingOrders
+import dev.orestegabo.sequo_api.domain.store.StoreOrderingAvailability
 import dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitReview
 import dev.orestegabo.sequo_api.domain.subscription.SubscriptionDeliveryMode
 import org.springframework.beans.factory.annotation.Value
@@ -56,7 +61,21 @@ data class CartDeliveryQuote(
     val loyaltyPointsApplied: Int = 0,
     val welcomeCreditAppliedCfa: Int = 0,
     val welcomeCreditPending: Boolean = false,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val unavailableDeliveryModes: List<UnavailableDeliveryMode> = emptyList(),
 )
+
+enum class DeliveryModeUnavailableReason { STORE_CLOSED, ITEMS_NOT_SUPPORTED, MISSING_ITEM_WEIGHT, UNAVAILABLE }
+
+data class UnavailableDeliveryMode(
+    val id: DeliveryModeChoice,
+    val reason: DeliveryModeUnavailableReason,
+    val cartItemIds: List<String> = emptyList(),
+)
+
+internal class DeliveryModeRequired(
+    val unavailableModes: List<UnavailableDeliveryMode>,
+) : IllegalArgumentException("No delivery option is available for this basket right now.")
 
 internal data class ReviewedCart(
     val cart: CommerceCartDto,
@@ -119,7 +138,16 @@ class CartDeliveryQuoteService(
             item.unavailabilityCode?.let { throw CatalogPurchaseUnavailable(it, item.product.id, item.unavailableOptionIds) }
             throw IllegalArgumentException("Remove or replace unavailable cart items.")
         }
-        val storeRevisions = merchantStores.quoteRevisions(cart.items.mapNotNull { it.product.merchantId })
+        val storeStates = merchantStores.checkoutStates(cart.items.mapNotNull { it.product.merchantId })
+        val availabilityByStore = storeStates.associate { it.revision.merchantId to it.availability }
+        val blockedItems = cart.items.filter { availabilityByStore[it.product.merchantId] == StoreOrderingAvailability.CLOSED }
+        if (blockedItems.isNotEmpty()) throw MerchantNotAcceptingOrders(blockedItems.map { it.id })
+        val outsideHoursItemIds = cart.items.filter {
+            availabilityByStore[it.product.merchantId] == StoreOrderingAvailability.OUTSIDE_HOURS
+        }.map { it.id }
+        val expressItemIds = cart.items.filter {
+            requiresExpressDelivery(it.product.category, it.product.subcategory)
+        }.map { it.id }
         val relay = relayPointId?.let {
             require(dev.orestegabo.sequo_api.domain.relay.relayCategoriesAllowed(cart.items.map { item ->
                 dev.orestegabo.sequo_api.domain.relay.catalogRelayCategory(item.product.category)
@@ -141,16 +169,46 @@ class CartDeliveryQuoteService(
         } else benefits.review(userId, base, benefitMode, withPoints, specialFeeCfa)
 
         val regularBenefits = reviewBenefits(baseDelivery)
+        val restrictedModes = DeliveryModeChoice.entries.mapNotNull { mode ->
+            when {
+                mode != DeliveryModeChoice.DEFERRED && outsideHoursItemIds.isNotEmpty() ->
+                    UnavailableDeliveryMode(mode, DeliveryModeUnavailableReason.STORE_CLOSED, outsideHoursItemIds)
+                mode != DeliveryModeChoice.EXPRESS && expressItemIds.isNotEmpty() ->
+                    UnavailableDeliveryMode(mode, DeliveryModeUnavailableReason.ITEMS_NOT_SUPPORTED, expressItemIds)
+                else -> null
+            }
+        }
         val regularOffers = options.offers(distanceKm, regularBenefits.delivery.finalDeliveryFeeCfa)
+            .filterNot { offer -> restrictedModes.any { it.id == offer.id } }
         val scheduledOffer = regularOffers.firstOrNull { it.id == DeliveryModeChoice.DEFERRED }?.takeIf { scheduledPricing.enabled }
-        val scheduledQuote = scheduledOffer?.let { scheduledPricing.quote(baseDelivery, cart) }
+        val scheduledResult = scheduledOffer?.let { scheduledPricing.quote(baseDelivery, cart) }
+        val scheduledQuote = scheduledResult as? ScheduledDeliveryResult.Available
         val scheduledBenefits = scheduledQuote?.let { reviewBenefits(it.delivery, specialFeeCfa = it.specialFeeCfa) }
         val offers = if (scheduledOffer == null) regularOffers else regularOffers.mapNotNull { offer ->
             if (offer.id != DeliveryModeChoice.DEFERRED) offer else scheduledQuote?.let {
                 offer.copy(deliveryFeeCfa = requireNotNull(scheduledBenefits).delivery.finalDeliveryFeeCfa, scheduledPricing = it.breakdown)
             }
         }
+        val unavailableModes = buildList {
+            addAll(restrictedModes)
+            if (offers.none { it.id == DeliveryModeChoice.DEFERRED } &&
+                restrictedModes.none { it.id == DeliveryModeChoice.DEFERRED }
+            ) {
+                val missingWeight = (scheduledResult as? ScheduledDeliveryResult.Unavailable)?.missingWeightCartItemIds.orEmpty()
+                val reason = if (missingWeight.isEmpty()) DeliveryModeUnavailableReason.UNAVAILABLE
+                    else DeliveryModeUnavailableReason.MISSING_ITEM_WEIGHT
+                add(UnavailableDeliveryMode(DeliveryModeChoice.DEFERRED, reason, missingWeight))
+            }
+            if (expressItemIds.isNotEmpty() && offers.none { it.id == DeliveryModeChoice.EXPRESS } &&
+                restrictedModes.none { it.id == DeliveryModeChoice.EXPRESS }
+            ) {
+                add(UnavailableDeliveryMode(DeliveryModeChoice.EXPRESS, DeliveryModeUnavailableReason.UNAVAILABLE))
+            }
+        }
         val selectedOffer = options.select(deliveryMode, offers)
+        if (selectedOffer == null && (outsideHoursItemIds.isNotEmpty() || expressItemIds.isNotEmpty())) {
+            throw DeliveryModeRequired(unavailableModes)
+        }
         val selectedScheduled = scheduledQuote.takeIf { selectedOffer?.scheduledPricing != null }
         val benefitReview = when {
             redeemLoyaltyPoints -> reviewBenefits(selectedScheduled?.delivery ?: baseDelivery, withPoints = true,
@@ -166,7 +224,7 @@ class CartDeliveryQuoteService(
         require(total <= Int.MAX_VALUE) { "Cart quote is too large." }
         val orderPricing = OrderPricingSnapshot(cart.subtotalCfa, delivery, total.toInt(), welcomeCredit.amountCfa)
         val snapshot = listOf(
-            destination, relay, selectedOption, orderPricing, meters, benefitReview.revisionContext, benefitReview.points.points, storeRevisions,
+            destination, relay, selectedOption, orderPricing, meters, benefitReview.revisionContext, benefitReview.points.points, storeStates.map { it.revision },
             cart.items.sortedBy { it.id }.map {
                 val line = listOf(it.id, it.product, it.quantity, it.productTotalCfa, it.optionTotalCfa, it.selections,
                     it.bargainingThreadId, it.negotiatedPriceExpiresAt?.toString())
@@ -198,6 +256,7 @@ class CartDeliveryQuoteService(
             loyaltyPointsApplied = benefitReview.points.points,
             welcomeCreditAppliedCfa = welcomeCredit.amountCfa,
             welcomeCreditPending = welcomeCredit.pendingCheckoutId != null,
+            unavailableDeliveryModes = unavailableModes,
         )
         return ReviewedCart(cart, quote, destination, orderPricing, relay, benefitReview, welcomeCredit)
     }
@@ -216,8 +275,20 @@ class CartDeliveryQuoteController(private val quotes: CartDeliveryQuoteService) 
         @RequestParam(defaultValue = "false") redeemLoyaltyPoints: Boolean,
     ) = authenticated(userId) { quotes.quote(it, addressId, relayPointId, deliveryMode, redeemLoyaltyPoints) }
 
+    @ExceptionHandler(DeliveryOptionUnavailable::class)
+    internal fun deliveryOptionUnavailable(error: DeliveryOptionUnavailable): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse("delivery_option_unavailable", requireNotNull(error.message)))
+
+    @ExceptionHandler(DeliveryModeRequired::class)
+    internal fun deliveryModeRequired(error: DeliveryModeRequired): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse("delivery_mode_required", requireNotNull(error.message),
+                mapOf("unavailableDeliveryModes" to error.unavailableModes)))
+
     @ExceptionHandler(MerchantNotAcceptingOrders::class)
     internal fun storePaused(error: MerchantNotAcceptingOrders): ResponseEntity<ApiErrorResponse> =
         ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
-            .body(ApiErrorResponse("merchant_not_accepting_orders", requireNotNull(error.message)))
+            .body(ApiErrorResponse("merchant_not_accepting_orders", requireNotNull(error.message),
+                mapOf("cartItemIds" to error.cartItemIds)))
 }

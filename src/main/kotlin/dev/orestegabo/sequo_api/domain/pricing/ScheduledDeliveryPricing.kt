@@ -20,11 +20,15 @@ data class ScheduledDeliveryPricingBreakdown(
     val specialItems: List<ScheduledDeliveryItemCharge>,
 )
 
-internal data class ScheduledDeliveryQuote(
-    val delivery: DeliveryPricingBreakdown,
-    val breakdown: ScheduledDeliveryPricingBreakdown,
-    val specialFeeCfa: Int,
-)
+internal sealed interface ScheduledDeliveryResult {
+    data class Available(
+        val delivery: DeliveryPricingBreakdown,
+        val breakdown: ScheduledDeliveryPricingBreakdown,
+        val specialFeeCfa: Int,
+    ) : ScheduledDeliveryResult
+
+    data class Unavailable(val missingWeightCartItemIds: List<String> = emptyList()) : ScheduledDeliveryResult
+}
 
 @Service
 class ScheduledDeliveryPricingService(
@@ -35,18 +39,23 @@ class ScheduledDeliveryPricingService(
     private val weightRate = configuredWeightRate.trim().toIntOrNull()?.takeIf { it > 0 }
     private val specialItemRate = configuredSpecialItemRate.trim().toIntOrNull()?.takeIf { it > 0 }
 
-    /** A null quote leaves the scheduled option unavailable when the required weight or tariff is missing. */
-    internal fun quote(distance: DeliveryPricingBreakdown, cart: CommerceCartDto): ScheduledDeliveryQuote? {
+    internal fun hasRequiredItemWeight(unitWeightGrams: Int?, bulky: Boolean): Boolean =
+        !enabled || bulky || unitWeightGrams != null
+
+    internal fun quote(distance: DeliveryPricingBreakdown, cart: CommerceCartDto): ScheduledDeliveryResult {
         var standardWeightGrams = 0L
         val specialItems = mutableListOf<ScheduledDeliveryItemCharge>()
+        val missingWeightCartItemIds = mutableListOf<String>()
         for (item in cart.items.sortedBy { it.id }) {
             val unitWeightGrams = item.unitDeliveryWeightGrams
             if (item.product.bulky || (unitWeightGrams != null && unitWeightGrams > HEAVY_ITEM_GRAMS)) {
                 specialItems += ScheduledDeliveryItemCharge(
-                    item.id, item.product.id, item.quantity, specialItemRate ?: return null,
+                    item.id, item.product.id, item.quantity, specialItemRate ?: return ScheduledDeliveryResult.Unavailable(),
                 )
+            } else if (unitWeightGrams == null) {
+                missingWeightCartItemIds += item.id
             } else {
-                standardWeightGrams += (unitWeightGrams ?: return null).toLong() * item.quantity
+                standardWeightGrams += unitWeightGrams.toLong() * item.quantity
             }
         }
 
@@ -55,15 +64,16 @@ class ScheduledDeliveryPricingService(
         val distanceFeeCfa = if (billDistance) distance.baseFeeCfa else 0
         val chargedWeightGrams = if (qualifies) (standardWeightGrams - INCLUDED_WEIGHT_GRAMS).coerceAtLeast(0) else standardWeightGrams
         val weightFeeCfa = if (chargedWeightGrams == 0L) 0 else {
-            val rate = weightRate ?: return null
-            if (chargedWeightGrams > Int.MAX_VALUE.toLong() * GRAMS_PER_KG / rate) return null
+            val rate = weightRate ?: return ScheduledDeliveryResult.Unavailable()
+            if (chargedWeightGrams > Int.MAX_VALUE.toLong() * GRAMS_PER_KG / rate) return ScheduledDeliveryResult.Unavailable()
             ((chargedWeightGrams * rate + GRAMS_PER_KG - 1) / GRAMS_PER_KG).toInt()
         }
         val specialFeeCfa = specialItems.sumOf { it.unitFeeCfa.toLong() * it.quantity }
         val baseFeeCfa = distanceFeeCfa.toLong() + weightFeeCfa + specialFeeCfa
-        if (baseFeeCfa > Int.MAX_VALUE) return null
+        if (baseFeeCfa > Int.MAX_VALUE) return ScheduledDeliveryResult.Unavailable()
+        if (missingWeightCartItemIds.isNotEmpty()) return ScheduledDeliveryResult.Unavailable(missingWeightCartItemIds)
 
-        return ScheduledDeliveryQuote(
+        return ScheduledDeliveryResult.Available(
             distance.copy(
                 billableKm = if (billDistance) distance.billableKm else 0,
                 baseFeeCfa = baseFeeCfa.toInt(),

@@ -47,7 +47,9 @@ class CustomerCheckoutRestartTest {
             val service = context.getBean(CustomerCartCheckoutService::class.java)
             assertEquals(submitted.copy(createdAt = databaseInstant(submitted.createdAt)), service.get(customerId, submitted.checkoutId))
             assertEquals(submitted.copy(createdAt = databaseInstant(submitted.createdAt)), service.submit(customerId, request))
-            assertEquals(1, service.list(customerId).size)
+            val reloaded = service.list(customerId).single()
+            assertEquals(PendingPaymentCheckoutStatus.AWAITING_WEBHOOK, reloaded.status)
+            assertEquals("restart-product", reloaded.lines.single().productId)
             assertNull(context.getBean(CustomerOrderRecordRepository::class.java).findByCheckoutId(submitted.checkoutId))
         }
     }
