@@ -15,6 +15,7 @@ import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrder
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderStatus
 import dev.orestegabo.sequo_api.domain.delivery.responseState
 import dev.orestegabo.sequo_api.domain.delivery.MerchantFulfillmentService
+import dev.orestegabo.sequo_api.domain.delivery.MerchantResponseDeadlineService
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderRepository
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderSnapshot
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
@@ -33,6 +34,7 @@ import dev.orestegabo.sequo_api.domain.settlement.DeliveryShortfallCommand
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualCommand
 import dev.orestegabo.sequo_api.domain.settlement.SettlementPersistenceService
 import dev.orestegabo.sequo_api.domain.settlement.SettlementWorkflowType
+import dev.orestegabo.sequo_api.domain.testaccess.isNoFundsTestOrder
 import com.fasterxml.jackson.databind.ObjectMapper
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
@@ -55,7 +57,9 @@ import java.time.Instant
 import java.security.MessageDigest
 import java.util.Base64
 import org.springframework.context.ApplicationEventPublisher
+import org.springframework.data.domain.Pageable
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Query
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
@@ -108,15 +112,21 @@ class CustomerOrderRecord(
     @Column(name = "created_at", nullable = false) val createdAt: Instant,
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant,
     @Version @Column(nullable = false) var version: Long = 0,
+    @Enumerated(EnumType.STRING) @Column(name = "expiry_refund_state") var expiryRefundState: OrderExpiryRefundState? = null,
+    @Column(name = "expiry_refund_updated_at") var expiryRefundUpdatedAt: Instant? = null,
 ) {
     fun paidItemSubtotalCfa(): Int = (totalCfa - deliveryFeeCfa).coerceIn(0, itemSubtotalCfa)
 
     fun effectiveCustomerFacingStatus(): String = when (orderStatus) {
         CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT -> customerFacingStatus
         CustomerOrderStatus.DELIVERED -> "Delivered"
-        CustomerOrderStatus.CANCELLED -> if (customerFacingStatus in setOf(dev.orestegabo.sequo_api.domain.delivery.MerchantResponseDeadlineService.CANCELLED_MESSAGE,
-            dev.orestegabo.sequo_api.domain.delivery.MerchantResponseDeadlineService.REJECTED_CANCELLED_MESSAGE,
-            MerchantCancellationService.CUSTOMER_CANCELLED_MESSAGE)) customerFacingStatus else "Cancelled"
+        CustomerOrderStatus.CANCELLED -> when (customerFacingStatus) {
+            MerchantResponseDeadlineService.CANCELLED_MESSAGE, MerchantResponseDeadlineService.LEGACY_CANCELLED_MESSAGE ->
+                MerchantResponseDeadlineService.CANCELLED_MESSAGE
+            MerchantResponseDeadlineService.REJECTED_CANCELLED_MESSAGE, MerchantCancellationService.CUSTOMER_CANCELLED_MESSAGE ->
+                customerFacingStatus
+            else -> "Cancelled"
+        }
         CustomerOrderStatus.RETURN_REQUESTED -> "Return requested"
         CustomerOrderStatus.REFUNDED -> "Refunded"
     }
@@ -218,6 +228,13 @@ interface CustomerOrderRecordRepository : JpaRepository<CustomerOrderRecord, Str
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @org.springframework.data.jpa.repository.Query("select o from CustomerOrderRecord o where o.id = :id")
     fun lockForCompletion(id: String): CustomerOrderRecord?
+
+    @Query("""
+        select o.id from CustomerOrderRecord o where o.expiryRefundState = :state
+          and o.expiryRefundUpdatedAt <= :updatedBefore
+        order by o.expiryRefundUpdatedAt, o.id
+    """)
+    fun findExpiryRefundOrderIds(state: OrderExpiryRefundState, updatedBefore: Instant, page: Pageable): List<String>
 
     fun findByCheckoutId(checkoutId: String): CustomerOrderRecord?
     fun findByCustomerIdOrderByCreatedAtDesc(customerId: String): List<CustomerOrderRecord>
@@ -386,7 +403,7 @@ data class CustomerMerchantOrderProgress(
     val cancellationReviewPending: Boolean,
 )
 
-enum class CustomerRefundStatus { NOT_RECORDED, INSTRUCTION_RECORDED, UNCONFIRMED }
+enum class CustomerRefundStatus { NOT_RECORDED, INSTRUCTION_RECORDED, UNCONFIRMED, SUBMITTED, REVIEW_REQUIRED, NOT_APPLICABLE }
 enum class CustomerReturnState { ONGOING, CLOSED }
 
 data class CustomerOrderDetails(
@@ -400,6 +417,10 @@ data class CustomerOrderDetails(
     val refundStatus: CustomerRefundStatus,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val returnState: CustomerReturnState? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val refundAmountCfa: Int? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val refundUpdatedAt: Instant? = null,
 )
 
 data class OrderFulfillmentResponse(
@@ -491,12 +512,18 @@ class OrderFulfillmentPersistenceService(
     private fun toCustomerDetails(order: CustomerOrderRecord, ownedReturns: List<ReturnRequestRecord>): CustomerOrderDetails {
         val parts = merchantParts.findByOrderId(order.id)
         val merchantsByPart = parts.associate { it.id to it.merchantId }
+        val hasExpiredShop = parts.any { it.responseExpiredAt != null }
         val underReview = merchantFulfillment.orderUnderReview(order)
         val cancellationReviews = if (underReview) merchantCancellations.findSubOrderIdsByOrderIdAndOutcome(
             order.id, MerchantCancellationOutcome.REVIEW_REQUESTED,
         ).toSet() else emptySet()
         val customerOrder = order.toSnapshot(references).let {
-            if (order.orderStatus == CustomerOrderStatus.REFUNDED) it.copy(customerFacingStatus = "Refund confirmation is unavailable.") else it
+            when {
+                order.orderStatus == CustomerOrderStatus.REFUNDED -> it.copy(customerFacingStatus = "Refund confirmation is unavailable.")
+                order.orderStatus == CustomerOrderStatus.CANCELLED && hasExpiredShop ->
+                    it.copy(customerFacingStatus = MerchantResponseDeadlineService.CANCELLED_MESSAGE)
+                else -> it
+            }
         }
         return CustomerOrderDetails(
             order = customerOrder,
@@ -525,7 +552,9 @@ class OrderFulfillmentPersistenceService(
                 CustomerOrderTimelineItem(it.eventType, it.createdAt)
             },
             orderUnderReview = underReview,
-            refundStatus = refundStatus(order, ownedReturns),
+            refundStatus = refundStatus(order, ownedReturns, hasExpiredShop),
+            refundAmountCfa = order.totalCfa.takeIf { order.expiryRefundState != null && it > 0 },
+            refundUpdatedAt = order.expiryRefundUpdatedAt,
             returnState = when {
                 ownedReturns.isEmpty() -> null
                 ownedReturns.all { it.status == ReturnStatus.Rejected } -> CustomerReturnState.CLOSED
@@ -552,7 +581,19 @@ class OrderFulfillmentPersistenceService(
         cancellationReviewPending = cancellationReviewPending,
     )
 
-    private fun refundStatus(order: CustomerOrderRecord, ownedReturns: List<ReturnRequestRecord>): CustomerRefundStatus {
+    private fun refundStatus(
+        order: CustomerOrderRecord,
+        ownedReturns: List<ReturnRequestRecord>,
+        hasExpiredShop: Boolean,
+    ): CustomerRefundStatus {
+        if (hasExpiredShop && order.orderStatus in setOf(CustomerOrderStatus.CANCELLED, CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT)) {
+            if (isNoFundsTestOrder(order.paymentReference) || order.totalCfa == 0) return CustomerRefundStatus.NOT_APPLICABLE
+            return when (order.expiryRefundState) {
+                OrderExpiryRefundState.QUEUED, OrderExpiryRefundState.SUBMITTING -> CustomerRefundStatus.INSTRUCTION_RECORDED
+                OrderExpiryRefundState.SUBMITTED -> CustomerRefundStatus.SUBMITTED
+                OrderExpiryRefundState.REVIEW_REQUIRED, null -> CustomerRefundStatus.REVIEW_REQUIRED
+            }
+        }
         if (order.orderStatus !in setOf(CustomerOrderStatus.DELIVERED, CustomerOrderStatus.RETURN_REQUESTED, CustomerOrderStatus.REFUNDED)) {
             return CustomerRefundStatus.NOT_RECORDED
         }

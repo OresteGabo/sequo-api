@@ -104,6 +104,14 @@ Merchant cancellation records `refundExecuted=false` and preserves the verified 
 
 The gated KKiaPay full-refund adapter is available separately. Connecting either durable workflow to provider submission, reconciliation and settlement posting remains release-gated. Keep `KKIAPAY_REFUNDS_ENABLED` disabled until Finance and Operations approve the flow and confirm it with an isolated provider transaction. Use the durable instruction ID as the provider retry identity.
 
+## Shop confirmation expiry refunds
+
+An order that expires before any shop confirms and before a delivery mission exists is eligible for a full refund of its verified KKiaPay order amount. The expiry transaction records the refund on the cancelled order. After commit, the API requests the reversal of the original live transaction. A scheduled scan recovers queued requests after a restart. A committed request claim allows only one automatic submission across API instances.
+
+`KKIAPAY_REFUNDS_ENABLED` and the existing live provider readiness checks gate submission. Keep live refunds disabled until the isolated provider acceptance test is complete. A timeout, unsupported route, or other unverified outcome requires payment review through the original transaction. Previously expired orders require review before any refund is initiated. Orders with confirmed work or a delivery mission go to operations review for allocation. Test orders and sandbox payments are ineligible.
+
+Customer Order progress distinguishes a queued request, provider acceptance, and review. KKiaPay's request acknowledgement does not establish that the wallet was credited. The documented reversal excludes provider transaction fees. [KKiaPay Admin SDK](https://docs.kkiapay.me/v1/en-1.0.0/plugin-et-sdk/admin-sdks-server-side/node.js-admin-sdk#refund-a-transaction)
+
 ## Proposed provider refund execution
 
 Refunds:

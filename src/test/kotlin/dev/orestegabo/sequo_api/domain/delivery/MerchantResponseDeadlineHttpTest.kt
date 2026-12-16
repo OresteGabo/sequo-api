@@ -15,14 +15,19 @@ import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.payment.*
 import dev.orestegabo.sequo_api.domain.pricing.DeliveryPricingService
 import dev.orestegabo.sequo_api.domain.returns.ReturnJourneyFixtures
+import dev.orestegabo.sequo_api.domain.testaccess.TEST_ORDER_REFERENCE
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.mockito.Mockito
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.bean.override.mockito.MockitoBean
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.net.InetSocketAddress
 import java.net.URI
 import java.net.http.HttpClient
@@ -40,10 +45,21 @@ import kotlin.test.*
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
     "spring.datasource.url=jdbc:h2:mem:merchant_response_deadlines;DB_CLOSE_DELAY=-1",
     "sequo.merchant-fulfillment.response-deadline.scheduler.enabled=false",
+    "sequo.merchant-fulfillment.expiry-refund.scheduler.enabled=false",
+    "sequo.kkiapay.enabled=true",
+    "sequo.kkiapay.sandbox=false",
+    "sequo.kkiapay.live-approved=true",
+    "sequo.kkiapay.refunds-enabled=true",
+    "sequo.kkiapay.public-key=fixture-public-key-123456",
+    "sequo.kkiapay.private-key=fixture-private-key-123456",
+    "sequo.kkiapay.secret-key=fixture-secret-key-12345678",
+    "sequo.kkiapay.webhook-secret=fixture-webhook-secret-12345678901234567890",
 ])
 class MerchantResponseDeadlineHttpTest @Autowired constructor(
     private val service: MerchantFulfillmentService,
     private val deadlines: MerchantResponseDeadlineService,
+    private val expiryRefunds: OrderExpiryRefundService,
+    private val paymentSessions: KkiapayCheckoutSessionRepository,
     private val parts: MerchantSubOrderRepository,
     private val orders: CustomerOrderRecordRepository,
     private val events: CustomerOrderEventRecordRepository,
@@ -62,6 +78,7 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
     private val dispatch: DeliveryReadinessDispatchService,
     private val jdbc: JdbcTemplate,
     private val limiter: InMemoryRateLimiter,
+    private val transactions: PlatformTransactionManager,
 ) {
     companion object {
         @JvmStatic @DynamicPropertySource
@@ -81,6 +98,7 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
     }
 
     @LocalServerPort private var port = 0
+    @MockitoBean private lateinit var paymentGateway: KkiapayGateway
     private val json = ObjectMapper()
     @BeforeEach fun resetLimiter() { limiter.resetForTests() }
 
@@ -126,7 +144,7 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
         assertEquals(originalDeadline, service.get(row.id)?.responseDeadlineAt)
     }
 
-    @Test fun acceptanceAtDeadlineExpiresOnceAndCustomerSeesCancellationWithoutARefund() {
+    @Test fun acceptanceAtDeadlineExpiresOnceAndUnsupportedProviderNeedsRefundReview() {
         val fixture = paidOrder()
         val row = fixture.parts.single()
         val at = row.responseDeadlineAt!!
@@ -144,12 +162,105 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
         val read = read("/api/orders/${fixture.orderId}", fixture.customer)
         assertEquals("CANCELLED", read["order"]["orderStatus"].asText())
         assertEquals("Validated", read["order"]["paymentStatus"].asText())
-        assertTrue(read["order"]["customerFacingStatus"].asText().contains("no refund"))
+        assertEquals(MerchantResponseDeadlineService.CANCELLED_MESSAGE, read["order"]["customerFacingStatus"].asText())
+        assertEquals("REVIEW_REQUIRED", read.path("refundStatus").asText())
         assertTrue(read["timeline"].any { it["eventType"].asText() == "MERCHANT_RESPONSE_EXPIRED" })
         deadlines.enforce(at = at.plusSeconds(5))
         service.accept(row.id, row.merchantId, at.plusSeconds(5))
         assertEquals(at, service.get(row.id)?.responseExpiredAt)
         assertEquals(1, events.findByOrderIdOrderByCreatedAtAsc(fixture.orderId).count { it.eventType == CustomerOrderEventType.MERCHANT_RESPONSE_EXPIRED })
+    }
+
+    @Test fun fullExpiryQueuesOneVerifiedRefundAndShowsProviderSubmission() {
+        val fixture = paidOrder(2, payment = FixturePayment.LiveKkiapay)
+        val due = fixture.parts.maxOf { requireNotNull(it.responseDeadlineAt) }
+        val session = mockVerifiedPayment(fixture)
+        Mockito.`when`(paymentGateway.refund(session.transactionId!!.removePrefix("live:"))).thenAnswer {
+            val committed = orders.findById(fixture.orderId).orElseThrow()
+            assertEquals(CustomerOrderStatus.CANCELLED, committed.orderStatus)
+            assertEquals(OrderExpiryRefundState.SUBMITTING, committed.expiryRefundState)
+            true
+        }
+
+        deadlines.enforce(at = due)
+        Mockito.verifyNoInteractions(paymentGateway)
+        val queued = read("/api/orders/${fixture.orderId}", fixture.customer)
+        assertEquals(OrderExpiryRefundState.QUEUED, orders.findById(fixture.orderId).orElseThrow().expiryRefundState)
+        assertEquals("INSTRUCTION_RECORDED", queued.path("refundStatus").asText())
+        assertEquals(queued.path("order").path("totalCfa").asInt(), queued.path("refundAmountCfa").asInt())
+
+        val gate = CountDownLatch(1)
+        val workers = List(2) {
+            CompletableFuture.supplyAsync { gate.await(); expiryRefunds.run(at = due.plusSeconds(1)) }
+        }
+        gate.countDown()
+        workers.forEach { it.get(10, TimeUnit.SECONDS) }
+        expiryRefunds.run(at = due.plusSeconds(30))
+
+        val transactionId = session.transactionId!!.removePrefix("live:")
+        Mockito.verify(paymentGateway).verify(transactionId)
+        Mockito.verify(paymentGateway).refund(transactionId)
+        Mockito.verifyNoMoreInteractions(paymentGateway)
+        val submitted = read("/api/orders/${fixture.orderId}", fixture.customer)
+        assertEquals("SUBMITTED", submitted.path("refundStatus").asText())
+        assertEquals(queued.path("refundAmountCfa"), submitted.path("refundAmountCfa"))
+        assertNotNull(Instant.parse(submitted.path("refundUpdatedAt").asText()))
+        assertEquals("CANCELLED", submitted.path("order").path("orderStatus").asText())
+        assertEquals("Validated", submitted.path("order").path("paymentStatus").asText())
+    }
+
+    @Test fun rollingBackExpiryCannotLeaveARefundToSubmit() {
+        val fixture = paidOrder(payment = FixturePayment.LiveKkiapay)
+        val row = fixture.parts.single()
+        val due = requireNotNull(row.responseDeadlineAt)
+        TransactionTemplate(transactions).executeWithoutResult { transaction ->
+            val order = requireNotNull(orders.lockForCompletion(fixture.orderId))
+            val part = requireNotNull(parts.lockForAction(row.id))
+            assertNotNull(deadlines.expireLocked(order, part, due))
+            assertEquals(OrderExpiryRefundState.QUEUED, order.expiryRefundState)
+            transaction.setRollbackOnly()
+        }
+        expiryRefunds.run(at = due.plusSeconds(1))
+        val order = orders.findById(fixture.orderId).orElseThrow()
+        assertEquals(CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT, order.orderStatus)
+        assertNull(order.expiryRefundState)
+        assertNull(service.get(row.id)?.responseExpiredAt)
+        Mockito.verifyNoInteractions(paymentGateway)
+        assertIs<MerchantFulfillmentServiceResult.Success>(service.accept(row.id, row.merchantId, due.minusSeconds(1)))
+    }
+
+    @Test fun noFundsTestOrderAndSandboxNeverSubmitRefunds() {
+        for (payment in listOf(FixturePayment.NoFunds, FixturePayment.SandboxKkiapay)) {
+            val fixture = paidOrder(payment = payment)
+            val due = requireNotNull(fixture.parts.single().responseDeadlineAt)
+            deadlines.enforce(at = due)
+            expiryRefunds.run(at = due.plusSeconds(1))
+            val detail = read("/api/orders/${fixture.orderId}", fixture.customer)
+            assertEquals("CANCELLED", detail.path("order").path("orderStatus").asText())
+            assertEquals("NOT_APPLICABLE", detail.path("refundStatus").asText())
+            assertFalse(detail.hasNonNull("refundAmountCfa"))
+        }
+        Mockito.verifyNoInteractions(paymentGateway)
+    }
+
+    @Test fun uncertainRefundAndMismatchedPaymentStayForReviewWithoutAnotherAttempt() {
+        for (originalAmountMatches in listOf(true, false)) {
+            val fixture = paidOrder(payment = FixturePayment.LiveKkiapay)
+            val due = requireNotNull(fixture.parts.single().responseDeadlineAt)
+            val session = mockVerifiedPayment(fixture, extraCfa = if (originalAmountMatches) 0 else 1)
+            val transactionId = session.transactionId!!.removePrefix("live:")
+            if (originalAmountMatches) Mockito.`when`(paymentGateway.refund(transactionId)).thenReturn(false)
+            deadlines.enforce(at = due)
+            expiryRefunds.run(at = due.plusSeconds(1))
+            expiryRefunds.run(at = due.plusSeconds(2))
+            Mockito.verify(paymentGateway).verify(transactionId)
+            Mockito.verify(paymentGateway, Mockito.times(if (originalAmountMatches) 1 else 0)).refund(transactionId)
+            val detail = read("/api/orders/${fixture.orderId}", fixture.customer)
+            assertEquals("REVIEW_REQUIRED", detail.path("refundStatus").asText())
+            assertEquals("CANCELLED", detail.path("order").path("orderStatus").asText())
+            assertEquals(OrderExpiryRefundState.REVIEW_REQUIRED, orders.findById(fixture.orderId).orElseThrow().expiryRefundState)
+        }
+        Mockito.verifyNoMoreInteractions(paymentGateway)
     }
 
     @Test fun legacyUntimedAndAlreadyRejectedPartsNeverGetRetroactiveAutoCancellation() {
@@ -189,7 +300,7 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
     }
 
     @Test fun partiallyAcceptedOrderPreservesConfirmedWorkAndRequiresOperationsBeforeDispatch() {
-        val fixture = paidOrder(2, route = OrderRoute.FastDelivery)
+        val fixture = paidOrder(2, route = OrderRoute.FastDelivery, payment = FixturePayment.LiveKkiapay)
         val confirmed = fixture.parts[0]
         val missed = fixture.parts[1]
         val due = fixture.parts.maxOf { it.responseDeadlineAt!! }
@@ -201,7 +312,12 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
         val order = orders.findById(fixture.orderId).orElseThrow()
         assertEquals(CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT, order.orderStatus)
         assertEquals(PaymentValidationStatus.Validated, order.paymentStatus)
-        assertTrue(order.customerFacingStatus.contains("SEQUO review"))
+        assertEquals("Shop confirmation expired. SEQUO is reviewing the order.", order.customerFacingStatus)
+        expiryRefunds.run(at = due.plusSeconds(1))
+        Mockito.verifyNoInteractions(paymentGateway)
+        val detail = read("/api/orders/${fixture.orderId}", fixture.customer)
+        assertEquals("REVIEW_REQUIRED", detail.path("refundStatus").asText())
+        assertFalse(detail.hasNonNull("refundAmountCfa"))
         val run = dispatch.dispatchReadySubOrders()
         assertTrue(run.createdMissions.none { it.orderId == fixture.orderId })
         assertTrue(run.skippedSubOrders.any { it.orderId == fixture.orderId && it.reason == "merchant_response_expired_operations_review_required" })
@@ -555,8 +671,19 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
     }
 
     private data class Fixture(val customer: User, val owners: List<User>, val orderId: String, val parts: List<MerchantSubOrderSnapshot>)
+    private enum class FixturePayment { Yas, LiveKkiapay, SandboxKkiapay, NoFunds }
+
+    private fun mockVerifiedPayment(fixture: Fixture, extraCfa: Int = 0): KkiapayCheckoutSession {
+        val order = orders.findById(fixture.orderId).orElseThrow()
+        val session = requireNotNull(paymentSessions.findByCheckoutId(order.checkoutId))
+        val transactionId = requireNotNull(session.transactionId).removePrefix("live:")
+        Mockito.`when`(paymentGateway.verify(transactionId)).thenReturn(KkiapayTransaction(
+            transactionId, "SUCCESS", order.totalCfa + extraCfa, session.id, order.createdAt, "mixx-tg"))
+        return session
+    }
+
     private fun paidOrder(count: Int = 1, route: OrderRoute = if(count > 1) OrderRoute.GroupedSequo else OrderRoute.FastDelivery,
-        beforeOrder: ((List<String>) -> Unit)? = null): Fixture {
+        payment: FixturePayment = FixturePayment.Yas, beforeOrder: ((List<String>) -> Unit)? = null): Fixture {
         val id = UUID.randomUUID().toString()
         val customer = users.save(User(email="response-customer-$id@fixture.invalid"))
         val owners = (0 until count).map { users.save(User(email="response-owner-$id-$it@fixture.invalid", roles=mutableSetOf(RoleCode.MERCHANT_OWNER))) }
@@ -574,8 +701,29 @@ class MerchantResponseDeadlineHttpTest @Autowired constructor(
             paymentProvider=SequoPaymentProviders.YasTogo,paymentReference=checkout)
         val processor=RegularOrderProcessor(PaymentProcessor(listOf(YasTogoPaymentMethod(validateHandler={PaymentValidationResult.validated(it.paymentReference)}))),DeliveryPricingService())
         val accepted=processor.process(request) as OrderProcessingResult.AcceptedForFulfillment
-        pending.recordCartCheckout(request,accepted.order.pricing,PendingPaymentCheckoutStatus.COMPLETED,Instant.now())
-        val stored=fulfillment.persistAcceptedOrder(request,accepted)
+        val paidRequest = when (payment) {
+            FixturePayment.Yas -> request
+            FixturePayment.LiveKkiapay -> request.copy(paymentProvider = SequoPaymentProviders.Kkiapay)
+            FixturePayment.SandboxKkiapay -> request.copy(paymentProvider = SequoPaymentProviders.Kkiapay,
+                paymentReference = KKIAPAY_SANDBOX_REFERENCE + checkout)
+            FixturePayment.NoFunds -> request.copy(paymentReference = TEST_ORDER_REFERENCE + checkout)
+        }
+        val providerReference = when (payment) {
+            FixturePayment.LiveKkiapay -> "live:fixture-$id"
+            FixturePayment.SandboxKkiapay -> "sandbox:fixture-$id"
+            else -> paidRequest.paymentReference
+        }
+        val now = Instant.now()
+        val pendingRow = pending.recordCartCheckout(paidRequest, accepted.order.pricing, PendingPaymentCheckoutStatus.COMPLETED, now)
+        if (paidRequest.paymentProvider == SequoPaymentProviders.Kkiapay) {
+            pendingRow.providerReference = providerReference
+            pendingRows.save(pendingRow)
+            paymentSessions.save(KkiapayCheckoutSession(UUID.randomUUID().toString(), checkout,
+                payment == FixturePayment.SandboxKkiapay, now, now.plusSeconds(1200), providerReference))
+        }
+        val paidOrder = if (payment == FixturePayment.Yas) accepted
+            else paidRequest.toAcceptedForFulfillment(accepted.order.pricing, providerReference)
+        val stored = fulfillment.persistAcceptedOrder(paidRequest, paidOrder, now)
         return Fixture(customer,owners,stored.order.id,service.listForOrder(stored.order.id).sortedBy { it.merchantId })
     }
     private fun token(user: User)=jwt.generateAccessToken(auth.accountSession(users.findById(user.id!!).orElseThrow()))

@@ -457,7 +457,7 @@ class MerchantFulfillmentService(
         }
         if (responseDeadlines?.expireLocked(order, subOrder, effectiveAt) != null)
             return MerchantFulfillmentServiceResult.Rejected("merchant_response_deadline_expired",
-                "Merchant confirmation expired. The verified payment has not been refunded automatically.")
+                "Shop confirmation expired. Refresh the order to see its current status.")
         if (alreadyApplied) {
             return MerchantFulfillmentServiceResult.Success(snapshot(subOrder), "Merchant action was already recorded.")
         }

@@ -142,9 +142,13 @@ class MerchantResponseDeadlineService(
             }
             order.orderStatus = CustomerOrderStatus.CANCELLED
             order.customerFacingStatus = if (expired) CANCELLED_MESSAGE else REJECTED_CANCELLED_MESSAGE
+            if (expired && order.recordExpiryRefund(at)) publisher.publishEvent(OrderExpiryRefundQueued(order.id))
         } else {
-            val state = if (expired) "expired" else "was refused"
-            order.customerFacingStatus = "Merchant confirmation $state; SEQUO review is required. Payment remains verified; no refund has been executed."
+            order.customerFacingStatus = if (expired) {
+                "Shop confirmation expired. SEQUO is reviewing the order."
+            } else {
+                "Merchant confirmation was refused; SEQUO review is required. Payment remains verified; no refund has been executed."
+            }
         }
         order.updatedAt = at
         orders.save(order)
@@ -162,7 +166,8 @@ class MerchantResponseDeadlineService(
     }
 
     companion object {
-        const val CANCELLED_MESSAGE = "Cancelled: merchant confirmation expired. Payment remains verified; no refund has been executed."
+        const val CANCELLED_MESSAGE = "Order cancelled because the shop did not confirm in time."
+        const val LEGACY_CANCELLED_MESSAGE = "Cancelled: merchant confirmation expired. Payment remains verified; no refund has been executed."
         const val REJECTED_CANCELLED_MESSAGE = "Cancelled: merchant declined confirmation. Payment remains verified; no refund has been executed."
         const val ORDER_CANCELLED = "ORDER_CANCELLED"
         const val OPERATIONS_REVIEW_REQUIRED = "OPERATIONS_REVIEW_REQUIRED"
