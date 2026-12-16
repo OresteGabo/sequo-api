@@ -3117,6 +3117,97 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
     }
 
     @Test
+    fun tokoinExpressPilotOnlyAcceptsSeededMealsWithinCoverageWithoutPayment() {
+        val settings = mapOf<String, Any>(
+            "sequo.delivery.modes.express.enabled" to false,
+            "sequo.testing.express-pilot.enabled" to true,
+            "sequo.testing.express-pilot.zone-id" to "LOME_TOKOIN_TEST",
+            "sequo.testing.express-pilot.max-distance-km" to 5,
+            "sequo.testing.express-pilot.eta-min-minutes" to 30,
+            "sequo.testing.express-pilot.eta-max-minutes" to 60,
+        )
+        val sourceName = "tokoin-express-pilot-fixture"
+        modeEnvironment.propertySources.addFirst(org.springframework.core.env.MapPropertySource(sourceName, settings))
+        val shopId = "demo-v1-shop-saveurs"
+        try {
+            val customer = fixture()
+            val ordinary = products.findById(customer.productId).orElseThrow()
+            ordinary.category = "food"
+            products.saveAndFlush(ordinary)
+            assertFalse(read("GET", "/api/catalog/products/${ordinary.id}", customer.token)["canAcceptOrders"].asBoolean())
+            assertEquals(400, call("GET", "/api/cart/quote?addressId=${customer.addressId}", customer.token).statusCode())
+            val existingLine = read("GET", "/api/cart", customer.token)["items"].single()["id"].asText()
+            val removed = call("DELETE", "/api/cart/items/$existingLine", customer.token)
+            assertTrue(removed.statusCode() in 200..299, removed.body())
+
+            merchants.saveAndFlush(MerchantRecord(id = shopId, name = "[TEST] Saveurs"))
+            val meal = products.saveAndFlush(ProductRecord(
+                id = "demo-v1-saveurs-97", merchantId = shopId, name = "[TEST] Tokoin meal", category = "food",
+                kind = CatalogProductKind.SellerSpecific, basePriceCfa = 1800,
+            ))
+            val mealPath = "/api/catalog/products/${meal.id}"
+            val listed = read("GET", mealPath, customer.token)
+            assertTrue(listed["canAcceptOrders"].asBoolean())
+            assertEquals("EXPRESS_ONLY", listed["orderingMode"].asText())
+            val added = call("PUT", "/api/cart/items", customer.token, """{"productId":"${meal.id}","quantity":1}""")
+            assertEquals(200, added.statusCode(), added.body())
+
+            val address = addresses.findById(customer.addressId).orElseThrow()
+            address.latitude = 6.1725
+            val outsideAddress = addresses.saveAndFlush(CustomerAddressRecord(
+                "${customer.addressId}-outside", customer.userId, CustomerAddressKind.HOME, "Outside Tokoin",
+                address.recipientName, address.phoneNumber, "Lomé", latitude = 6.1725, longitude = 1.2814,
+            ))
+            val outside = call("GET", "/api/cart/quote?addressId=${outsideAddress.id}", customer.token)
+            assertEquals(400, outside.statusCode(), outside.body())
+            val unavailable = json.readTree(outside.body())["details"]["unavailableDeliveryModes"]
+                .single { it["id"].asText() == "EXPRESS" }
+            assertEquals("UNAVAILABLE", unavailable["reason"].asText())
+            address.longitude = 1.2514
+            addresses.saveAndFlush(address)
+
+            val admin = fixtureToken("tokoin-express-pilot-admin", RoleCode.ADMIN)
+            val storePath = "/api/admin/web/merchants/$shopId/store"
+            fun updateOpen(open: Boolean) {
+                val revision = read("GET", storePath, admin)["updatedAt"].asText()
+                val updated = call("PUT", storePath, admin, """{"open":$open,"acceptingOrders":$open,"timezone":"Africa/Lome",
+                    "openingHours":[],"temporaryExceptions":[],"reason":"Fixture shop status",
+                    "expectedUpdatedAt":"$revision","idempotencyKey":"${UUID.randomUUID()}"}""")
+                assertEquals(200, updated.statusCode(), updated.body())
+            }
+            updateOpen(false)
+            assertFalse(read("GET", mealPath, customer.token)["canAcceptOrders"].asBoolean())
+            val closed = call("GET", "/api/cart/quote?addressId=${address.id}", customer.token)
+            assertEquals(400, closed.statusCode(), closed.body())
+            assertEquals("merchant_not_accepting_orders", json.readTree(closed.body())["code"].asText())
+            updateOpen(true)
+
+            val quote = quote(customer)
+            assertTrue(quote["testOrderAvailable"].asBoolean())
+            assertTrue(quote["distanceMeters"].asInt() in 2000..2500)
+            val option = quote["availableDeliveryModes"].single()
+            assertEquals("EXPRESS", option["id"].asText())
+            assertEquals("LOME_TOKOIN_TEST", option["zoneId"].asText())
+            assertEquals(30, option["etaMinMinutes"].asInt())
+            assertEquals(60, option["etaMaxMinutes"].asInt())
+            val payload = """{"addressId":"${address.id}","quoteRevision":"${quote["revision"].asText()}",
+                "deliveryMode":"EXPRESS","paymentProvider":"yas_togo","testOrder":true}"""
+            val paid = call("POST", "/api/orders/checkouts", customer.token, payload.replace("\"testOrder\":true", "\"testOrder\":false"))
+            assertEquals(400, paid.statusCode(), paid.body())
+            assertTrue(pending.findByCustomerIdOrderByCreatedAtDesc(customer.userId).isEmpty())
+            val pendingTest = call("POST", "/api/orders/checkouts", customer.token, payload)
+            assertEquals(202, pendingTest.statusCode(), pendingTest.body())
+            val checkoutId = json.readTree(pendingTest.body())["checkoutId"].asText()
+            read("POST", "/api/orders/checkouts/$checkoutId/test-payment", customer.token)
+            val order = assertNotNull(orders.findByCheckoutId(checkoutId))
+            assertTrue(order.paymentReference.startsWith("TEST_NO_FUNDS:"))
+            assertEquals(0, jdbc.queryForObject("select count(*) from payment_webhook_events where checkout_id=?", Int::class.java, checkoutId))
+        } finally {
+            modeEnvironment.propertySources.remove(sourceName)
+        }
+    }
+
+    @Test
     fun staleOrOutOfZoneDeliveryChoicesCannotBypassAuthoritativeQuote() {
         val settings = modeFixtureSettings()
         modeEnvironment.propertySources.addFirst(org.springframework.core.env.MapPropertySource("task16-fixture", settings))

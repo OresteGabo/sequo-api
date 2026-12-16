@@ -39,12 +39,18 @@ fun readDeliveryModeOffer(payload: String): DeliveryModeOffer {
 
 @Service
 class DeliveryOptionsService(private val environment: Environment, private val benefits: dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitsService) {
-    fun offers(distanceKm: Double, deliveryFeeCfa: Int): List<DeliveryModeOffer> {
-        val zone = environment.getProperty("sequo.delivery.zone-id").orEmpty().trim()
-        val limit = environment.getProperty("sequo.delivery.max-distance-km")?.toDoubleOrNull()
+    internal fun testExpressPilotEnabled(): Boolean =
+        environment.getProperty("$TestExpressPilot.enabled", Boolean::class.java, false) == true
+
+    fun offers(distanceKm: Double, deliveryFeeCfa: Int, testExpressCart: Boolean = false): List<DeliveryModeOffer> {
+        val pilot = testExpressCart && testExpressPilotEnabled()
+        val coverageKey = if (pilot) TestExpressPilot else "sequo.delivery"
+        val zone = environment.getProperty("$coverageKey.zone-id").orEmpty().trim()
+        val limit = environment.getProperty("$coverageKey.max-distance-km")?.toDoubleOrNull()
         if (zone.isBlank() || limit == null || !limit.isFinite() || limit <= 0 || distanceKm > limit) return emptyList()
-        return DeliveryModeChoice.entries.mapNotNull { choice ->
-            val key = "sequo.delivery.modes.${choice.name.lowercase()}"
+        val choices = if (pilot) listOf(DeliveryModeChoice.EXPRESS) else DeliveryModeChoice.entries
+        return choices.mapNotNull { choice ->
+            val key = if (pilot) TestExpressPilot else "sequo.delivery.modes.${choice.name.lowercase()}"
             val min = environment.getProperty("$key.eta-min-minutes")?.toIntOrNull()
             val max = environment.getProperty("$key.eta-max-minutes")?.toIntOrNull()
             if (environment.getProperty("$key.enabled", Boolean::class.java, false) != true || min == null || max == null || min <= 0 || max < min) return@mapNotNull null
@@ -55,7 +61,9 @@ class DeliveryOptionsService(private val environment: Environment, private val b
             }, min, max, zone, deliveryFeeCfa)
         }
     }
-    internal fun configured(choice: DeliveryModeChoice): Boolean = offers(0.0, 0).any { it.id == choice }
+
+    internal fun configured(choice: DeliveryModeChoice, testExpressCart: Boolean = false): Boolean =
+        offers(0.0, 0, testExpressCart).any { it.id == choice }
 
     fun select(choice: String?, offers: List<DeliveryModeOffer>): DeliveryModeOffer? {
         if (choice == null) return offers.firstOrNull { it.id == DeliveryModeChoice.EXPRESS } ?: offers.firstOrNull()
@@ -63,4 +71,8 @@ class DeliveryOptionsService(private val environment: Environment, private val b
     }
 
     fun subscriberPriority(customerId: String, now: Instant = Instant.now()): Boolean = benefits.subscriberPriority(customerId)
+
+    private companion object {
+        const val TestExpressPilot = "sequo.testing.express-pilot"
+    }
 }

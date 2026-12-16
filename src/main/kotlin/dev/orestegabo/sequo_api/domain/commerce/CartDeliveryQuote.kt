@@ -132,7 +132,12 @@ class CartDeliveryQuoteService(
         }
         val cart = commerce.cart(userId, includeSaved = false)
         val testCart = testOrders?.enabled == true && cart.items.isNotEmpty() && cart.items.all { testOrders.testProduct(it.product.id,it.product.merchantId) }
-        val dispatchOrigin = requireNotNull(testOrders?.quoteOrigin(origin,testCart) ?: origin) { "Delivery estimates are unavailable." }
+        val expressItemIds = cart.items.filter {
+            requiresExpressDelivery(it.product.category, it.product.subcategory)
+        }.map { it.id }
+        val testExpressCart = testCart && expressItemIds.isNotEmpty()
+        val configuredOrigin = origin.takeUnless { testExpressCart && options.testExpressPilotEnabled() }
+        val dispatchOrigin = requireNotNull(testOrders?.quoteOrigin(configuredOrigin, testCart) ?: configuredOrigin) { "Delivery estimates are unavailable." }
         require(cart.items.isNotEmpty()) { "Cart is empty." }
         cart.items.firstOrNull { !it.available }?.let { item ->
             item.unavailabilityCode?.let { throw CatalogPurchaseUnavailable(it, item.product.id, item.unavailableOptionIds) }
@@ -144,9 +149,6 @@ class CartDeliveryQuoteService(
         if (blockedItems.isNotEmpty()) throw MerchantNotAcceptingOrders(blockedItems.map { it.id })
         val outsideHoursItemIds = cart.items.filter {
             availabilityByStore[it.product.merchantId] == StoreOrderingAvailability.OUTSIDE_HOURS
-        }.map { it.id }
-        val expressItemIds = cart.items.filter {
-            requiresExpressDelivery(it.product.category, it.product.subcategory)
         }.map { it.id }
         val relay = relayPointId?.let {
             require(dev.orestegabo.sequo_api.domain.relay.relayCategoriesAllowed(cart.items.map { item ->
@@ -178,7 +180,7 @@ class CartDeliveryQuoteService(
                 else -> null
             }
         }
-        val regularOffers = options.offers(distanceKm, regularBenefits.delivery.finalDeliveryFeeCfa)
+        val regularOffers = options.offers(distanceKm, regularBenefits.delivery.finalDeliveryFeeCfa, testExpressCart)
             .filterNot { offer -> restrictedModes.any { it.id == offer.id } }
         val scheduledOffer = regularOffers.firstOrNull { it.id == DeliveryModeChoice.DEFERRED }?.takeIf { scheduledPricing.enabled }
         val scheduledResult = scheduledOffer?.let { scheduledPricing.quote(baseDelivery, cart) }

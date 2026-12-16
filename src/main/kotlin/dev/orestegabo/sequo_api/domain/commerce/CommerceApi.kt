@@ -611,6 +611,7 @@ class CommerceService(
     private val scheduledPricing: ScheduledDeliveryPricingService,
     private val publicReferences: PublicReferenceRegistry? = null,
     private val productReferences: dev.orestegabo.sequo_api.domain.catalog.ProductReferenceService? = null,
+    private val testOrders: dev.orestegabo.sequo_api.domain.testaccess.TestOrderPolicy? = null,
 ) {
     private fun ProductRecord.toDto(
         showConfiguredBargaining: Boolean = true,
@@ -655,6 +656,8 @@ class CommerceService(
         issueReferences: Boolean = true,
     ): List<CatalogProductDto> {
         val expressConfigured = deliveryOptions.configured(DeliveryModeChoice.EXPRESS)
+        val pilotEnabled = testOrders?.enabled == true && deliveryOptions.testExpressPilotEnabled()
+        val expressPilotConfigured = pilotEnabled && deliveryOptions.configured(DeliveryModeChoice.EXPRESS, testExpressCart = true)
         val deferredConfigured = deliveryOptions.configured(DeliveryModeChoice.DEFERRED)
         return catalogDtos(records, showConfiguredBargaining = false, issueReferences = issueReferences).map { dto ->
             val expressOnly = requiresExpressDelivery(dto.category, dto.subcategory)
@@ -674,8 +677,10 @@ class CommerceService(
                 expressOnly -> ProductOrderingMode.EXPRESS_ONLY
                 else -> null
             }
+            val useExpressPilot = pilotEnabled && testOrders.testProduct(dto.id, dto.merchantId)
+            val expressAvailable = if (useExpressPilot) expressPilotConfigured else expressConfigured
             val accepts = availability != StoreOrderingAvailability.CLOSED && orderMode != ProductOrderingMode.REQUIRES_OPEN_STORE &&
-                (orderMode != ProductOrderingMode.EXPRESS_ONLY || expressConfigured)
+                (orderMode != ProductOrderingMode.EXPRESS_ONLY || expressAvailable)
             dto.copy(canAcceptOrders = dto.merchantId != null && accepts && dto.canSell(), orderingMode = orderMode)
         }
     }

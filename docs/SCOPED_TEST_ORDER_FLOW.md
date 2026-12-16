@@ -28,6 +28,20 @@ For the initial one-shop journey, a bounded customer test-dispatch action requir
 
 Vendor acceptance/preparation, rider pickup/deposit and Hub customer-code release remain the normal scoped operational APIs. Test delivery skips merchant accrual and rider settlement posting. Test parcels skip storage-fee assessment; test orders cannot request refundable returns. No real benefit, ledger, payout, refund or provider receipt is created by the guided journey.
 
+## Tokoin express checkout pilot
+
+With `TEST_ORDER_FLOW_ENABLED=true`, the API can offer express delivery to baskets made entirely of the existing seeded test products. The pilot uses the fictional Tokoin origin and the test-payment path. Configure it for the API service with:
+
+```dotenv
+TEST_EXPRESS_PILOT_ENABLED=true
+TEST_EXPRESS_PILOT_ZONE_ID=LOME_TOKOIN_TEST
+TEST_EXPRESS_PILOT_MAX_DISTANCE_KM=5
+TEST_EXPRESS_PILOT_ETA_MIN_MINUTES=30
+TEST_EXPRESS_PILOT_ETA_MAX_MINUTES=60
+```
+
+The five kilometres are measured in a straight line. The estimate is for test checkout. Ordinary express availability still uses the separate `DELIVERY_EXPRESS_*` configuration. Verify that a seeded food basket from an open shop gets an express quote for an owned home address within range, that addresses outside the radius are refused, and that test checkout records no provider payment.
+
 ## Provisioning, verification and cleanup
 
 `scripts/test-access/provision.py` is a one-time, private-server provisioning procedure. It requires V69 and an empty credential table, validates insertion with rollback before committing, creates the dedicated test customer/address and 27 unique scoped credentials, and saves private Markdown/JSON in a mode-restricted release directory. It refuses to overwrite existing accounts/credentials.
