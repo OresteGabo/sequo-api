@@ -46,10 +46,10 @@ class ResendAdminEmailCodeSender(
         val payload = json.writeValueAsString(mapOf(
             "from" to "SEQUO Admin <${ApiInputPolicy.normalizedIdentityEmail(from)}>",
             "to" to listOf(recipient),
-            "subject" to "SEQUO Admin — Code de connexion / Sign-in code",
+            "subject" to "Code de connexion / Sign-in code",
             "html" to AdminSignInEmail.html(code, expiresAt),
             "attachments" to SequoEmail.attachments(),
-            "text" to "$code · Code de connexion SEQUO Admin / SEQUO Admin sign-in code\n\n" +
+            "text" to "${AdminSignInEmail.preview(code)}\n\n" +
                 "Expire à / Expires at: $expiresAt (UTC).\n" +
                 "Ce code est à usage unique. Ne le partagez pas. / This code is single-use. Do not share it.\n" +
                 "Si vous n’avez pas demandé cette connexion, ignorez ce message. / If you did not request this sign-in, ignore this email.",
