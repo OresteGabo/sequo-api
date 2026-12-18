@@ -98,6 +98,9 @@ import java.time.format.DateTimeParseException
 import java.util.UUID
 
 private const val MaxCartLines = 100
+private const val MaxCatalogPageSize = 100
+private const val HomePreviewProductsPerCategory = 4
+private const val HomePreviewPromotions = 5
 
 @Entity
 @Table(name = "catalog_categories")
@@ -232,6 +235,17 @@ interface CommerceProductRepository : JpaRepository<ProductRecord, String>, JpaS
     fun findByIdAndMerchantId(id: String, merchantId: String): ProductRecord?
     fun findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(merchantId: String): List<ProductRecord>
 
+    @Query(
+        """
+        select p from ProductRecord p
+        where p.status = dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus.ACTIVE
+          and (:category is null or p.category = :category)
+          and (:subcategory is null or p.subcategory = :subcategory)
+          and (:merchantId is null or p.merchantId = :merchantId)
+        """,
+    )
+    fun findHomeCandidates(category: String?, subcategory: String?, merchantId: String?): List<ProductRecord>
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from ProductRecord p where p.id = :id")
     fun lockForCustomization(id: String): ProductRecord?
@@ -335,7 +349,13 @@ data class CommerceHomeDto(
     val merchants: List<MerchantStorefrontDto>,
     val products: List<CatalogProductDto>,
     val promotions: List<CatalogPromotionDto>,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val productPage: CatalogProductPageDto? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val preview: Boolean? = null,
 )
+
+data class CatalogProductPageDto(val total: Int, val nextOffset: Int?)
 
 data class CatalogCategoryDto(val key: String, val title: String, val supportLabel: String, val accentHex: String)
 
@@ -713,6 +733,60 @@ class CommerceService(
             promotions = promotions.findByActiveTrueOrderBySortOrderAsc()
                 .filter { promo -> activeProducts.any { it.id == promo.productId } }
                 .map { it.toDto() },
+        )
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun homePage(
+        category: String?,
+        subcategory: String?,
+        merchantId: String?,
+        limit: Int,
+        offset: Int,
+    ): CommerceHomeDto {
+        val scope = merchantId?.let { publicId(PublicReferenceKind.MERCHANT, it, "merchantId") }
+        val candidates = products.findHomeCandidates(category, subcategory, scope)
+        val shops = publication.visibleShops(candidates.mapNotNull { it.merchantId }.distinct())
+        val offers = candidates.visibleOffers(shops)
+            .filter { category == null || it.merchantId != null }
+            .sortedWith(if (scope == null) featuredCatalogOrder(shops) else CatalogStorefrontOrder)
+        val start = offset.coerceAtMost(offers.size)
+        val end = start + minOf(limit, offers.size - start)
+        val page = CatalogProductPageDto(offers.size, end.takeIf { it < offers.size })
+        return compactHome(offers.subList(start, end), shops, emptyList()).copy(productPage = page)
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun homePreview(category: String?, subcategory: String?): CommerceHomeDto {
+        val candidates = products.findHomeCandidates(category, subcategory, null).filter { it.merchantId != null }
+        val shops = publication.visibleShops(candidates.mapNotNull { it.merchantId }.distinct())
+        val offers = candidates.visibleOffers(shops).sortedWith(featuredCatalogOrder(shops))
+        val offersById = offers.associateBy { it.id }
+        val previewPromotions = promotions.findByActiveTrueOrderBySortOrderAsc()
+            .filter { it.productId in offersById }
+            .take(HomePreviewPromotions)
+        val featured = offers.groupBy { it.category }.values.flatMap { it.take(HomePreviewProductsPerCategory) }
+        val previewOffers = (featured + previewPromotions.mapNotNull { offersById[it.productId] }).distinctBy { it.id }
+        return compactHome(previewOffers, shops, previewPromotions).copy(preview = true)
+    }
+
+    private fun compactHome(
+        offers: List<ProductRecord>,
+        shops: Map<String, PublicCatalogShop>,
+        selectedPromotions: List<CatalogPromotionRecord>,
+    ): CommerceHomeDto {
+        val merchantIds = offers.mapNotNull { it.merchantId }.distinct()
+        val storeAvailability = merchantStores.publicOrderingAvailability(merchantIds)
+        val productDtos = publicCatalogDtos(offers, storeAvailability)
+        val storefrontDtos = productDtos.groupBy { it.merchantId }.mapNotNull { (merchantId, merchantProducts) ->
+            val shop = shops[merchantId] ?: return@mapNotNull null
+            storefrontDto(shop, merchantProducts, storeAvailability[merchantId])?.copy(products = emptyList())
+        }
+        return CommerceHomeDto(
+            categories = categories.findByActiveTrueOrderBySortOrderAsc().map { it.toDto() },
+            merchants = storefrontDtos,
+            products = productDtos,
+            promotions = selectedPromotions.map { it.toDto() },
         )
     }
 
@@ -1473,15 +1547,49 @@ class CommerceService(
 
 private const val MAX_RELATED_PRODUCTS_LIMIT = 6
 
+private val CatalogStorefrontOrder = compareBy<ProductRecord> { it.sortOrder }
+    .thenByDescending { it.createdAt }
+    .thenBy { it.id }
+
+private fun featuredCatalogOrder(shops: Map<String, PublicCatalogShop>) =
+    compareByDescending<ProductRecord> { product ->
+        product.basePriceCfa?.let { it > 0 && (product.originalPriceCfa ?: 0) > it } == true
+    }.thenByDescending { it.acceptsNewBargaining() }
+        .thenBy { product ->
+            shops[product.merchantId]?.storefront?.distanceKm?.takeIf { it.isFinite() && it >= 0 }
+                ?: Double.POSITIVE_INFINITY
+        }
+        .then(CatalogStorefrontOrder)
+
 @RestController
 @RequestMapping("/api/catalog")
 class CatalogController(private val commerce: CommerceService) {
     @GetMapping("/home")
-    fun home(@RequestParam(required = false) category: String?, @RequestParam(required = false) subcategory: String?): ResponseEntity<Any> = ok {
-        commerce.home(
-            ApiInputPolicy.optionalIdentifier(category, "category"),
-            ApiInputPolicy.optionalShortText(subcategory, "subcategory"),
-        )
+    fun home(
+        @RequestParam(required = false) category: String?,
+        @RequestParam(required = false) subcategory: String?,
+        @RequestParam(required = false) merchantId: String?,
+        @RequestParam(required = false) limit: Int?,
+        @RequestParam(required = false) offset: Int?,
+        @RequestParam(defaultValue = "false") preview: Boolean,
+    ): ResponseEntity<Any> = ok {
+        requireApiInput(limit == null || limit in 1..MaxCatalogPageSize) { "limit must be between 1 and $MaxCatalogPageSize." }
+        requireApiInput(offset == null || offset >= 0 && limit != null) { "offset must be non-negative and requires limit." }
+        requireApiInput(merchantId == null || limit != null) { "merchantId requires limit." }
+        requireApiInput(!preview || limit == null) { "preview cannot be combined with pagination." }
+        val safeCategory = ApiInputPolicy.optionalIdentifier(category, "category")
+        val safeSubcategory = ApiInputPolicy.optionalShortText(subcategory, "subcategory")
+        when {
+            preview -> commerce.homePreview(safeCategory, safeSubcategory)
+            limit != null -> commerce.homePage(
+                safeCategory,
+                safeSubcategory,
+                ApiInputPolicy.optionalIdentifier(merchantId, "merchantId"),
+                limit,
+                offset ?: 0,
+            )
+            else -> commerce.home(safeCategory, safeSubcategory)
+        }
     }
 
     @GetMapping("/categories")
