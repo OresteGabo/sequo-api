@@ -9,12 +9,13 @@ WORKDIR /workspace
 
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle ./gradle
+COPY scripts/ci-gradle-retry.sh ./scripts/
 RUN --mount=type=cache,target=/root/.gradle \
-    chmod +x ./gradlew && ./gradlew --no-daemon dependencies
+    chmod +x ./gradlew && bash scripts/ci-gradle-retry.sh --no-daemon dependencies
 
 COPY src ./src
 RUN --mount=type=cache,target=/root/.gradle \
-    ./gradlew --no-daemon bootJar -x test && \
+    bash scripts/ci-gradle-retry.sh --no-daemon bootJar -x test && \
     JAR_FILE="$(find build/libs -type f -name '*.jar' ! -name '*-plain.jar' | head -n 1)" && \
     cp "$JAR_FILE" /workspace/app.jar
 

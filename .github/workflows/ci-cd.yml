@@ -56,7 +56,7 @@ jobs:
         run: ./gradlew --version --no-daemon
 
       - name: Build and run tests
-        run: ./gradlew clean build --no-daemon --stacktrace
+        run: bash scripts/ci-gradle-retry.sh clean build --no-daemon --stacktrace
 
       - name: Upload test reports
         if: always()
@@ -151,7 +151,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Validate migrations against PostgreSQL
-        run: ./gradlew test --tests dev.orestegabo.sequo_api.SequoApiApplicationTests --no-daemon --stacktrace
+        run: bash scripts/ci-gradle-retry.sh test --tests dev.orestegabo.sequo_api.SequoApiApplicationTests --no-daemon --stacktrace
 
   deploy-production:
     name: Deploy to Production Host
