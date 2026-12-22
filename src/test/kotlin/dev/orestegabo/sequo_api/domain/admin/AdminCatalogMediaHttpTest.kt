@@ -114,6 +114,7 @@ class AdminCatalogMediaHttpTest @Autowired constructor(private val users: UserRe
         products.saveAndFlush(ProductRecord(id, name = "Standard sealed product", kind = CatalogProductKind.GenericSealedItem, status = CatalogProductStatus.INACTIVE))
         val revision = read(path(id), token)["product"]["updatedAt"].asText()
         val bytes = jpeg()
+        assertEquals(400, upload(path(id), token, bytes, Instant.now().toString(), revision, "admin-camera-standard-denied").statusCode())
         assertEquals(400, genericUpload(id, token, bytes, revision, "not-approved-$id", approved = false).statusCode())
         assertEquals(400, genericUpload(id, token, "not-jpeg".toByteArray(), revision, "bad-generic-$id").statusCode())
         assertFalse(payloads.existsById(id))

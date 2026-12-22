@@ -15,6 +15,7 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import javax.imageio.ImageIO
@@ -28,9 +29,14 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.jdbc.core.JdbcTemplate
 
+private const val approvedStandardImage = "https://cdn.sequo.example/catalog/standard.jpg"
+
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = ["spring.datasource.url=jdbc:h2:mem:merchant_catalog_camera_http;DB_CLOSE_DELAY=-1"],
+    properties = [
+        "spring.datasource.url=jdbc:h2:mem:merchant_catalog_camera_http;DB_CLOSE_DELAY=-1",
+        "sequo.catalog.approved-generic-image-url=$approvedStandardImage",
+    ],
 )
 class MerchantCatalogCameraHttpTest @Autowired constructor(
     private val merchants: CommerceMerchantRepository,
@@ -41,6 +47,73 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
     private val endpoint = "/api/merchant/catalog/products"
     private val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
     private val json = ObjectMapper()
+
+    @Test
+    fun merchantCanUseAnOptionalVerifiedCameraPhotoForAnActiveStandardProduct() {
+        val shop = shop("merchant-camera-standard")
+        val owner = token(shop)
+        val product = request("POST", endpoint, owner, """{
+            "merchantId":"$shop","name":"Sealed fixture","kind":"GenericSealedItem",
+            "status":"ACTIVE","category":"grocery","basePriceCfa":500,"cameraVerified":true
+        }""").okJson()
+        val id = product["id"].asText()
+        val revision = product["revision"].asLong()
+        val photos = "$endpoint/$id/photos"
+        val gallery = "$endpoint/$id/gallery?merchantId=$shop"
+        val imagePath = "/api/catalog/products/$id/image"
+        val storefront = "/api/catalog/merchants/$shop"
+        val capturedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(10)
+        val bytes = jpeg(28, Color.GREEN)
+        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        assertEquals("ACTIVE", product["status"].asText())
+        assertFalse(product["photoRequired"].asBoolean())
+        assertFalse(product["cameraVerified"].asBoolean())
+        val prepared = request("POST", photos, owner, """{
+            "merchantId":"$shop","source":"LiveCamera","capturedAt":"$capturedAt",
+            "deviceId":"fixture-camera","contentHash":"sha256:$hash"
+        }""").okJson()
+        assertEquals("GenericSealedItem", prepared["productKind"].asText())
+        assertFalse(prepared["cameraVerified"].asBoolean())
+        assertTrue(prepared["uploadRequired"].asBoolean())
+        assertFalse(ownProduct(shop, id)["cameraVerified"].asBoolean())
+
+        upload(id, shop, token(shop, RoleCode.CUSTOMER), capturedAt, bytes, revision).assertError(403)
+        upload(id, shop, owner, capturedAt, bytes, revision + 1).assertError(409, "camera_photo_conflict")
+        val uploaded = upload(id, shop, owner, capturedAt, bytes, revision).okJson()
+        assertTrue(uploaded["cameraVerified"].asBoolean())
+        assertFalse(uploaded["photoRequired"].asBoolean())
+        assertEquals("ACTIVE", uploaded["status"].asText())
+        assertEquals(uploaded, ownProduct(shop, id))
+        val cameraCover = request("GET", gallery, owner).okJson()["images"].single()
+        assertEquals("LiveCamera", cameraCover["source"].asText())
+        assertEquals("Approved", cameraCover["moderationStatus"].asText())
+        assertTrue(cameraCover["coverEligible"].asBoolean())
+        assertTrue(cameraCover["cameraVerified"].asBoolean())
+        assertTrue(cameraCover["cover"].asBoolean())
+        assertEquals(capturedAt.toString(), cameraCover["capturedAt"].asText())
+        assertPublicPhoto(shop, id, capturedAt, imagePath)
+        val public = request("GET", storefront).okJson()["products"].single()
+        assertEquals(imagePath, public["imageUrl"].asText())
+        assertTrue(public["cameraVerified"].asBoolean())
+        assertEquals(28, ImageIO.read(image(imagePath).confirmedJpeg().inputStream()).width)
+
+        for (source in listOf("GalleryUpload", "WebImage")) {
+            request("POST", photos, owner, """{"source":"$source","cameraVerified":true}""").assertError(400)
+        }
+        val selected = request("POST", photos, owner, """{
+            "source":"GenericCatalogReference","catalogImageId":"standard","expectedRevision":${uploaded["revision"].asLong()},
+            "cameraVerified":true
+        }""").okJson()
+        assertFalse(selected["cameraVerified"].asBoolean())
+        val genericCover = request("GET", gallery, owner).okJson()["images"].single()
+        assertEquals("GenericCatalogReference", genericCover["source"].asText())
+        assertFalse(genericCover["cameraVerified"].asBoolean())
+        val publicGeneric = request("GET", storefront).okJson()["products"].single()
+        assertEquals(approvedStandardImage, publicGeneric["imageUrl"].asText())
+        assertFalse(publicGeneric["cameraVerified"].asBoolean())
+        assertEquals(404, image(imagePath).statusCode())
+    }
 
     @Test
     fun merchantPreviewPublicReadbackAndRetryKeepTheLatestConfirmedCameraPhoto() {

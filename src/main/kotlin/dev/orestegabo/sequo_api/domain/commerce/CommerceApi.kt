@@ -1264,6 +1264,9 @@ class CommerceService(
     fun prepareAdminProductPhoto(productId: String, request: MerchantProductPhotoRequest): MerchantProductPhotoStatusDto {
         val product = lockProduct(productId)
         require(request.merchantId == null || request.merchantId == product.merchantId) { "merchantId does not own this product." }
+        require(request.source != ProductMediaSource.LiveCamera || product.kind == CatalogProductKind.SellerSpecific) {
+            "Live camera photos are required only for seller-specific products."
+        }
         return prepareProductPhoto(product, request)
     }
 
@@ -1271,9 +1274,6 @@ class CommerceService(
         val now = Instant.now()
         return when (request.source) {
             ProductMediaSource.LiveCamera -> {
-                require(product.kind == CatalogProductKind.SellerSpecific) {
-                    "Live camera photos are required only for seller-specific products."
-                }
                 val capturedAt = request.capturedAt ?: throw IllegalArgumentException("capturedAt is required.")
                 require(!capturedAt.isAfter(now.plusSeconds(60))) {
                     "capturedAt cannot be in the future."
@@ -1350,7 +1350,9 @@ class CommerceService(
 
     @Transactional
     fun uploadAdminCameraPhoto(productId: String, file: MultipartFile, capturedAt: Instant, deviceId: String): CatalogProductDto {
-        return uploadProductCameraPhoto(lockProduct(productId), file, capturedAt, deviceId)
+        val product = lockProduct(productId)
+        require(product.kind == CatalogProductKind.SellerSpecific) { "This product uses generic catalog images." }
+        return uploadProductCameraPhoto(product, file, capturedAt, deviceId)
     }
 
     private fun uploadProductCameraPhoto(
@@ -1360,7 +1362,6 @@ class CommerceService(
         deviceId: String,
         expectedRevision: Long? = null,
     ): CatalogProductDto {
-        require(product.kind == CatalogProductKind.SellerSpecific) { "This product uses generic catalog images." }
         require(file.size in 1..MAX_PUBLIC_JPEG_BYTES.toLong()) { "Camera photos must be at most 8 MiB." }
         require(expectedRevision == null || expectedRevision >= 0) { "expectedRevision must be non-negative." }
         if (capturedAt.isBefore(Instant.now().minusSeconds(MAX_CATALOG_CAPTURE_AGE_SECONDS))) {
