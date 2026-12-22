@@ -71,21 +71,22 @@ class CatalogGallery(
     }
 
     internal fun references(product: ProductRecord): List<CatalogGalleryReference> =
-        if (product.productLibraryItemId == null && product.kind == CatalogProductKind.GenericSealedItem) {
+        if (!product.usesLibraryManagedListing && product.kind == CatalogProductKind.GenericSealedItem) {
             listOfNotNull(approvedStandardReference)
         } else emptyList()
 
     internal fun galleries(
         products: Collection<ProductRecord>,
-        libraryItems: Map<String, ProductLibraryItemDto> = productLibrary.byIds(products.mapNotNull { it.productLibraryItemId }),
+        libraryItems: Map<String, ProductLibraryItemDto> = productLibrary.byIds(
+            products.filter { it.usesLibraryManagedListing }.mapNotNull { it.productLibraryItemId },
+        ),
     ): Map<String, CatalogGalleryView> {
-        val galleryRows = approvedImages(products.filter { it.productLibraryItemId == null }.map { it.id })
+        val galleryRows = approvedImages(products.filterNot { it.usesLibraryManagedListing }.map { it.id })
         return products.associate { product ->
-            val itemId = product.productLibraryItemId
-            val gallery = if (itemId == null) {
-                view(product, galleryRows[product.id].orEmpty())
+            val gallery = if (product.usesLibraryManagedListing) {
+                libraryItems[product.productLibraryItemId]?.offerGallery(product.id) ?: CatalogGalleryView(emptyList(), null)
             } else {
-                libraryItems[itemId]?.offerGallery(product.id) ?: CatalogGalleryView(emptyList(), null)
+                view(product, galleryRows[product.id].orEmpty())
             }
             product.id to gallery
         }
@@ -191,9 +192,10 @@ class CatalogGallery(
     }
 
     internal fun offerPhoto(product: ProductRecord, imageId: String): ByteArray? {
-        product.productLibraryItemId?.let { return productLibrary.publicImage(it, imageId) }
-        if (current(product).images.none { it.id == "catalog:$imageId" && it.cameraVerified }) return null
-        return cameraPayload(imageId)
+        if (!product.usesLibraryManagedListing && current(product).images.any { it.id == "catalog:$imageId" && it.cameraVerified }) {
+            return cameraPayload(imageId)
+        }
+        return product.productLibraryItemId?.let { productLibrary.publicImage(it, imageId) }
     }
 
     private fun cameraPayload(imageId: String): ByteArray? = jdbc.query(
@@ -317,7 +319,7 @@ class CatalogGallery(
 }
 
 internal fun ProductRecord.requireShopManagedPhotos() {
-    if (productLibraryItemId != null) {
+    if (usesLibraryManagedListing) {
         throw CatalogGalleryError(HttpStatus.CONFLICT, "catalog_gallery_library_managed",
             "Sequo manages the photos for this library item.")
     }

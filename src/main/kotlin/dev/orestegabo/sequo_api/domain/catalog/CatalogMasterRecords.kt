@@ -115,9 +115,15 @@ class ProductRecord(
     @Column(name = "package_volume_ml")
     var packageVolumeMl: Int? = null,
 
-    @Column(name = "product_library_item_id", length = 36, updatable = false)
-    val productLibraryItemId: String? = null,
+    @Column(name = "product_library_item_id", length = 36)
+    var productLibraryItemId: String? = null,
+
+    @Column(name = "reviewed_product_library_link_id", length = 64)
+    var reviewedProductLibraryLinkId: String? = null,
 )
+
+internal val ProductRecord.usesLibraryManagedListing: Boolean
+    get() = productLibraryItemId != null && reviewedProductLibraryLinkId == null
 
 @Entity
 @Table(name = "catalog_images")

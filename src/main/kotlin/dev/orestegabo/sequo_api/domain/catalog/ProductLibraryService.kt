@@ -56,6 +56,12 @@ class ProductLibraryService internal constructor(
     }
 
     @Transactional(readOnly = true)
+    internal fun offerReviewItems(ids: List<String>): List<ProductLibraryItemDto> {
+        val records = items.findAllById(ids).associateBy { it.id }
+        return project(ids.mapNotNull(records::get))
+    }
+
+    @Transactional(readOnly = true)
     fun publicPickerImage(id: String, imageId: String): ByteArray? {
         val item = items.findById(libraryId(id)).orElse(null) ?: return null
         if (item.status != ProductLibraryStatus.PUBLISHED) return null

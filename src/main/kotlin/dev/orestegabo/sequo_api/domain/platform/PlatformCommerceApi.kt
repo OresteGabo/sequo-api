@@ -55,6 +55,8 @@ import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationService
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_GROUPS
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_OPTIONS_PER_GROUP
+import dev.orestegabo.sequo_api.domain.catalog.reviewedLibraryOptionConflicts
+import dev.orestegabo.sequo_api.domain.catalog.usesLibraryManagedListing
 import dev.orestegabo.sequo_api.domain.catalog.validateSellingMeasure
 import dev.orestegabo.sequo_api.domain.catalog.validatedCustomizationSelections
 import dev.orestegabo.sequo_api.domain.referral.customerSignupReferralId
@@ -821,7 +823,7 @@ class PlatformCommerceService(
         }
         require(request.expectedRevision == null || request.expectedRevision >= 0) { "expectedRevision must be non-negative." }
         require(request.groups.size <= MAX_CUSTOMIZATION_GROUPS) { "Too many option groups." }
-        requireApiInput(product.productLibraryItemId == null || request.groups.isEmpty()) {
+        requireApiInput(!product.usesLibraryManagedListing || request.groups.isEmpty()) {
             "This offer sells the exact package from the Sequo Product Library."
         }
         val existing = customizationGroups.findByProductIdInOrderBySortOrderAscIdAsc(listOf(safeId))
@@ -841,6 +843,9 @@ class PlatformCommerceService(
         val after = requestedGroups.map { (group, options) -> group.toDto(options, gallery) }
         if (before == after) return SavedProductCustomizations(before, product.version)
         if (stale) throw MerchantCatalogStaleProduct()
+        requireApiInput(product.reviewedProductLibraryLinkId == null || reviewedLibraryOptionConflicts(after).isEmpty()) {
+            "Reverse the reviewed link in Sequo Admin before adding package choices or required options."
+        }
         if (merchantId != null || product.packageVolumeMl != null) {
             val beforeById = before.associateBy { it.id }
             after.filter { it.active && it.type == ProductOptionType.MEASURE }.forEach { group ->

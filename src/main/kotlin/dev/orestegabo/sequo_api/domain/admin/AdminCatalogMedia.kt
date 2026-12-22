@@ -138,14 +138,15 @@ class AdminCatalogMediaService(
     private fun state(p: ProductRecord) = "status=${p.status};image=${p.imageUrl.orEmpty()};cameraVerified=${p.cameraVerified};capturedAt=${p.capturedAtLabel.orEmpty()}"
     private fun detail(p: ProductRecord): AdminCatalogMediaDto {
         val configured = gallery.references(p).firstOrNull()?.publicUrl
-        val libraryCover = if (p.productLibraryItemId != null) gallery.galleries(listOf(p))[p.id]?.cover else null
+        val libraryCover = if (p.usesLibraryManagedListing) gallery.galleries(listOf(p))[p.id]?.cover else null
         val preview = when {
             libraryCover != null -> gallery.offerPhoto(p, libraryCover.id.removePrefix("library:"))?.let(::thumbnail)
             p.imageUrl == "/api/catalog/products/${p.id}/image" -> media.read(p.id)?.let(::thumbnail)
             else -> null
         }
         return AdminCatalogMediaDto(AdminCatalogMediaProduct(p.id, p.merchantId, p.name, p.kind, p.status, p.photoRequired, p.cameraVerified,
-            libraryCover?.publicUrl ?: p.imageUrl, p.capturedAtLabel, p.updatedAt, p.productLibraryItemId), configured, preview,
+            libraryCover?.publicUrl ?: p.imageUrl, p.capturedAtLabel, p.updatedAt,
+            p.productLibraryItemId.takeIf { p.usesLibraryManagedListing }), configured, preview,
             changes.findTop50ByProductIdOrderByCreatedAtDesc(p.id).map { AdminPartyChangeDto(it.id, it.action, it.actorUserId, it.beforeValue, it.afterValue, it.reason, it.idempotencyKey, it.createdAt) })
     }
     private fun thumbnail(bytes: ByteArray): String? = runCatching {

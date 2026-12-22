@@ -39,6 +39,7 @@ import dev.orestegabo.sequo_api.domain.catalog.StoredProductMedia
 import dev.orestegabo.sequo_api.domain.catalog.catalogGalleryImagePath
 import dev.orestegabo.sequo_api.domain.catalog.catalogProductImagePath
 import dev.orestegabo.sequo_api.domain.catalog.requireShopManagedPhotos
+import dev.orestegabo.sequo_api.domain.catalog.usesLibraryManagedListing
 import dev.orestegabo.sequo_api.domain.catalog.libraryConflict
 import dev.orestegabo.sequo_api.domain.catalog.libraryMissing
 import dev.orestegabo.sequo_api.domain.catalog.libraryPage
@@ -1029,18 +1030,22 @@ class CommerceService(
             val hasPrimaryCover = record.gallerySelection == null || (coverUrl != null && coverUrl == record.imageUrl)
             val galleryUrls = gallery.images.mapNotNull { it.publicUrl }
             val packagedItem = libraryItems[record.productLibraryItemId]
+            val managed = record.usesLibraryManagedListing
+            // Reviewed links add customer comparison while sellers keep their existing editor and gallery.
+            val showAssociation = managed || !showConfiguredBargaining
             record.toDto(showConfiguredBargaining, sharedReferences[record.productReferenceId], issueReferences).copy(
                 customizations = if (showConfiguredBargaining) groups else groups.filter { it.active },
                 imageUrl = coverUrl,
                 imageUrls = if (galleryUrls.size == 1 && coverUrl != null) emptyList() else galleryUrls,
-                cameraVerified = record.productLibraryItemId == null &&
+                cameraVerified = !managed &&
                     (cover?.cameraVerified == true || (hasPrimaryCover && record.cameraVerified)),
-                capturedAtLabel = if (record.productLibraryItemId == null) {
+                capturedAtLabel = if (!managed) {
                     cover?.capturedAt?.toString() ?: record.capturedAtLabel.takeIf { hasPrimaryCover }
                 } else null,
-                name = packagedItem?.offerTitle() ?: record.name,
-                detail = if (packagedItem != null) packagedItem.description else record.detail,
-                productLibraryItem = packagedItem,
+                name = packagedItem?.takeIf { managed }?.offerTitle() ?: record.name,
+                detail = if (managed && packagedItem != null) packagedItem.description else record.detail,
+                productLibraryItemId = record.productLibraryItemId.takeIf { showAssociation },
+                productLibraryItem = packagedItem.takeIf { showAssociation },
             )
         }
     }
@@ -1192,7 +1197,11 @@ class CommerceService(
             "Choose the library item when creating a new offer."
         }
         val libraryItemId = product.productLibraryItemId
-        if (libraryItemId != null) verifyLibraryOfferFields(product, request, productLibrary.byIds(listOf(libraryItemId))[libraryItemId])
+        if (product.reviewedProductLibraryLinkId != null) {
+            verifyReviewedLibraryOfferFields(product, request)
+        } else if (libraryItemId != null) {
+            verifyLibraryOfferFields(product, request, productLibrary.byIds(listOf(libraryItemId))[libraryItemId])
+        }
         val optionalNumericFields = mapOf(
             "originalPriceCfa" to request.originalPriceCfa,
             "bargainFloorCfa" to request.bargainFloorCfa,
@@ -1244,7 +1253,9 @@ class CommerceService(
             if (product.status == CatalogProductStatus.ARCHIVED) {
                 verifyUniqueLibraryOffer(requireNotNull(product.merchantId), libraryItemId)
             }
-            requireApiInput(catalogGallery.canPublish(product)) { "This library item has no approved cover." }
+            if (product.usesLibraryManagedListing) {
+                requireApiInput(catalogGallery.canPublish(product)) { "This library item has no approved cover." }
+            }
         }
         request.status?.let {
             require(!publishing || !product.photoRequired || catalogGallery.canPublish(product)) {
@@ -1257,7 +1268,9 @@ class CommerceService(
             requireApiInput(it >= 0) { "basePriceCfa must be non-negative." }
             product.basePriceCfa = it
         }
-        request.optionHint?.let { product.optionHint = ApiInputPolicy.optionalShortText(it, "optionHint", 240) }
+        if (product.reviewedProductLibraryLinkId == null) {
+            request.optionHint?.let { product.optionHint = ApiInputPolicy.optionalShortText(it, "optionHint", 240) }
+        }
         request.originalPriceCfa?.let {
             require(it >= 0) { "originalPriceCfa must be non-negative." }
             product.originalPriceCfa = it
@@ -1298,6 +1311,18 @@ class CommerceService(
                 (request.detail == null || request.detail == product.detail || request.detail == item?.description) &&
                 request.packageVolumeMl == null && "packageVolumeMl" !in request.clearFields.orEmpty(),
         ) { "Sequo manages the name, package, category, and description for this library item." }
+    }
+
+    private fun verifyReviewedLibraryOfferFields(product: ProductRecord, request: PatchCatalogProductRequest) {
+        fun unchanged(input: String?, current: String?): Boolean =
+            input == null || input.trim().ifBlank { null } == current?.trim()?.ifBlank { null }
+        requireApiInput(
+            unchanged(request.name, product.name) && unchanged(request.category, product.category) &&
+                unchanged(request.subcategory, product.subcategory) && unchanged(request.productReferenceId, product.productReferenceId) &&
+                unchanged(request.detail, product.detail) && unchanged(request.optionHint, product.optionHint) &&
+                (request.packageVolumeMl == null || request.packageVolumeMl == product.packageVolumeMl) &&
+                (product.packageVolumeMl == null || "packageVolumeMl" !in request.clearFields.orEmpty()),
+        ) { "Reverse the reviewed link in Sequo Admin before changing the package details." }
     }
 
     @Transactional

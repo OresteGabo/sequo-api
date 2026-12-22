@@ -42,4 +42,14 @@ The offer image URLs use the existing scoped catalog gallery routes, including p
 - Scoped merchant requests use /api/merchant/catalog/packaged-item-requests with the active merchant ID.
 - The existing merchant product create route accepts a published productLibraryItemId. Catalog responses include that association and the item display fields.
 
-V113 creates the library tables and the nullable offer association. Existing offer identities and photos require no data backfill. A reviewed linking tool for legacy listings and a customer comparison view can build on these IDs in later tasks.
+V113 creates the library tables and the nullable offer association. Existing offer identities and photos require no data backfill. The customer comparison and reviewed links use the same exact packaged-item IDs.
+
+## Review a legacy shop offer
+
+Open **Review existing offers** in the Admin Product Library and select the owning shop and its offer. Look at the recorded family and packaging facts before checking candidates. Add evidence only after verifying the actual selling unit. A barcode copied from the candidate or a generic offer title does not establish an exact match.
+
+The preview is read-only. Staff managers can approve one exact candidate with a reason after reviewing both the offer and package versions. The server checks the current evidence and shop scope again before attaching the link. Active required options or choices that could change the selling unit require manual review. There is no bulk mutation endpoint.
+
+Reviewed links add a customer comparison association to an existing offer. They retain the seller's gallery and verification evidence, original offer identity and terms, and existing compatible options. Changing package identity or introducing conflicting choices requires reversing the reviewed link first. Existing orders continue to read their original snapshots. The reversal removes the recorded association from that offer and leaves any later commercial changes intact.
+
+The Admin route is `/api/admin/web/catalog/packaged-offer-links`. Use the shop-scoped directory and `/preview` before `/approve`; reverse a workflow link by its exact audit ID through `/reverse`. Each approved mutation stores the actor, reason, before and after mapping, and affected offer revision in the Product Library audit. Keep the same idempotency key and payload when retrying an uncertain response. V114 adds a nullable reference to that approval record.

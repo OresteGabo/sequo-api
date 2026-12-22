@@ -89,9 +89,17 @@ internal fun ProductLibraryItem.packIdentity(): String? {
     val quantity = netQuantity ?: return null
     val unit = netUnit ?: return null
     val count = packCount ?: return null
+    return libraryPackIdentity(family, brand, variant, type, quantity, unit, count)
+}
+
+internal fun libraryPackIdentity(
+    family: String, brand: String, variant: String?, type: ProductPackType,
+    quantity: BigDecimal, unit: ProductPackUnit, count: Int,
+): String {
     val form = libraryVariant(variant)
     val (baseQuantity, baseUnit) = libraryBaseAmount(quantity, unit)
-    return libraryDigest(listOf(family, brand, form, type.name, baseQuantity.stripTrailingZeros().toPlainString(), baseUnit.name).joinToString("|") + "|$count")
+    val parts = listOf(family, brand, form, type.name, baseQuantity.stripTrailingZeros().toPlainString(), baseUnit.name, count)
+    return libraryDigest(parts.joinToString("|"))
 }
 
 internal fun libraryVariant(variant: String?): String =
