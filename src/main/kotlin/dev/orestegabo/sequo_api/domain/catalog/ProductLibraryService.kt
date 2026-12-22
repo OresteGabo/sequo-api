@@ -36,12 +36,15 @@ class ProductLibraryService internal constructor(
 
     @Transactional
     fun requireSelectable(id: String): ProductLibraryItemDto {
+        val unavailable = "This package is no longer available. Choose another item from the Sequo Product Library."
         val item = items.lockForSelection(libraryId(id))
-        requireApiInput(item?.status == ProductLibraryStatus.PUBLISHED) {
-            "This Product Library item is no longer available to select. Choose a published item."
+        if (item?.status != ProductLibraryStatus.PUBLISHED) {
+            libraryConflict("catalog_library_item_unavailable", unavailable)
         }
-        val dto = project(listOf(requireNotNull(item))).single()
-        requireApiInput(dto.imageUrl != null) { "Choose an item with an approved Product Library photo." }
+        val dto = project(listOf(item)).single()
+        if (dto.imageUrl == null) {
+            libraryConflict("catalog_library_item_unavailable", unavailable)
+        }
         return dto
     }
 

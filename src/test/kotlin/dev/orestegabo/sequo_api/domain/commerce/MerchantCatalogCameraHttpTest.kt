@@ -218,8 +218,8 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
         assertContentEquals(cover, image(imageA).confirmedJpeg())
         assertEquals(offerAId, request("POST", endpoint, ownerA, offerARequest).okJson()["id"].asText())
         val newShop = shop("packaged-offer-shop-c")
-        val retired = request("POST", endpoint, token(newShop), offerARequest.replace(shopA, newShop))
-        assertTrue(retired.statusCode() in setOf(400, 404, 409), retired.body())
+        request("POST", endpoint, token(newShop), offerARequest.replace(shopA, newShop))
+            .assertError(409, "catalog_library_item_unavailable")
     }
 
     @Test
