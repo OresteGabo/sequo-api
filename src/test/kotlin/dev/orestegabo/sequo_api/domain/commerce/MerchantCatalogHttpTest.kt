@@ -16,6 +16,7 @@ import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.catalog.ProductReferenceRecord
 import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
 import java.net.URI
 import java.net.URLEncoder
@@ -220,6 +221,121 @@ class MerchantCatalogHttpTest @Autowired constructor(
         val implicit = request("POST", endpoint, token(merchant), """{"merchantId":"$merchant","name":"Legacy fresh milk 1L","kind":"GenericSealedItem","basePriceCfa":1200}""")
         assertEquals(200, implicit.statusCode(), implicit.body())
         assertEquals(canonical, json.readTree(implicit.body()).path("productReference").path("id").asText())
+    }
+
+    @Test
+    fun waterReferenceKeepsItsCategoryAndStoresVolumeSeparatelyFromShippingWeight() {
+        val shop = "water-product-classification-shop"
+        merchants.save(MerchantRecord(id = shop, name = "Water product classification fixture"))
+        sharedReferences.save(ProductReferenceRecord("ref-water", "Eau", "grocery", "water", essential = true))
+        val owner = token(shop)
+        val base = """{"merchantId":"$shop","name":"Spring water","kind":"GenericSealedItem","basePriceCfa":350,
+            "productReferenceId":"ref-water","packageVolumeMl":1500,"unitDeliveryWeightGrams":1640,"optionHint":"Bottle"}"""
+        val conflict = request("POST", endpoint, owner, base.replace("{", """{"category":"fashion","""))
+        assertEquals(400, conflict.statusCode(), conflict.body())
+        assertEquals("invalid_request", json.readTree(conflict.body()).path("code").asText())
+        assertTrue("grocery" in json.readTree(conflict.body()).path("message").asText())
+        assertEquals(400, request("POST", endpoint, owner, base.replace("1500", "1.5")).statusCode())
+        assertEquals(400, request("POST", endpoint, owner, base.replace("1500", "0")).statusCode())
+        assertTrue(products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(shop).isEmpty())
+
+        val created = request("POST", endpoint, owner, base)
+        assertEquals(200, created.statusCode(), created.body())
+        val water = json.readTree(created.body())
+        val id = water.path("id").asText()
+        assertEquals("grocery", water.path("category").asText())
+        assertEquals("grocery", water.path("productReference").path("category").asText())
+        assertEquals(1500, water.path("packageVolumeMl").asInt())
+        assertEquals(1640, water.path("unitDeliveryWeightGrams").asInt())
+        assertEquals("Bottle", water.path("optionHint").asText())
+        val public = request("GET", "/api/catalog/products/$id")
+        assertEquals(200, public.statusCode(), public.body())
+        assertEquals("1500 mL · Bottle", json.readTree(public.body()).path("optionHint").asText())
+
+        val patch = "$endpoint/$id?merchantId=$shop"
+        val expected = water.path("revision").asLong()
+        val mismatch = request("PATCH", patch, owner, """{"category":"fashion","expectedRevision":$expected}""")
+        assertEquals(400, mismatch.statusCode(), mismatch.body())
+        val removeVolume = request("PATCH", patch, owner, """{"clearFields":["packageVolumeMl"],"expectedRevision":$expected}""")
+        assertEquals(200, removeVolume.statusCode(), removeVolume.body())
+        assertTrue(json.readTree(removeVolume.body()).path("packageVolumeMl").isMissingNode)
+        assertEquals(1640, json.readTree(removeVolume.body()).path("unitDeliveryWeightGrams").asInt())
+
+        val legacyId = "legacy-misclassified-water"
+        val legacy = products.saveAndFlush(ProductRecord(
+            id = legacyId, merchantId = shop, name = "Legacy bottled water", kind = CatalogProductKind.GenericSealedItem,
+            category = "fashion", productReferenceId = "ref-water", basePriceCfa = 350,
+            status = CatalogProductStatus.INACTIVE,
+        ))
+        val legacyEdit = request("PATCH", "$endpoint/$legacyId?merchantId=$shop", owner,
+            """{"basePriceCfa":400,"category":"fashion","productReferenceId":"ref-water","expectedRevision":${legacy.version}}""")
+        assertEquals(200, legacyEdit.statusCode(), legacyEdit.body())
+        val activate = "$endpoint/$legacyId/activate?merchantId=$shop"
+        val blocked = request("POST", activate, owner)
+        assertEquals(400, blocked.statusCode(), blocked.body())
+        assertTrue("grocery" in json.readTree(blocked.body()).path("message").asText())
+
+        val admin = fixtureToken("water-classification-admin", RoleCode.ADMIN)
+        val correction = request("PATCH", "/api/catalog/products/$legacyId", admin, """{"category":"grocery"}""")
+        assertEquals(200, correction.statusCode(), correction.body())
+        val activated = request("POST", activate, owner)
+        assertEquals(200, activated.statusCode(), activated.body())
+        assertEquals("ACTIVE", json.readTree(activated.body()).path("status").asText())
+        assertEquals(400, json.readTree(activated.body()).path("priceCfa").asInt())
+    }
+
+    @Test
+    fun shoeDraftCreationSavesItsSizeAndColorOptionsAtomicallyAndRejectsSellingByVolume() {
+        val shop = "shoe-product-classification-shop"
+        merchants.save(MerchantRecord(id = shop, name = "Shoe product classification fixture"))
+        val owner = token(shop)
+        val draft = """{"merchantId":"$shop","name":"Walking shoes","kind":"SellerSpecific","basePriceCfa":18000,
+            "category":"fashion","subcategory":"Shoes","idempotencyKey":"shoe-variant-draft","status":"INACTIVE"}"""
+        fun withFields(fields: String) = draft.dropLast(1) + ",$fields}"
+        val liquidGroup = """[{"name":"Volume","type":"MEASURE","unit":"L","minChoices":1,"maxChoices":1,
+            "options":[{"name":"1 L","measureAmount":"1"}]}]"""
+        val invalidCapacity = request("POST", endpoint, owner, withFields(""""packageVolumeMl":500"""))
+        assertEquals(400, invalidCapacity.statusCode(), invalidCapacity.body())
+        val invalidDraft = request("POST", endpoint, owner, withFields(""""options":$liquidGroup"""))
+        assertEquals(400, invalidDraft.statusCode(), invalidDraft.body())
+        assertTrue("shoe size" in json.readTree(invalidDraft.body()).path("message").asText())
+        assertTrue(products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(shop).isEmpty())
+
+        val sizesAndColors = """[{"name":"Shoe size","type":"SIZE","minChoices":1,"maxChoices":1,
+            "options":[{"name":"EU 41","priceDeltaCfa":500},{"name":"EU 42","active":false}]},
+            {"name":"Color","type":"COLOR","minChoices":1,"maxChoices":1,"options":[{"name":"Indigo"}]}]"""
+        val body = withFields(""""options":$sizesAndColors""")
+        val response = request("POST", endpoint, owner, body)
+        assertEquals(200, response.statusCode(), response.body())
+        val offer = json.readTree(response.body())
+        val id = offer.path("id").asText()
+        assertEquals("INACTIVE", offer.path("status").asText())
+        val groups = offer.path("customizations").associateBy { it.path("type").asText() }
+        assertEquals(setOf("SIZE", "COLOR"), groups.keys)
+        val sizes = groups.getValue("SIZE").path("options").associateBy { it.path("name").asText() }
+        assertEquals(500, sizes.getValue("EU 41").path("priceDeltaCfa").asInt())
+        assertEquals(false, sizes.getValue("EU 42").path("active").asBoolean())
+        assertEquals("Indigo", groups.getValue("COLOR").path("options").single().path("name").asText())
+        assertEquals(404, request("GET", "/api/catalog/products/$id").statusCode())
+        assertEquals(offer, json.readTree(request("POST", endpoint, owner, body).body()))
+        val conflict = request("POST", endpoint, owner, body.replace("Indigo", "Coral"))
+        assertEquals(409, conflict.statusCode(), conflict.body())
+        assertEquals("catalog_create_conflict", json.readTree(conflict.body()).path("code").asText())
+
+        val optionPath = "$endpoint/$id/customizations?merchantId=$shop"
+        val invalidReplacement = request("PUT", optionPath, owner, """{"groups":$liquidGroup}""")
+        assertEquals(400, invalidReplacement.statusCode(), invalidReplacement.body())
+        val listing = json.readTree(request("GET", "$endpoint?merchantId=$shop", owner).body()).single()
+        assertEquals(offer, listing)
+
+        val admin = fixtureToken("shoe-classification-admin", RoleCode.ADMIN)
+        val legacyGroups = """{"groups":$liquidGroup}"""
+        val legacyOptions = request("PUT", "/api/catalog/products/$id/customizations", admin, legacyGroups)
+        assertEquals(200, legacyOptions.statusCode(), legacyOptions.body())
+        val reordered = request("PUT", optionPath, owner, legacyGroups.replace("\"type\":", "\"sortOrder\":5,\"type\":"))
+        assertEquals(200, reordered.statusCode(), reordered.body())
+        val changedMeasure = request("PUT", optionPath, owner, legacyGroups.replace("\"measureAmount\":\"1\"", "\"measureAmount\":\"2\""))
+        assertEquals(400, changedMeasure.statusCode(), changedMeasure.body())
     }
 
     @Test

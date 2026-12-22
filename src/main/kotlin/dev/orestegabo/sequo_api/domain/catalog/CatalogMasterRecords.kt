@@ -111,6 +111,9 @@ class ProductRecord(
 
     @Column(name = "out_of_stock", nullable = false)
     var outOfStock: Boolean = false,
+
+    @Column(name = "package_volume_ml")
+    var packageVolumeMl: Int? = null,
 )
 
 @Entity

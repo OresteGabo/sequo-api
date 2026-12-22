@@ -55,6 +55,7 @@ import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationService
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_GROUPS
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_OPTIONS_PER_GROUP
+import dev.orestegabo.sequo_api.domain.catalog.validateSellingMeasure
 import dev.orestegabo.sequo_api.domain.catalog.validatedCustomizationSelections
 import dev.orestegabo.sequo_api.domain.referral.customerSignupReferralId
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryModeChoice
@@ -837,6 +838,17 @@ class PlatformCommerceService(
         val after = requestedGroups.map { (group, options) -> group.toDto(options, gallery) }
         if (before == after) return SavedProductCustomizations(before, product.version)
         if (stale) throw MerchantCatalogStaleProduct()
+        if (merchantId != null || product.packageVolumeMl != null) {
+            val beforeById = before.associateBy { it.id }
+            after.filter { it.active && it.type == ProductOptionType.MEASURE }.forEach { group ->
+                val previous = beforeById[group.id]
+                val previousAmounts = previous?.options.orEmpty().filter { it.active }.associate { it.id to it.measureAmount }
+                val expandsSellingMeasure = group.options.any { it.active && previousAmounts[it.id] != it.measureAmount }
+                if (previous?.active != true || previous.unit != group.unit || expandsSellingMeasure) {
+                    group.unit?.let { product.validateSellingMeasure(it) }
+                }
+            }
+        }
 
         val retainedGroupIds = requestedGroups.mapTo(mutableSetOf()) { it.first.id }
         val nextOptions = requestedGroups.flatMap { it.second }
