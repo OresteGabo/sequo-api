@@ -67,8 +67,10 @@ internal fun libraryAliasesFromText(aliases: String): List<String> = aliases.lin
 internal fun libraryBarcode(value: String?): Pair<String?, String?> {
     val raw = ApiInputPolicy.optionalShortText(value, "barcode", 14) ?: return null to null
     requireApiInput(raw.validGtin()) { "Enter an 8-, 12-, 13-, or 14-digit GTIN with a valid check digit." }
-    return raw to raw.padStart(14, '0')
+    return raw to raw.gtin14Key()
 }
+
+internal fun String.gtin14Key(): String = padStart(14, '0')
 
 internal fun String.validGtin(): Boolean {
     if (length !in setOf(8, 12, 13, 14) || any { it !in '0'..'9' } || all { it == '0' }) return false

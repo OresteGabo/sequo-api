@@ -161,6 +161,20 @@ interface ProductLibraryItemRepository : JpaRepository<ProductLibraryItem, Strin
     fun lockForSelection(id: String): ProductLibraryItem?
 
     fun findByBarcodeKey(barcodeKey: String): ProductLibraryItem?
+
+    @Query("""
+        select i from ProductLibraryItem i
+        where i.barcodeKey = :barcodeKey
+          and i.status = dev.orestegabo.sequo_api.domain.catalog.ProductLibraryStatus.PUBLISHED
+          and exists (
+              select cover.id from ProductLibraryImage cover
+              where cover.itemId = i.id and cover.id = i.coverImageId
+                and cover.status = dev.orestegabo.sequo_api.domain.catalog.ProductLibraryImageStatus.APPROVED
+          )
+        order by i.id
+    """)
+    fun publishedBarcodeMatches(barcodeKey: String, pageable: Pageable): List<ProductLibraryItem>
+
     fun findByIdentityKey(identityKey: String): ProductLibraryItem?
     fun findByBarcodeKeyIn(barcodeKeys: Collection<String>): List<ProductLibraryItem>
     fun findByIdentityKeyIn(identityKeys: Collection<String>): List<ProductLibraryItem>

@@ -30,6 +30,10 @@ class PublicProductLibraryController(
         @RequestParam(defaultValue = "24") limit: Int,
     ) = library.browse(q, category, page, limit)
 
+    @GetMapping("/barcode")
+    fun barcode(@RequestParam(required = false) code: String?): ResponseEntity<ProductLibraryBarcodeDto> =
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(library.lookupBarcode(code))
+
     @GetMapping("/{id}")
     fun item(@PathVariable id: String) = library.publicItem(id) ?: libraryMissing()
 

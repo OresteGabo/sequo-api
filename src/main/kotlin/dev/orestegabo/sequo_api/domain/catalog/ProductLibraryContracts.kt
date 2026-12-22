@@ -7,6 +7,14 @@ import java.time.Instant
 
 data class ProductLibraryPage<T>(val items: List<T>, val page: Int, val limit: Int, val hasMore: Boolean)
 
+enum class ProductLibraryBarcodeStatus { MATCHED, NOT_FOUND, CONFLICT }
+
+data class ProductLibraryBarcodeDto(
+    val status: ProductLibraryBarcodeStatus,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val item: ProductLibraryItemDto? = null,
+)
+
 data class PackagedItemOffersDto(
     val item: ProductLibraryItemDto,
     val offers: List<PackagedItemOfferDto>,

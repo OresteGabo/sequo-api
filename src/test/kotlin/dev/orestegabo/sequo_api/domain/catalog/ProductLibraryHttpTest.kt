@@ -20,6 +20,7 @@ import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.util.UUID
 import javax.imageio.ImageIO
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -211,6 +212,91 @@ class ProductLibraryHttpTest @Autowired constructor(
         assertEquals(reviewed, call("GET", merchantRequests, owner).confirmedJson().single())
         assertEquals("NEEDS_DETAILS", reviewed["status"].asText())
         assertEquals("Please confirm the bottle size.", reviewed["message"].asText())
+    }
+
+    @Test
+    fun exactBarcodeLookupsKeepSellingUnitsAndPublicationStatesSeparate() {
+        val single = seedBarcodeItem("012345678905")
+        val outer = seedBarcodeItem("10012345678902", packCount = 12)
+        val short = seedBarcodeItem("96385074")
+        seedBarcodeItem("20012345678909", lifecycle = "RETIRED")
+        seedBarcodeItem("20011122233348", lifecycle = "DRAFT")
+        seedBarcodeItem("30012345678906", coverStatus = null)
+        seedBarcodeItem("40012345678903", coverStatus = "PENDING")
+
+        for (code in listOf("012345678905", "0012345678905", "00012345678905")) {
+            val response = call("GET", "$publicItems/barcode?code=$code")
+            assertEquals("no-store", response.headers().firstValue("cache-control").orElseThrow())
+            val result = response.confirmedJson()
+            assertEquals("MATCHED", result["status"].asText())
+            val item = result["item"]
+            assertEquals(single, item["id"].asText())
+            assertTrue(item["barcode"].isTextual)
+            assertEquals("012345678905", item["barcode"].asText())
+            assertEquals(1, item["packCount"].asInt())
+            assertFalse(item.has("images"))
+            assertFalse(item.has("linkedOfferCount"))
+        }
+
+        val caseLookup = call("GET", "$publicItems/barcode?code=10012345678902").confirmedJson()
+        assertEquals("MATCHED", caseLookup["status"].asText())
+        assertEquals(outer, caseLookup["item"]["id"].asText())
+        assertEquals(12, caseLookup["item"]["packCount"].asInt())
+        assertEquals("12 × 500 mL", caseLookup["item"]["packSummary"].asText())
+        val gtin8 = call("GET", "$publicItems/barcode?code=96385074").confirmedJson()
+        assertEquals("MATCHED", gtin8["status"].asText())
+        assertEquals(short, gtin8["item"]["id"].asText())
+
+        for (code in listOf("20012345678909", "20011122233348", "30012345678906", "40012345678903", "99999999999997")) {
+            val result = call("GET", "$publicItems/barcode?code=$code").confirmedJson()
+            assertEquals("NOT_FOUND", result["status"].asText())
+            assertFalse(result.has("item"))
+        }
+
+        call("GET", "$publicItems/barcode").assertError(400, "catalog_library_barcode_unsupported")
+        for (code in listOf("", "01234567890", "012345678904", "00000000", "012-345678905", "１２３４５６７０", " 012345678905")) {
+            call("GET", "$publicItems/barcode?code=${encode(code)}").assertError(400, "catalog_library_barcode_unsupported")
+        }
+    }
+
+    @Test
+    fun inconsistentBarcodeIdentityNeverSelectsABarcodeResult() {
+        val scanned = "60012345678907"
+        seedBarcodeItem("70012345678904", barcodeKey = scanned)
+        val inconsistent = call("GET", "$publicItems/barcode?code=$scanned").confirmedJson()
+        assertEquals("CONFLICT", inconsistent["status"].asText())
+        assertFalse(inconsistent.has("item"))
+    }
+
+    private fun seedBarcodeItem(
+        code: String, packCount: Int = 1, lifecycle: String = "PUBLISHED", coverStatus: String? = "APPROVED",
+        barcodeKey: String = code.gtin14Key(),
+    ): String {
+        val id = UUID.randomUUID().toString()
+        val coverId = coverStatus?.let { UUID.randomUUID().toString() }
+        jdbc.update(
+            """
+            insert into product_library_items
+            (id, name, category, family_id, subcategory, unbranded, pack_type, net_quantity, net_unit,
+             pack_count, barcode, barcode_key, aliases, search_text, cover_image_id, status, revision)
+            values (?, 'Fixture water', 'grocery', 'ref-water', 'beverages', true, 'BOTTLE', 500, 'ML',
+                    ?, ?, ?, '', 'fixture water', ?, ?, 1)
+            """.trimIndent(),
+            id, packCount, code, barcodeKey, coverId, lifecycle,
+        )
+        if (coverId != null) {
+            val jpeg = ByteArrayOutputStream().also {
+                ImageIO.write(BufferedImage(36, 20, BufferedImage.TYPE_INT_RGB), "jpeg", it)
+            }.toByteArray()
+            jdbc.update(
+                """
+                insert into product_library_images (id, item_id, status, position, source, created_at, jpeg)
+                values (?, ?, ?, 0, 'Fixture cover', current_timestamp, ?)
+                """.trimIndent(),
+                coverId, id, coverStatus, jpeg,
+            )
+        }
+        return id
     }
 
     private fun pack(

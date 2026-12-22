@@ -5,10 +5,12 @@ import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.commerce.CatalogCategoryRepository
+import org.springframework.data.domain.PageRequest
 import org.springframework.http.HttpStatus
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.math.BigDecimal
 import java.util.UUID
@@ -33,6 +35,22 @@ class ProductLibraryService internal constructor(
     fun publicItem(id: String): ProductLibraryItemDto? =
         items.findById(libraryId(id)).orElse(null)?.takeIf { it.status == ProductLibraryStatus.PUBLISHED }
             ?.let { project(listOf(it)).single().takeIf { dto -> dto.imageUrl != null } }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun lookupBarcode(code: String?): ProductLibraryBarcodeDto {
+        if (code == null || !code.validGtin()) {
+            throw ProductLibraryProblem(HttpStatus.BAD_REQUEST, "catalog_library_barcode_unsupported",
+                "Enter the complete 8-, 12-, 13-, or 14-digit barcode printed on the package.")
+        }
+        val key = code.gtin14Key()
+        val matches = items.publishedBarcodeMatches(key, PageRequest.of(0, 2))
+        if (matches.size > 1 || matches.any { it.barcode?.takeIf(String::validGtin)?.gtin14Key() != key }) {
+            return ProductLibraryBarcodeDto(ProductLibraryBarcodeStatus.CONFLICT)
+        }
+        val item = project(matches).singleOrNull()?.takeIf { it.imageUrl != null }
+        return if (item == null) ProductLibraryBarcodeDto(ProductLibraryBarcodeStatus.NOT_FOUND)
+        else ProductLibraryBarcodeDto(ProductLibraryBarcodeStatus.MATCHED, item)
+    }
 
     @Transactional
     fun requireSelectable(id: String): ProductLibraryItemDto {
@@ -253,7 +271,7 @@ class ProductLibraryService internal constructor(
 
         val ranking = mutableListOf<String>()
         if (query.validGtin()) {
-            params["barcode"] = query.padStart(14, '0')
+            params["barcode"] = query.gtin14Key()
             clauses += "i.barcode_key = :barcode"
         } else if (terms.isNotEmpty()) {
             val text = "concat(i.search_text, coalesce(b.search_text, ''))"
