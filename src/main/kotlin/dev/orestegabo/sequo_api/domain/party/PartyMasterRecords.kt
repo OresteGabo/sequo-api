@@ -50,7 +50,20 @@ class MerchantRecord(
     @Version
     @Column(name = "version", nullable = false)
     var version: Long = 0,
-)
+
+    @Column(name = "moderation_suspended_until")
+    var moderationSuspendedUntil: Instant? = null,
+
+    @Column(name = "moderation_suspension_case_id", length = 36)
+    var moderationSuspensionCaseId: String? = null,
+
+    @Column(name = "moderation_suspension_reason", length = 1000)
+    var moderationSuspensionReason: String? = null,
+) {
+    fun hasActiveModerationSuspension(at: Instant): Boolean = moderationSuspendedUntil?.isAfter(at) == true
+
+    fun canTradeAt(at: Instant): Boolean = status == "ACTIVE" && !hasActiveModerationSuspension(at)
+}
 
 @Entity
 @Table(name = "couriers")

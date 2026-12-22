@@ -114,6 +114,8 @@ class AuthProviderRequiredException(
     val requiredProvider: AuthProvider
 ) : RuntimeException()
 
+internal class AccountSuspendedSignInException : RuntimeException()
+
 class AccountLinkRequiredException(
     val existingProvider: AuthProvider,
     val attemptedProvider: AuthProvider

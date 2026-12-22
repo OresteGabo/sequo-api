@@ -171,6 +171,17 @@ class AuthController(
             }
         } catch (e: RateLimitExceededException) {
             rateLimitedResponse(e)
+        } catch (_: AccountSuspendedSignInException) {
+            adminAuthAuditService.record(
+                AdminAuthAuditEvent(
+                    type = AdminAuthAuditEventType.SOCIAL_LOGIN_FAILED,
+                    clientType = request.device.appSource,
+                    provider = provider,
+                )
+            )
+            ResponseEntity.status(403).cacheControl(CacheControl.noStore()).body(
+                AuthErrorResponse("account_suspended", "This account is suspended. Contact Sequo Support for help."),
+            )
         } catch (e: InvalidGoogleTokenException) {
             adminAuthAuditService.record(
                 AdminAuthAuditEvent(

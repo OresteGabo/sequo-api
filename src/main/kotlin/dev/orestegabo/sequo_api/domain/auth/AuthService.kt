@@ -148,7 +148,7 @@ class AuthService(
         return AppleChallengeResponse(requireNotNull(challenge.id), challenge.challengeHash)
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = [AccountSuspendedSignInException::class])
     fun loginWithSocialToken(
         provider: AuthProvider,
         token: String,
@@ -176,7 +176,11 @@ class AuthService(
 
         val identity = userIdentityRepository.findByProviderAndProviderUserId(provider, socialUser.providerId)
         val user = if (identity != null) {
-            userRepository.findById(identity.userId).orElse(null) ?: return null
+            val linkedUser = lockAuthenticationUser(identity.userId) ?: return null
+            if (linkedUser.status == UserStatus.SUSPENDED && device.appSource == AppSource.SEQUO_HUB) {
+                throw AccountSuspendedSignInException()
+            }
+            linkedUser
         } else {
             val normalizedEmail = socialUser.email?.let(::normalizeEmail)
             val existing = normalizedEmail?.let { userRepository.findByEmail(it) }

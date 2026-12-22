@@ -274,6 +274,7 @@ interface CommerceProductRepository : JpaRepository<ProductRecord, String>, JpaS
           and related.status = dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus.ACTIVE
           and (related.merchantId is null or exists (
               select shop.id from MerchantRecord shop where shop.id = related.merchantId and shop.status = 'ACTIVE'
+                and (shop.moderationSuspendedUntil is null or shop.moderationSuspendedUntil <= :now)
               and not exists (select sf.merchantId from MerchantStorefrontRecord sf where sf.merchantId = shop.id and sf.active = false)
           ))
           and ((target.productReferenceId is not null and related.productReferenceId = target.productReferenceId)
@@ -292,7 +293,7 @@ interface CommerceProductRepository : JpaRepository<ProductRecord, String>, JpaS
           related.createdAt desc
         """
     )
-    fun findRelatedActiveProductsByCategory(targetId: String, pageable: Pageable): List<ProductRecord>
+    fun findRelatedActiveProductsByCategory(targetId: String, now: Instant, pageable: Pageable): List<ProductRecord>
 }
 
 interface CommerceMerchantRepository : JpaRepository<MerchantRecord, String>,
@@ -853,7 +854,7 @@ class CommerceService(
         val profile = storefronts.findById(merchantId).orElse(null)
         val store = merchantStores.readinessState(merchant)
         val approved = merchant.status == "ACTIVE"
-        val visibleShop = approved && profile?.active != false
+        val visibleShop = merchant.canTradeAt(Instant.now()) && profile?.active != false
         val records = products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(merchantId)
         val publicRecords = if (visibleShop) records.filter { it.status == CatalogProductStatus.ACTIVE } else emptyList()
         val availability = if (store.configured) MerchantStorePolicy.orderingAvailability(store.openStatus) else null
@@ -926,7 +927,7 @@ class CommerceService(
         val targetId = publicId(PublicReferenceKind.PRODUCT, safeProductId, "productId")
         val target = products.findByIdAndStatus(targetId, CatalogProductStatus.ACTIVE) ?: return emptyList()
         if (!publication.visible(target)) return emptyList()
-        val related = products.findRelatedActiveProductsByCategory(targetId, PageRequest.of(0, limit))
+        val related = products.findRelatedActiveProductsByCategory(targetId, Instant.now(), PageRequest.of(0, limit))
         return publicCatalogDtos(related, merchantStores.publicOrderingAvailability(related.mapNotNull { it.merchantId }.distinct()))
     }
 
@@ -1115,21 +1116,24 @@ class CommerceService(
         val scopedRequest = request.copy(merchantId = safeMerchantId, cameraVerified = null, capturedAtLabel = null)
         val photoRequired = (request.kind ?: CatalogProductKind.SellerSpecific) == CatalogProductKind.SellerSpecific
         val key = request.idempotencyKey?.let { ApiInputPolicy.requiredIdempotencyKey(it) }
-        val productId = if (key == null) UUID.randomUUID().toString() else {
-            requireNotNull(merchants.lockForCatalogCreate(safeMerchantId)) { "merchantId does not reference an existing merchant." }
-            UUID.nameUUIDFromBytes("merchant-catalog:$safeMerchantId\u0000$key".toByteArray()).toString()
-        }
+        requireNotNull(merchants.lockForCatalogCreate(safeMerchantId)) { "merchantId does not reference an existing merchant." }
+        val productId = if (key == null) UUID.randomUUID().toString()
+            else UUID.nameUUIDFromBytes("merchant-catalog:$safeMerchantId\u0000$key".toByteArray()).toString()
         return saveNewProduct(scopedRequest, productId, photoRequired, publication.visibleShops(listOf(safeMerchantId)).isNotEmpty())
     }
 
     @Transactional
     fun updateMerchantProduct(merchantId: String, productId: String, request: PatchCatalogProductRequest): CatalogProductDto {
+        val shop = if (request.status == CatalogProductStatus.ACTIVE) merchants.lockForCatalogCreate(merchantId) else null
         val product = lockMerchantProduct(merchantId, productId)
         val expected = request.expectedRevision
         require(expected == null || expected >= 0) { "expectedRevision must be non-negative." }
         if (request.alreadyAppliedAvailability(product)) return catalogDtos(listOf(product), true).single()
         if (expected != null && product.version != expected) throw MerchantCatalogStaleProduct()
         if (request.status == CatalogProductStatus.ACTIVE && product.status != CatalogProductStatus.ACTIVE) {
+            requireApiInput(shop?.hasActiveModerationSuspension(Instant.now()) != true) {
+                "This shop is temporarily suspended. Review the decision in Shop notices before publishing."
+            }
             require(publication.visibleShops(listOf(merchantId)).isNotEmpty()) {
                 "This shop must be approved and publicly visible before publishing a product."
             }

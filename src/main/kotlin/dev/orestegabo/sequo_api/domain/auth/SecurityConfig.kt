@@ -75,6 +75,8 @@ class SecurityConfig(
             paths.matcher(HttpMethod.POST, "/api/admin-auth/apple-link"),
             paths.matcher("/api/partner-applications/vendor/me"),
             paths.matcher("/api/merchant/storefront/profile/**"),
+            paths.matcher("/api/merchant/moderation/**"),
+            paths.matcher(HttpMethod.POST, "/api/shop-reports"),
             paths.matcher(HttpMethod.GET, "/api/merchant/catalog/products"),
             paths.matcher(HttpMethod.GET, "/api/merchant/catalog/readiness"),
             paths.matcher(HttpMethod.GET, "/api/merchant/catalog/products/{productId}/image"),
@@ -139,6 +141,7 @@ class SecurityConfig(
                     .requestMatchers(HttpMethod.POST, "/api/admin-auth/development-session").permitAll()
                     .requestMatchers("/api/admin-auth/mobile/**").authenticated()
                     .requestMatchers(
+                        "/api/shop-reports",
                         "/api/cart/**",
                         "/api/orders/**",
                         "/api/customer/profile",

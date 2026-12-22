@@ -4,6 +4,7 @@ import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import org.springframework.stereotype.Service
+import java.time.Instant
 
 internal data class PublicCatalogShop(val merchant: MerchantRecord, val storefront: MerchantStorefrontRecord?)
 
@@ -15,7 +16,8 @@ class CatalogPublication(
     internal fun visibleShops(merchantIds: Collection<String>): Map<String, PublicCatalogShop> {
         if (merchantIds.isEmpty()) return emptyMap()
         val profiles = storefronts.findByMerchantIdIn(merchantIds).associateBy { it.merchantId }
-        return merchants.findAllById(merchantIds).filter { it.status == "ACTIVE" && profiles[it.id]?.active != false }
+        val now = Instant.now()
+        return merchants.findAllById(merchantIds).filter { it.canTradeAt(now) && profiles[it.id]?.active != false }
             .associate { it.id to PublicCatalogShop(it, profiles[it.id]) }
     }
 

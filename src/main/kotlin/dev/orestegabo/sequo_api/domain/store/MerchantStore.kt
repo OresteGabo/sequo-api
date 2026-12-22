@@ -213,7 +213,9 @@ class MerchantStoreService(
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun lockForNewCheckout(ids: Collection<String>) {
         ids.distinct().sorted().forEach { id ->
-            require(merchants.lockForCatalogCreate(id)?.status == "ACTIVE") { "A basket merchant is unavailable." }
+            require(merchants.lockForCatalogCreate(id)?.canTradeAt(clock.instant()) == true) {
+                "A basket merchant is unavailable."
+            }
         }
     }
 
@@ -225,7 +227,7 @@ class MerchantStoreService(
     @Transactional(readOnly = true)
     internal fun requireOpenForLegacyPickup(ids: Collection<String>) {
         val knownMerchants = merchants.findAllById(ids.distinct())
-        if (knownMerchants.any { it.status != "ACTIVE" } ||
+        if (knownMerchants.any { !it.canTradeAt(clock.instant()) } ||
             checkoutStates(knownMerchants.map { it.id }).any { it.availability != StoreOrderingAvailability.OPEN }
         ) {
             throw MerchantNotAcceptingOrders()
@@ -235,10 +237,12 @@ class MerchantStoreService(
     @Transactional(readOnly = true)
     internal fun checkoutStates(ids: Collection<String>): List<MerchantCheckoutState> {
         val records = stores.findAllById(ids).associateBy { it.merchantId }
+        val merchantById = merchants.findAllById(ids).associateBy { it.id }
         val now = clock.instant()
         return ids.distinct().sorted().map { id ->
             val record = records[id]
-            val availability = record?.let { orderingAvailability(it, now) } ?: StoreOrderingAvailability.OPEN
+            val availability = if (merchantById[id]?.canTradeAt(now) == false) StoreOrderingAvailability.CLOSED
+                else record?.let { orderingAvailability(it, now) } ?: StoreOrderingAvailability.OPEN
             MerchantCheckoutState(MerchantStoreQuoteRevision(id, record?.updatedAt?.toString(),
                 availability == StoreOrderingAvailability.OPEN), availability)
         }
@@ -247,7 +251,9 @@ class MerchantStoreService(
     @Transactional(readOnly = true)
     internal fun publicOrderingAvailability(ids: Collection<String>): Map<String, StoreOrderingAvailability> {
         val now = clock.instant()
-        return stores.findAllById(ids).associate { it.merchantId to orderingAvailability(it, now) }
+        val availability = stores.findAllById(ids).associate { it.merchantId to orderingAvailability(it, now) }
+        return availability + merchants.findAllById(ids).filterNot { it.canTradeAt(now) }
+            .associate { it.id to StoreOrderingAvailability.CLOSED }
     }
 
     private fun orderingAvailability(record: MerchantStoreRecord, now: Instant): StoreOrderingAvailability =
@@ -255,13 +261,16 @@ class MerchantStoreService(
 
     private fun state(merchant: MerchantRecord, record: MerchantStoreRecord?, history: Boolean): MerchantStoreState {
         val settings = record?.let { read(it.settingsJson) }
-        val status = if (merchant.status != "ACTIVE") "MERCHANT_INACTIVE" else settings?.let { MerchantStorePolicy.status(it, clock.instant()) } ?: "NOT_CONFIGURED"
+        val now = clock.instant()
+        val tradeEnabled = merchant.canTradeAt(now)
+        val status = if (!tradeEnabled) "MERCHANT_INACTIVE"
+            else settings?.let { MerchantStorePolicy.status(it, now) } ?: "NOT_CONFIGURED"
         fun label(days: IntRange): String = settings?.openingHours.orEmpty().filter { it.dayOfWeek in days }
             .joinToString(" · ") { "${it.dayOfWeek}: ${if (it.closed) "Closed" else "${it.opensAt}–${it.closesAt}"}" }
         return MerchantStoreState(merchant.id, record != null, settings?.open ?: false, settings?.acceptingOrders ?: false,
             status, label(1..5), label(6..7), settings?.openingHours.orEmpty(), settings?.temporaryExceptions.orEmpty(),
             settings?.temporaryClosure, settings?.closureReason, settings?.timezone, record?.updatedAt ?: merchant.updatedAt,
-            (merchant.status == "ACTIVE" && (record == null || status == "OPEN")), if (history) changes.findTop50ByMerchantIdOrderByCreatedAtDesc(merchant.id).map { it.dto() } else emptyList())
+            (tradeEnabled && (record == null || status == "OPEN")), if (history) changes.findTop50ByMerchantIdOrderByCreatedAtDesc(merchant.id).map { it.dto() } else emptyList())
     }
 
     private fun read(value: String): MerchantStoreSettings {
