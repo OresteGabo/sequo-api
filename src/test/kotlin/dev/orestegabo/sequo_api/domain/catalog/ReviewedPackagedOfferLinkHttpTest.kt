@@ -26,6 +26,8 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
 import java.awt.Color
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
@@ -45,6 +47,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
+    "server.address=127.0.0.1",
     "spring.datasource.url=jdbc:h2:mem:reviewed_packaged_offer_link_http;DB_CLOSE_DELAY=-1",
 ])
 class ReviewedPackagedOfferLinkHttpTest @Autowired constructor(
@@ -61,6 +64,12 @@ class ReviewedPackagedOfferLinkHttpTest @Autowired constructor(
     private val reviewPath = "/api/admin/web/catalog/packaged-offer-links"
     private val itemPath = "/api/admin/web/catalog/packaged-items"
     private val merchantOfferPath = "/api/merchant/catalog/products"
+
+    companion object {
+        @JvmStatic
+        @DynamicPropertySource
+        fun disposablePostgres(registry: DynamicPropertyRegistry) = configureProductLibraryAcceptancePostgres(registry)
+    }
 
     @Test
     fun previewKeepsUnknownWaterAndDifferentPackageCountsOutOfAutomaticLinks() {
@@ -254,8 +263,9 @@ class ReviewedPackagedOfferLinkHttpTest @Autowired constructor(
     private fun fixture(): Fixture {
         val prefix = "review-fixture-${UUID.randomUUID().toString().take(8)}"
         jdbc.update("""
-            merge into catalog_categories (category_key, title, support_label, accent_hex, sort_order, active, created_at)
-            key (category_key) values ('grocery', 'Grocery', 'Pantry', '#1B8A5A', 20, true, current_timestamp)
+            insert into catalog_categories (category_key, title, support_label, accent_hex, sort_order, active, created_at)
+            select 'grocery', 'Grocery', 'Pantry', '#1B8A5A', 20, true, current_timestamp
+            where not exists (select 1 from catalog_categories where category_key = 'grocery')
         """.trimIndent())
         val familyId = "$prefix-water"
         jdbc.update("insert into catalog_product_references (id, name, category, aliases, essential) values (?, ?, 'grocery', 'water|eau', true)",
