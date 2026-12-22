@@ -32,6 +32,9 @@ import dev.orestegabo.sequo_api.domain.catalog.MAX_CATALOG_CAPTURE_AGE_SECONDS
 import dev.orestegabo.sequo_api.domain.catalog.MAX_PUBLIC_JPEG_BYTES
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.catalog.catalogProductImagePath
+import dev.orestegabo.sequo_api.domain.catalog.categoryFor
+import dev.orestegabo.sequo_api.domain.catalog.validatePackageVolume
+import dev.orestegabo.sequo_api.domain.catalog.validateSellingMeasure
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryModeChoice
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryOptionsService
 import dev.orestegabo.sequo_api.domain.delivery.requiresExpressDelivery
@@ -39,6 +42,7 @@ import dev.orestegabo.sequo_api.domain.platform.PlatformCommerceService
 import dev.orestegabo.sequo_api.domain.platform.ProductMeasureUnit
 import dev.orestegabo.sequo_api.domain.platform.ProductOptionType
 import dev.orestegabo.sequo_api.domain.platform.ProductCustomizationGroupDto
+import dev.orestegabo.sequo_api.domain.platform.ProductCustomizationGroupRequest
 import dev.orestegabo.sequo_api.domain.platform.measuredDeliveryWeightGrams
 import dev.orestegabo.sequo_api.domain.platform.QuoteProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.platform.ReplaceProductCustomizationsRequest
@@ -424,6 +428,8 @@ data class CatalogProductDto(
     val canAcceptOrders: Boolean? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val orderingMode: ProductOrderingMode? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val packageVolumeMl: Int? = null,
 )
 
 data class CatalogPromotionDto(
@@ -495,6 +501,9 @@ data class ManageCatalogProductRequest(
     val unitDeliveryWeightGrams: Int? = null,
     val bulky: Boolean? = null,
     val outOfStock: Boolean? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
+    val packageVolumeMl: Int? = null,
+    val options: List<ProductCustomizationGroupRequest>? = null,
 )
 
 data class PatchCatalogProductRequest(
@@ -522,6 +531,8 @@ data class PatchCatalogProductRequest(
     val expectedRevision: Long? = null,
     val clearFields: Set<String>? = null,
     val outOfStock: Boolean? = null,
+    @param:JsonDeserialize(using = CatalogWholeNumberDeserializer::class)
+    val packageVolumeMl: Int? = null,
 )
 
 data class MerchantProductPhotoRequest(
@@ -702,7 +713,12 @@ class CommerceService(
             val expressAvailable = if (useExpressPilot) expressPilotConfigured else expressConfigured
             val accepts = availability != StoreOrderingAvailability.CLOSED && orderMode != ProductOrderingMode.REQUIRES_OPEN_STORE &&
                 (orderMode != ProductOrderingMode.EXPRESS_ONLY || expressAvailable)
-            dto.copy(canAcceptOrders = dto.merchantId != null && accepts && dto.canSell(), orderingMode = orderMode)
+            val packageLabel = dto.packageVolumeMl?.let { "$it mL" }
+            dto.copy(
+                canAcceptOrders = dto.merchantId != null && accepts && dto.canSell(),
+                orderingMode = orderMode,
+                optionHint = packageLabel?.let { listOfNotNull(it, dto.optionHint).joinToString(" · ") } ?: dto.optionHint,
+            )
         }
     }
 
@@ -969,6 +985,7 @@ class CommerceService(
         productId: String,
         photoRequired: Boolean = false,
         merchantCanPublish: Boolean = true,
+        merchantWrite: Boolean = false,
     ): CatalogProductDto {
         val merchantId = ApiInputPolicy.optionalIdentifier(request.merchantId, "merchantId")
         merchantId?.let {
@@ -983,19 +1000,26 @@ class CommerceService(
         val name = ApiInputPolicy.requiredShortText(request.name, "name", 180)
         val kind = request.kind ?: CatalogProductKind.SellerSpecific
         val requestedStatus = request.status ?: CatalogProductStatus.ACTIVE
-        val category = ApiInputPolicy.optionalIdentifier(request.category, "category")
+        val requestedCategory = ApiInputPolicy.optionalIdentifier(request.category, "category")
         val subcategory = ApiInputPolicy.optionalShortText(request.subcategory, "subcategory", 128)
         val detail = ApiInputPolicy.optionalLongText(request.detail, "detail", 500)
         val optionHint = ApiInputPolicy.optionalShortText(request.optionHint, "optionHint", 240)
         val referenceId = request.productReferenceId?.trim()
+        val initialOptions = request.options.orEmpty()
+        requireApiInput(merchantWrite || initialOptions.isEmpty()) { "Initial options must be saved through the merchant catalog." }
         val fingerprint = request.idempotencyKey?.let {
             val fields = listOf(
-                name, kind.name, requestedStatus.name, category, subcategory, detail, price, optionHint,
+                name, kind.name, requestedStatus.name, requestedCategory, subcategory, detail, price, optionHint,
                 request.originalPriceCfa, request.bargainingEnabled ?: false, request.bargainFloorCfa,
                 request.sortOrder ?: 0, referenceId, request.unitDeliveryWeightGrams, request.bulky ?: false,
             )
             // Legacy requests and explicit in-stock creation have the same default intent.
-            merchantCatalogCreateFingerprint(if (request.outOfStock == true) fields + true else fields)
+            val legacyFields = if (request.outOfStock == true) fields + true else fields
+            val newFields = buildMap {
+                request.packageVolumeMl?.let { put("packageVolumeMl", it) }
+                if (initialOptions.isNotEmpty()) put("options", initialOptions)
+            }
+            merchantCatalogCreateFingerprint(if (newFields.isEmpty()) legacyFields else legacyFields + newFields)
         }
         val existing = products.findById(productId).orElse(null)
         if (existing?.merchantCreateFingerprint != null) {
@@ -1003,6 +1027,13 @@ class CommerceService(
             return catalogDtos(listOf(existing), true).single()
         }
 
+        val resolvedReferenceId = productReferences?.resolve(
+            referenceId, name, requestedCategory, constrainInferredCategory = merchantWrite,
+        )
+        val linkedCategory = if (merchantWrite && !referenceId.isNullOrBlank()) {
+            productReferences?.get(resolvedReferenceId)?.categoryFor(requestedCategory)
+        } else null
+        val category = linkedCategory ?: requestedCategory
         val now = Instant.now()
         val candidate = ProductRecord(
             id = productId,
@@ -1028,50 +1059,90 @@ class CommerceService(
             sortOrder = request.sortOrder ?: 0,
             createdAt = now,
             updatedAt = now,
-            productReferenceId = productReferences?.resolve(referenceId, name, category),
+            productReferenceId = resolvedReferenceId,
             unitDeliveryWeightGrams = request.unitDeliveryWeightGrams,
             bulky = request.bulky ?: false,
             merchantCreateFingerprint = fingerprint,
             outOfStock = request.outOfStock ?: false,
+            packageVolumeMl = request.packageVolumeMl,
         )
+        candidate.validatePackageVolume()
         if (existing != null) {
             // Legacy keyed offers did not save the original request fingerprint.
-            if (existing.toDto().copy(revision = null) != candidate.toDto().copy(revision = null) || existing.sortOrder != candidate.sortOrder) {
+            if (initialOptions.isNotEmpty() || existing.toDto().copy(revision = null) != candidate.toDto().copy(revision = null) ||
+                existing.sortOrder != candidate.sortOrder
+            ) {
                 throw MerchantCatalogCreateConflict()
             }
             return catalogDtos(listOf(existing), true).single()
         }
-        return products.save(candidate).toDto()
+        if (initialOptions.isEmpty()) return products.save(candidate).toDto()
+
+        // Creating the offer and its options in the same transaction keeps the listing private until both are valid.
+        val saved = products.saveAndFlush(candidate)
+        platformCommerce.replaceMerchantCustomizations(saved.id, ReplaceProductCustomizationsRequest(initialOptions), requireNotNull(merchantId))
+        return catalogDtos(listOf(saved), true).single()
     }
 
     @Transactional
     fun updateProduct(productId: String, request: PatchCatalogProductRequest): CatalogProductDto =
         applyProductUpdate(lockProduct(productId), request)
 
-    private fun applyProductUpdate(product: ProductRecord, request: PatchCatalogProductRequest): CatalogProductDto {
+    private fun applyProductUpdate(
+        product: ProductRecord, request: PatchCatalogProductRequest, merchantWrite: Boolean = false,
+    ): CatalogProductDto {
         val optionalNumericFields = mapOf(
             "originalPriceCfa" to request.originalPriceCfa,
             "bargainFloorCfa" to request.bargainFloorCfa,
             "unitDeliveryWeightGrams" to request.unitDeliveryWeightGrams,
+            "packageVolumeMl" to request.packageVolumeMl,
         )
         val clearing = request.clearFields.orEmpty()
         require(clearing.all { it in optionalNumericFields }) { "clearFields contains an unsupported field." }
         require(clearing.none { optionalNumericFields[it] != null }) { "A field cannot be set and cleared together." }
 
+        val previousCategory = product.category
+        val previousSubcategory = product.subcategory
+        val previousPackageVolume = product.packageVolumeMl
+        val previousReferenceId = product.productReferenceId
+        val publishing = request.status == CatalogProductStatus.ACTIVE && product.status != CatalogProductStatus.ACTIVE
         val renamed = request.name != null && request.name != product.name
         request.name?.let { product.name = ApiInputPolicy.requiredShortText(it, "name", 180) }
         request.category?.let { product.category = ApiInputPolicy.optionalIdentifier(it, "category") }
         if (request.productReferenceId != null || (request.expectedRevision == null && renamed)) {
-            product.productReferenceId = productReferences?.resolve(request.productReferenceId, product.name, product.category)
+            product.productReferenceId = productReferences?.resolve(
+                request.productReferenceId?.trim(), product.name, product.category, constrainInferredCategory = merchantWrite,
+            )
+        }
+        request.subcategory?.let { product.subcategory = ApiInputPolicy.optionalShortText(it, "subcategory", 128) }
+        request.packageVolumeMl?.let { product.packageVolumeMl = it }
+        if ("packageVolumeMl" in clearing) product.packageVolumeMl = null
+        val referenceChanged = previousReferenceId != product.productReferenceId &&
+            productReferences?.get(previousReferenceId)?.id != product.productReferenceId
+        val categoryChanged = previousCategory != product.category
+        val packageVolumeChanged = previousPackageVolume != product.packageVolumeMl
+        val merchantPublishing = merchantWrite && publishing
+        if (referenceChanged || categoryChanged || merchantPublishing || previousSubcategory != product.subcategory ||
+            packageVolumeChanged
+        ) {
+            val reference = productReferences?.get(product.productReferenceId)
+            if (merchantWrite && reference != null && (referenceChanged || categoryChanged || merchantPublishing)) {
+                val inferCategoryFromRelink = referenceChanged && !request.productReferenceId.isNullOrBlank() && request.category == null
+                product.category = reference.categoryFor(if (inferCategoryFromRelink) null else product.category)
+            }
+            val canonicalId = reference?.id ?: product.productReferenceId
+            product.validatePackageVolume(canonicalId)
+            if (merchantWrite || packageVolumeChanged) {
+                platformCommerce.customizations(product.id).filter { it.active && it.type == ProductOptionType.MEASURE }
+                    .mapNotNull { it.unit }.forEach { product.validateSellingMeasure(it, canonicalId) }
+            }
         }
         request.status?.let {
-            require(it != CatalogProductStatus.ACTIVE || product.status == CatalogProductStatus.ACTIVE ||
-                !product.photoRequired || catalogGallery.canPublish(product)) {
+            require(!publishing || !product.photoRequired || catalogGallery.canPublish(product)) {
                 "Capture and upload a camera photo before publishing this product."
             }
             product.status = it
         }
-        request.subcategory?.let { product.subcategory = ApiInputPolicy.optionalShortText(it, "subcategory", 128) }
         request.detail?.let { product.detail = ApiInputPolicy.optionalLongText(it, "detail", 500) }
         request.basePriceCfa?.let {
             requireApiInput(it >= 0) { "basePriceCfa must be non-negative." }
@@ -1119,7 +1190,11 @@ class CommerceService(
         requireNotNull(merchants.lockForCatalogCreate(safeMerchantId)) { "merchantId does not reference an existing merchant." }
         val productId = if (key == null) UUID.randomUUID().toString()
             else UUID.nameUUIDFromBytes("merchant-catalog:$safeMerchantId\u0000$key".toByteArray()).toString()
-        return saveNewProduct(scopedRequest, productId, photoRequired, publication.visibleShops(listOf(safeMerchantId)).isNotEmpty())
+        return saveNewProduct(
+            scopedRequest, productId, photoRequired,
+            merchantCanPublish = publication.visibleShops(listOf(safeMerchantId)).isNotEmpty(),
+            merchantWrite = true,
+        )
     }
 
     @Transactional
@@ -1138,7 +1213,7 @@ class CommerceService(
                 "This shop must be approved and publicly visible before publishing a product."
             }
         }
-        return applyProductUpdate(product, request)
+        return applyProductUpdate(product, request, merchantWrite = true)
     }
 
     @Transactional
@@ -2012,6 +2087,7 @@ private fun ProductRecord.toCatalogDto(showConfiguredBargaining: Boolean = true)
         revision = version.takeIf { showConfiguredBargaining },
         preparationNotesAllowed = preparationNotesAllowed(),
         outOfStock = outOfStock,
+        packageVolumeMl = packageVolumeMl,
     )
 
 private fun CatalogPromotionRecord.toDto(): CatalogPromotionDto =

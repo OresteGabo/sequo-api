@@ -19,6 +19,8 @@ import dev.orestegabo.sequo_api.domain.auth.UserStatus
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.catalog.ProductReferenceRecord
+import dev.orestegabo.sequo_api.domain.catalog.ProductReferenceRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceProductRepository
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
@@ -60,6 +62,7 @@ class ShopModerationHttpTest @Autowired constructor(
     private val memberships: MerchantMembershipRepository,
     private val merchants: CommerceMerchantRepository,
     private val products: CommerceProductRepository,
+    private val references: ProductReferenceRepository,
     private val stores: MerchantStoreService,
     private val addresses: CustomerAddressRepository,
     private val identities: UserIdentityRepository,
@@ -206,6 +209,45 @@ class ShopModerationHttpTest @Autowired constructor(
         assertEquals(StoreOrderingAvailability.OPEN, stores.checkoutStates(listOf(shop.id)).single().availability)
         checked(200, call("GET", publicPath))
         assertTrue(checked(200, call("GET", "/api/cart", reporter))["items"].any { it["product"]["id"].asText() == public.id })
+    }
+
+    @Test
+    fun suspendedShopCanSaveAClassifiedDraftAndPublishItOnceReinstated() {
+        val customer = token(user(RoleCode.CUSTOMER))
+        val manager = token(user(RoleCode.STAFF_MANAGER))
+        val owner = user(RoleCode.MERCHANT_OWNER)
+        val shop = shop(owner)
+        val seller = token(owner, shop.id)
+        val reportId = checked(201, call("POST", "/api/shop-reports", customer, report(shop.id)))["id"].asText()
+        val actions = "$reports/$reportId/actions"
+        checked(200, call("POST", actions, manager, decision("SUSPEND", 0, "Review stock records.", 24)))
+
+        val referenceId = key()
+        references.saveAndFlush(ProductReferenceRecord(referenceId, "Bottled water", "grocery", "water", essential = true))
+        val catalog = "/api/merchant/catalog/products"
+        val scope = "?merchantId=${shop.id}"
+        val offer = mapOf(
+            "merchantId" to shop.id, "name" to "Spring water", "kind" to "GenericSealedItem",
+            "status" to "ACTIVE", "basePriceCfa" to 350, "productReferenceId" to referenceId, "subcategory" to "water",
+            "packageVolumeMl" to 1500, "unitDeliveryWeightGrams" to 1640,
+        )
+        val invalid = checked(400, call("POST", "$catalog$scope", seller, offer + ("category" to "fashion")))
+        assertTrue("grocery" in invalid["message"].asText())
+        val draft = checked(200, call("POST", "$catalog$scope", seller, offer))
+        assertEquals("INACTIVE", draft["status"].asText())
+        assertEquals("grocery", draft["category"].asText())
+        val productId = draft["id"].asText()
+        val activate = "$catalog/$productId/activate$scope"
+        val public = "/api/catalog/products/$productId"
+        checked(404, call("GET", public))
+        checked(400, call("POST", activate, seller))
+
+        checked(200, call("POST", actions, manager, decision("LIFT_SUSPENSION", 1, "Selling may resume.")))
+        checked(200, call("POST", activate, seller))
+        val listing = checked(200, call("GET", public))
+        assertEquals("grocery", listing["category"].asText())
+        assertEquals(1500, listing["packageVolumeMl"].asInt())
+        assertEquals(1640, listing["unitDeliveryWeightGrams"].asInt())
     }
 
     @Test

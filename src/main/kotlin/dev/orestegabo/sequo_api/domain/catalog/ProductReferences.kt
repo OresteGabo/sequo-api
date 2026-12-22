@@ -95,7 +95,9 @@ class ProductReferenceService(private val repository: ProductReferenceRepository
         }
         throw IllegalArgumentException("Shared product reference chain is too long.")
     }
-    fun resolve(id: String?, name: String, category: String?): String? {
+    fun resolve(
+        id: String?, name: String, category: String?, constrainInferredCategory: Boolean = false,
+    ): String? {
         if (id != null) {
             if (id.isBlank()) return null // Explicit unlink; null in a patch means no change.
             require(id.length <= 128) { "Choose an existing shared product reference." }
@@ -106,16 +108,22 @@ class ProductReferenceService(private val repository: ProductReferenceRepository
         val records = repository.findAll().associateBy { it.id }
         val matching = records.values.filter { ref ->
             (listOf(ref.name) + ref.dto().aliases).any { normalizeProductName(it) == normalized }
-        }.mapNotNull { canonicalRecord(it.id, records)?.id }.distinct()
-        if (matching.size == 1) return matching.single()
-        if (matching.size > 1) return null // Ambiguous aliases require an explicit vendor choice.
+        }.mapNotNull { canonicalRecord(it.id, records) }.distinctBy { it.id }
+        val compatible = if (constrainInferredCategory && category != null) {
+            matching.filter { category.equals(it.category, ignoreCase = true) }
+        } else matching
+        if (compatible.size == 1) return compatible.single().id
+        if (matching.isNotEmpty()) return null
         if (normalized.length < 2) return null
         val key = MessageDigest.getInstance("MD5").digest(normalized.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
         val newId = "ref-custom-$key"
         // Same normalized name from two shops creates a single shared reference, even concurrently.
         val familyCategory = category?.takeIf { it.isNotBlank() } ?: "other"
-        if (postgres) repository.insertIfMissing(newId, name.trim(), familyCategory)
+        val inserted = if (postgres) repository.insertIfMissing(newId, name.trim(), familyCategory)
         else repository.insertIfMissingEmbedded(newId, name.trim(), familyCategory)
+        if (constrainInferredCategory && category != null && inserted == 0 &&
+            !category.equals(get(newId)?.category, ignoreCase = true)
+        ) return null
         return newId
     }
 }
