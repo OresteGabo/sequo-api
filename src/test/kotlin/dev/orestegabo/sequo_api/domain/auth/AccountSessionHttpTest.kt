@@ -136,11 +136,15 @@ class AccountSessionHttpTest @Autowired constructor(
             Triple(first.id, first.name, setOf("MERCHANT_OWNER")),
             Triple(second.id, second.name, setOf("MERCHANT_STAFF")),
         ), profile["merchantMemberships"].map(::workspace))
+        val ownReferences = profile["merchantMemberships"].map { it["supportReference"].asText() }
+        assertEquals(2, ownReferences.toSet().size)
+        assertTrue(ownReferences.all { it.matches(Regex("[A-Z0-9]{1,12}-[0-9]{4}")) })
 
         val staffToken = token(staff, AppSource.SEQUO_HUB)
         val staffProfile = read(request("GET", "/api/v1/auth/me", staffToken))
         assertEquals(listOf(Triple(first.id, first.name, setOf("MERCHANT_STAFF"))),
             staffProfile["merchantMemberships"].map(::workspace))
+        assertEquals(ownReferences.first(), staffProfile["merchantMemberships"].single()["supportReference"].asText())
         for (route in listOf("/api/merchant/sub-orders", "/api/returns/merchant", "/api/settlements/merchant-payouts")) {
             assertEquals(200, request("GET", "$route?merchantId=${first.id}", staffToken).statusCode())
             assertEquals(403, request("GET", "$route?merchantId=${second.id}", staffToken).statusCode())
@@ -172,7 +176,7 @@ class AccountSessionHttpTest @Autowired constructor(
     }
 
     private fun workspace(row: JsonNode): Triple<String, String, Set<String>> {
-        assertEquals(setOf("merchantId", "name", "roles"), row.properties().map { it.key }.toSet())
+        assertEquals(setOf("merchantId", "name", "roles", "supportReference"), row.properties().map { it.key }.toSet())
         return Triple(row["merchantId"].asText(), row["name"].asText(), row["roles"].map(JsonNode::asText).toSet())
     }
 

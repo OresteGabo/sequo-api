@@ -50,6 +50,7 @@ import dev.orestegabo.sequo_api.domain.returns.ReturnStatus
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualRecord
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualRecordRepository
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutStatus
+import dev.orestegabo.sequo_api.domain.reference.MerchantSupportReferences
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Sort
 import org.springframework.http.ResponseEntity
@@ -119,6 +120,7 @@ data class AdminMerchantDto(
     val walletProvider: String?,
     val createdAt: Instant,
     val updatedAt: Instant,
+    val supportReference: String? = null,
 )
 
 data class AdminOrderDto(
@@ -427,6 +429,7 @@ class AdminWebReadService(
     private val paymentWebhooks: PaymentWebhookEventRepository,
     private val pendingCheckouts: PendingPaymentCheckoutRepository,
     private val returns: ReturnRequestRecordRepository,
+    private val supportReferences: MerchantSupportReferences,
 ) : AdminWebReadPort {
     private val defaultCommissionRateBps = MerchantCommissionPolicy().defaultRateBps
 
@@ -467,7 +470,10 @@ class AdminWebReadService(
     @Transactional(readOnly = true)
     override fun merchants(limit: Int): List<AdminMerchantDto> =
         merchants.findAll(page(limit)).content.map { merchant ->
-            merchant.toAdminDto().copy(commissionRateBps = effectiveCommissions.resolveRateBps(merchant.id))
+            merchant.toAdminDto().copy(
+                commissionRateBps = effectiveCommissions.resolveRateBps(merchant.id),
+                supportReference = supportReferences.reference(merchant),
+            )
         }
 
     @Transactional(readOnly = true)

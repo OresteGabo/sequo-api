@@ -20,6 +20,7 @@ data class MerchantWorkspace(
     val merchantId: String,
     val name: String,
     val roles: Set<RoleCode>,
+    val supportReference: String,
 )
 
 @Entity

@@ -3,6 +3,7 @@ package dev.orestegabo.sequo_api.domain.auth
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.notification.DeviceTokenService
 import dev.orestegabo.sequo_api.domain.notification.NotificationAppFamily
+import dev.orestegabo.sequo_api.domain.reference.MerchantSupportReferences
 import dev.orestegabo.sequo_api.domain.referral.CustomerCreditService
 import org.hibernate.exception.ConstraintViolationException
 import org.slf4j.LoggerFactory
@@ -124,6 +125,7 @@ class AuthService(
     private val customerCredits: CustomerCreditService,
     private val accountAccess: AccountAccessPolicy,
     private val pushDevices: DeviceTokenService,
+    private val merchantSupportReferences: MerchantSupportReferences,
 ) {
     private val logger = LoggerFactory.getLogger(AuthService::class.java)
     private val secureRandom = SecureRandom()
@@ -572,7 +574,8 @@ class AuthService(
             merchantMembershipRepository.findWorkspaceMemberships(requireNotNull(user.id))
         } else emptyList()
         val workspaces = memberships.groupBy { it.merchantId }.map { (id, roles) ->
-            MerchantWorkspace(id, requireNotNull(roles.first().merchant).name, roles.map { it.role }.toSet())
+            val merchant = requireNotNull(roles.first().merchant)
+            MerchantWorkspace(id, merchant.name, roles.map { it.role }.toSet(), merchantSupportReferences.reference(merchant))
         }.sortedBy { it.merchantId }
         return WorkspaceAccess(accountRoles(user, memberships), workspaces)
     }
