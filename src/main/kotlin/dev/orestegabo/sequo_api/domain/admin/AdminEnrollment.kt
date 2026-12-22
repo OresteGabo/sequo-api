@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.admin
 
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
+import dev.orestegabo.sequo_api.domain.reference.MerchantSupportReferences
 import dev.orestegabo.sequo_api.api.ApiErrorResponse
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.*
@@ -72,6 +73,7 @@ class AdminEnrollmentService(
     private val changes: AdminEnrollmentChangeRepository, private val commission: MerchantCommissionConfigurationService,
     private val sessions: RefreshSessionRepository, private val entityManager: EntityManager,
     private val publicReferences: PublicReferenceRegistry,
+    private val merchantSupportReferences: MerchantSupportReferences,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun user(id: String, actor: String): AdminEnrollmentUserDto? {
@@ -90,12 +92,14 @@ class AdminEnrollmentService(
             conflict("merchant_already_enrolled", "This account already owns a merchant with that name. Open the existing record; no account or ownership was replaced.")
         val at = Instant.now().truncatedTo(ChronoUnit.MICROS)
         val id = "merchant-${UUID.randomUUID()}"
-        entityManager.persist(MerchantRecord(id, ownerUserId = command.user, name = name, commissionRateBps = commission.resolveRateBps(id), createdAt = at, updatedAt = at))
+        val merchant = MerchantRecord(id, ownerUserId = command.user, name = name, commissionRateBps = commission.resolveRateBps(id), createdAt = at, updatedAt = at)
+        entityManager.persist(merchant)
         // No fabricated rating, ETA, address, wallet or opening-hours claim.
         entityManager.persist(MerchantStorefrontRecord(merchantId = id, createdAt = at, updatedAt = at))
         entityManager.persist(MerchantMembership(userId = command.user, merchantId = id, role = RoleCode.MERCHANT_OWNER, createdAt = at, updatedAt = at))
         entityManager.flush()
         publicReferences.reference(PublicReferenceKind.MERCHANT, id)
+        merchantSupportReferences.reference(merchant)
         // New scope must be obtained by normal authentication, never added to an old token.
         invalidate(target, at)
         val operation = append(command, id, at, name = name)

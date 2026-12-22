@@ -108,6 +108,16 @@ class AdminWebReadHttpTest @Autowired constructor(
         for (query in listOf("older market", "market! O'Neil_", merchantRef, userRef)) {
             assertEquals(merchantRef, search("merchants", query)["items"].single()["publicReference"].asText())
         }
+        val supportReference = search("merchants", merchantRef)["items"].single()["supportReference"].asText()
+        assertTrue(supportReference.matches(Regex("OLDERMARKETO-[0-9]{4}")))
+        merchants.saveAndFlush(MerchantRecord("shop-name-matches-reference", name = supportReference))
+        oldMerchant.name = "Renamed Market"
+        merchants.saveAndFlush(oldMerchant)
+        val exactSupportMatch = search("merchants", supportReference.lowercase().replace('-', ' '))["items"].single()
+        assertEquals(oldMerchant.id, exactSupportMatch["id"].asText())
+        assertEquals("Renamed Market", exactSupportMatch["name"].asText())
+        assertEquals(supportReference, exactSupportMatch["supportReference"].asText())
+        assertEquals(merchantRef, exactSupportMatch["publicReference"].asText())
         assertTrue(search("merchants", "older_market")["items"].isEmpty)
         assertTrue(mapper.readTree(get("/api/admin/web/users", owner).body()).isArray)
         assertEquals(400, get("/api/admin/web/users/search?page=-1", owner).statusCode())

@@ -11,6 +11,7 @@ import dev.orestegabo.sequo_api.domain.auth.UserStatus
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.commission.MerchantCommissionConfigurationService
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import dev.orestegabo.sequo_api.domain.reference.MerchantSupportReferences
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import jakarta.persistence.criteria.CriteriaBuilder
 import jakarta.persistence.criteria.Predicate
@@ -44,6 +45,7 @@ class AdminDirectorySearchService(
     private val merchants: CommerceMerchantRepository,
     private val references: PublicReferenceRegistry,
     private val commissions: MerchantCommissionConfigurationService,
+    private val supportReferences: MerchantSupportReferences,
 ) {
     @Transactional(readOnly = true)
     fun users(q: String?, role: RoleCode?, page: Int, limit: Int): AdminDirectoryPage<AdminUserDto> {
@@ -73,20 +75,27 @@ class AdminDirectorySearchService(
     fun merchants(q: String?, page: Int, limit: Int): AdminDirectoryPage<AdminMerchantDto> {
         val paging = pageRequest(page, limit)
         val term = searchTerm(q)
+        val supportReferencedId = term?.let(supportReferences::resolve)
         val referencedId = term?.let { references.resolve(PublicReferenceKind.MERCHANT, it) }
         val referencedOwner = term?.let { references.resolve(PublicReferenceKind.USER, it) }
         val filters = Specification<MerchantRecord> { root, _, builder ->
-            if (term == null) builder.conjunction()
-            else {
-                val matches = builder.textMatches(root, term, "id", "name", "status", "walletProvider", "ownerUserId")
-                referencedId?.let { matches += builder.equal(root.get<String>("id"), it) }
-                referencedOwner?.let { matches += builder.equal(root.get<String>("ownerUserId"), it) }
-                builder.or(*matches.toTypedArray())
+            when {
+                term == null -> builder.conjunction()
+                supportReferencedId != null -> builder.equal(root.get<String>("id"), supportReferencedId)
+                else -> {
+                    val matches = builder.textMatches(root, term, "id", "name", "status", "walletProvider", "ownerUserId")
+                    referencedId?.let { matches += builder.equal(root.get<String>("id"), it) }
+                    referencedOwner?.let { matches += builder.equal(root.get<String>("ownerUserId"), it) }
+                    builder.or(*matches.toTypedArray())
+                }
             }
         }
         val result = merchants.findBy<MerchantRecord, Slice<MerchantRecord>>(filters) { it.slice(paging) }
         return result.directoryPage { merchant ->
-            merchant.toAdminDto().copy(commissionRateBps = commissions.resolveRateBps(merchant.id))
+            merchant.toAdminDto().copy(
+                commissionRateBps = commissions.resolveRateBps(merchant.id),
+                supportReference = supportReferences.reference(merchant),
+            )
         }
     }
 
