@@ -114,6 +114,9 @@ class ProductRecord(
 
     @Column(name = "package_volume_ml")
     var packageVolumeMl: Int? = null,
+
+    @Column(name = "product_library_item_id", length = 36, updatable = false)
+    val productLibraryItemId: String? = null,
 )
 
 @Entity

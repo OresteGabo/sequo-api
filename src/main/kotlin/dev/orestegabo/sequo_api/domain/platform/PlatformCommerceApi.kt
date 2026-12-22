@@ -821,6 +821,9 @@ class PlatformCommerceService(
         }
         require(request.expectedRevision == null || request.expectedRevision >= 0) { "expectedRevision must be non-negative." }
         require(request.groups.size <= MAX_CUSTOMIZATION_GROUPS) { "Too many option groups." }
+        requireApiInput(product.productLibraryItemId == null || request.groups.isEmpty()) {
+            "This offer sells the exact package from the Sequo Product Library."
+        }
         val existing = customizationGroups.findByProductIdInOrderBySortOrderAscIdAsc(listOf(safeId))
         val existingOptions = if (existing.isEmpty()) emptyMap() else customizationOptions
             .findByGroupIdInOrderBySortOrderAscIdAsc(existing.map { it.id }).groupBy { it.groupId }

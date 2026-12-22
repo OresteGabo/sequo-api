@@ -13,6 +13,7 @@ import dev.orestegabo.sequo_api.domain.catalog.CatalogCameraRejected
 import dev.orestegabo.sequo_api.domain.catalog.CatalogCameraStorageUnavailable
 import dev.orestegabo.sequo_api.domain.catalog.CatalogGalleryError
 import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
+import dev.orestegabo.sequo_api.domain.catalog.ProductLibraryProblem
 import dev.orestegabo.sequo_api.domain.commerce.BargainingInvalidOffer
 import dev.orestegabo.sequo_api.domain.commerce.BargainingOfferStale
 import dev.orestegabo.sequo_api.domain.commerce.BargainingUnavailable
@@ -82,6 +83,10 @@ class ApiExceptionHandler {
 
     @ExceptionHandler(CatalogGalleryError::class)
     fun catalogGallery(error: CatalogGalleryError): ResponseEntity<ApiErrorResponse> =
+        errorResponse(error.status, error.code, requireNotNull(error.message))
+
+    @ExceptionHandler(ProductLibraryProblem::class)
+    fun productLibrary(error: ProductLibraryProblem): ResponseEntity<ApiErrorResponse> =
         errorResponse(error.status, error.code, requireNotNull(error.message))
 
     @ExceptionHandler(CatalogCameraRejected::class)

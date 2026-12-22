@@ -48,7 +48,7 @@ interface AdminCatalogMediaChangeRepository : JpaRepository<AdminCatalogMediaCha
 }
 data class AdminCatalogMediaProduct(val id: String, val merchantId: String?, val name: String, val kind: CatalogProductKind,
     val status: CatalogProductStatus, val photoRequired: Boolean, val cameraVerified: Boolean, val imageUrl: String?,
-    val capturedAtLabel: String?, val updatedAt: Instant)
+    val capturedAtLabel: String?, val updatedAt: Instant, val productLibraryItemId: String? = null)
 data class AdminCatalogMediaDto(val product: AdminCatalogMediaProduct, val approvedGenericImageUrl: String?,
     val previewDataUrl: String?, val history: List<AdminPartyChangeDto>)
 data class AdminCatalogMediaRequest(val source: ProductMediaSource?, val catalogImageId: String? = null,
@@ -99,6 +99,7 @@ class AdminCatalogMediaService(
         require(approved) { "Explicitly approve this image for the actual standard product." }
         require(file.size in 1..8L * 1024 * 1024) { "Generic images must be at most 8 MiB." }
         return change(id, actor, "GENERIC_UPLOAD", reason, revision, key, listOf(approved.toString(), file.originalFilename.orEmpty(), file.contentType.orEmpty(), sha256(file.bytes))) {
+            it.requireShopManagedPhotos()
             val stored = media.storeApprovedGeneric(it, file.originalFilename.orEmpty(), file.contentType.orEmpty(), file.bytes)
             it.imageUrl = stored.publicUrl
             it.cameraVerified = false
@@ -137,9 +138,14 @@ class AdminCatalogMediaService(
     private fun state(p: ProductRecord) = "status=${p.status};image=${p.imageUrl.orEmpty()};cameraVerified=${p.cameraVerified};capturedAt=${p.capturedAtLabel.orEmpty()}"
     private fun detail(p: ProductRecord): AdminCatalogMediaDto {
         val configured = gallery.references(p).firstOrNull()?.publicUrl
-        val preview = if (p.imageUrl == "/api/catalog/products/${p.id}/image") media.read(p.id)?.let(::thumbnail) else null
+        val libraryCover = if (p.productLibraryItemId != null) gallery.galleries(listOf(p))[p.id]?.cover else null
+        val preview = when {
+            libraryCover != null -> gallery.offerPhoto(p, libraryCover.id.removePrefix("library:"))?.let(::thumbnail)
+            p.imageUrl == "/api/catalog/products/${p.id}/image" -> media.read(p.id)?.let(::thumbnail)
+            else -> null
+        }
         return AdminCatalogMediaDto(AdminCatalogMediaProduct(p.id, p.merchantId, p.name, p.kind, p.status, p.photoRequired, p.cameraVerified,
-            p.imageUrl, p.capturedAtLabel, p.updatedAt), configured, preview,
+            libraryCover?.publicUrl ?: p.imageUrl, p.capturedAtLabel, p.updatedAt, p.productLibraryItemId), configured, preview,
             changes.findTop50ByProductIdOrderByCreatedAtDesc(p.id).map { AdminPartyChangeDto(it.id, it.action, it.actorUserId, it.beforeValue, it.afterValue, it.reason, it.idempotencyKey, it.createdAt) })
     }
     private fun thumbnail(bytes: ByteArray): String? = runCatching {

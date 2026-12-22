@@ -77,6 +77,7 @@ class SecurityConfig(
             paths.matcher("/api/merchant/storefront/profile/**"),
             paths.matcher("/api/merchant/moderation/**"),
             paths.matcher(HttpMethod.POST, "/api/shop-reports"),
+            paths.matcher("/api/merchant/catalog/packaged-item-requests"),
             paths.matcher(HttpMethod.GET, "/api/merchant/catalog/products"),
             paths.matcher(HttpMethod.GET, "/api/merchant/catalog/readiness"),
             paths.matcher(HttpMethod.GET, "/api/merchant/catalog/products/{productId}/image"),
@@ -143,6 +144,14 @@ class SecurityConfig(
                     .requestMatchers(HttpMethod.POST, "/api/admin-auth/development-session").permitAll()
                     .requestMatchers("/api/admin-auth/mobile/**").authenticated()
                     .requestMatchers(
+                        "/api/admin/web/catalog/packaged-items", "/api/admin/web/catalog/packaged-items/**",
+                        "/api/admin/web/catalog/packaged-families",
+                        "/api/admin/web/catalog/packaged-brands", "/api/admin/web/catalog/packaged-brands/**",
+                        "/api/admin/web/catalog/packaged-item-requests", "/api/admin/web/catalog/packaged-item-requests/**",
+                    ).hasAnyRole(*RoleGroups.AdminOnly.map { it.name }.toTypedArray())
+                    .requestMatchers("/api/merchant/catalog/packaged-item-requests")
+                    .hasAnyRole(RoleCode.MERCHANT_OWNER.name, RoleCode.MERCHANT_STAFF.name)
+                    .requestMatchers(
                         "/api/shop-reports",
                         "/api/cart/**",
                         "/api/orders/**",
@@ -157,6 +166,9 @@ class SecurityConfig(
                         HttpMethod.GET,
                         "/api/catalog/home",
                         "/api/catalog/weekly-ranking",
+                        "/api/catalog/packaged-items",
+                        "/api/catalog/packaged-items/*",
+                        "/api/catalog/packaged-items/*/images/*",
                         "/api/catalog/product-references",
                         "/api/catalog/product-references/essentials",
                         "/api/catalog/categories",

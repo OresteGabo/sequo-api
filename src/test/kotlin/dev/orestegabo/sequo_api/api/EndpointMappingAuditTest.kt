@@ -97,6 +97,7 @@ class EndpointMappingAuditTest @Autowired constructor(
                 "/api/catalog/products", "/api/catalog/products/{productId}", "/api/catalog/products/{productId}/related",
                 "/api/catalog/products/{productId}/image", "/api/catalog/products/{productId}/customizations",
                 "/api/catalog/products/{productId}/gallery/{imageId}/image",
+                "/api/catalog/packaged-items", "/api/catalog/packaged-items/{id}", "/api/catalog/packaged-items/{id}/images/{imageId}",
                 "/api/subscriptions/plans", "/api/payments/providers",
             ).forEach { add(RequestMethod.GET to it) }
             listOf(

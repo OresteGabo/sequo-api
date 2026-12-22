@@ -25,11 +25,13 @@ private const val V74 = "V74__catalog_delivery_profiles.sql"
 private const val V76 = "V76__customer_loyalty_points.sql"
 private const val V81 = "V81__merchant_storefront_public_profile.sql"
 private const val V82 = "V82__storefront_image_payloads.sql"
+private const val V113 = "V113__product_library.sql"
 private val h2CompatibilityScripts = setOf(
     V51, "V64__persistent_activity_journal.sql", "V65__owner_directory_operations.sql",
     "V66__partner_applications_and_onboarding.sql", V70, V71, V72, V73, V74, V76, V81, V82,
     "V95__account_deletion_review.sql",
     "V96__merchant_cancellation_review_resolutions.sql",
+    V113,
 )
 
 /** Test classpath only: adapt PostgreSQL syntax while retaining original migration checksums.
@@ -67,6 +69,7 @@ class H2V51FlywayCompatibility {
                     V76 -> adaptH2AddColumns(sql, "delivery_benefit_applications", expectedSeparators = 1)
                     V81 -> adaptH2AddColumns(sql, "merchant_storefronts", expectedSeparators = 4)
                     V82 -> sql.replace("created_at timestamptz not null", "created_at timestamp with time zone not null")
+                    V113 -> adaptH2ProductLibrary(sql)
                     else -> adaptH2AppendOnlyJournal(filename, sql)
                 }
                 val executable = object : LoadableResource() {
@@ -101,4 +104,21 @@ private fun adaptH2AppendOnlyJournal(filename: String, sql: String): String {
     return sql.replace(function, "").replace(trigger) { match ->
         "create trigger ${match.groupValues[1]} before update, delete on ${match.groupValues[2]} for each statement call \"dev.orestegabo.sequo_api.support.H2AppendOnlyTrigger\";"
     }
+}
+
+private fun adaptH2ProductLibrary(sql: String): String {
+    val index = Regex("create index ix_products_library_item on products \\(product_library_item_id\\) where product_library_item_id is not null;")
+    val unique = Regex(
+        "create unique index uq_products_merchant_library_item on products \\(merchant_id,\\s*product_library_item_id\\)\\s*" +
+            "where product_library_item_id is not null and status <> 'ARCHIVED';",
+    )
+    check(index.findAll(sql).count() == 1 && unique.findAll(sql).count() == 1) {
+        "Expected V113's PostgreSQL Product Library indexes."
+    }
+    return sql.replace(index, "create index ix_products_library_item on products (product_library_item_id);")
+        .replace(unique, """
+            alter table products add column current_product_library_item_id varchar(36)
+                generated always as (case when status <> 'ARCHIVED' then product_library_item_id else null end);
+            create unique index uq_products_merchant_library_item on products (merchant_id, current_product_library_item_id);
+        """.trimIndent())
 }

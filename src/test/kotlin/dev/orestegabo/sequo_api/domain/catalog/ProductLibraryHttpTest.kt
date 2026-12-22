@@ -1,0 +1,269 @@
+package dev.orestegabo.sequo_api.domain.catalog
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.domain.auth.AuthProvider
+import dev.orestegabo.sequo_api.domain.auth.JwtService
+import dev.orestegabo.sequo_api.domain.auth.RoleCode
+import dev.orestegabo.sequo_api.domain.auth.UserSession
+import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
+import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.jdbc.core.JdbcTemplate
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.net.URLEncoder
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import javax.imageio.ImageIO
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
+    "spring.datasource.url=jdbc:h2:mem:product_library_http;DB_CLOSE_DELAY=-1",
+])
+class ProductLibraryHttpTest @Autowired constructor(
+    private val jdbc: JdbcTemplate,
+    private val jwt: JwtService,
+    private val merchants: CommerceMerchantRepository,
+) {
+    @LocalServerPort private var port = 0
+    private val client = HttpClient.newHttpClient()
+    private val json = ObjectMapper()
+    private val adminItems = "/api/admin/web/catalog/packaged-items"
+    private val publicItems = "/api/catalog/packaged-items"
+    private val merchantRequests = "/api/merchant/catalog/packaged-item-requests"
+    private val adminRequests = "/api/admin/web/catalog/packaged-item-requests"
+
+    @BeforeTest
+    fun seedCatalogTaxonomy() {
+        jdbc.update("""
+            merge into catalog_categories (category_key, title, support_label, accent_hex, sort_order, active, created_at)
+            key (category_key) values ('grocery', 'Grocery', 'Pantry', '#1B8A5A', 20, true, current_timestamp)
+        """.trimIndent())
+        jdbc.update("""
+            merge into catalog_product_references (id, name, category, aliases, essential)
+            key (id) values ('ref-water', 'Eau', 'grocery', 'water|mineral water', true)
+        """.trimIndent())
+    }
+
+    @Test
+    fun exactIdentityPublishedSearchAndApprovedMediaStaySeparateFromDrafts() {
+        val admin = token("library-admin", RoleCode.ADMIN)
+        val reviewer = token("library-reviewer", RoleCode.STAFF_MANAGER)
+        val customer = token("library-customer", RoleCode.CUSTOMER)
+        val brands = "/api/admin/web/catalog/packaged-brands"
+        val brand = call("POST", brands, admin, """{
+            "name":"Source Émeraude","aliases":["Verte des collines"],
+            "idempotencyKey":"brand-creation-key","reason":"Checked the label"
+        }""").confirmedJson()
+        val brandId = brand["id"].asText()
+        assertTrue(call("GET", "$brands?q=eMeRaUdE", admin).confirmedJson()["items"].any { it["id"].asText() == brandId })
+        assertEquals(403, call("GET", brands, customer).statusCode())
+        call("POST", brands, admin, """{"name":"Verte des collines","idempotencyKey":"brand-duplicate-key","reason":"Fixture"}""")
+            .assertError(409, "product_library_brand_duplicate")
+
+        val packBody = pack(brandId, key = "water-creation")
+        val item = call("POST", adminItems, admin, packBody).confirmedJson()
+        val id = item["id"].asText()
+        val path = "$adminItems/$id"
+        assertEquals("grocery", item["category"].asText())
+        assertEquals("DRAFT", item["status"].asText())
+        assertEquals(listOf("APPROVED_COVER"), item["requirements"].map { it.asText() })
+        assertEquals(item, call("POST", adminItems, admin, packBody).confirmedJson())
+        assertEquals(404, call("GET", "$publicItems/$id").statusCode())
+        assertEquals(0, call("GET", "$publicItems?q=Emeraude").confirmedJson()["items"].size())
+        call("POST", "$path/publish", admin, change(item, "forbidden-publish")).assertError(403, "product_library_forbidden")
+        call("POST", "$path/publish", reviewer, change(item, "unready-publish")).assertError(409, "product_library_incomplete")
+
+        call("POST", adminItems, admin, pack(brandId, "0.5", "L", key = "water-unit-conflict", barcode = null))
+            .assertError(409, "product_library_identity_duplicate")
+        val case = call("POST", adminItems, admin, pack(brandId, count = 12, key = "water-case-created", barcode = null))
+            .confirmedJson()
+        assertEquals("12 × 500 mL", case["packSummary"].asText())
+        assertEquals(400, call("POST", adminItems, admin, pack(brandId, count = 2, key = "bad-gtin", barcode = "036000291453")).statusCode())
+        call("POST", adminItems, admin, pack(brandId, count = 2, key = "water-barcode-conflict"))
+            .assertError(409, "product_library_barcode_duplicate")
+
+        assertEquals(400, upload(path, admin, item, "bad-library-upload", "bad".toByteArray()).statusCode())
+        val jpeg = ByteArrayOutputStream().also {
+            ImageIO.write(BufferedImage(36, 20, BufferedImage.TYPE_INT_RGB), "jpeg", it)
+        }.toByteArray()
+        val pending = upload(path, admin, item, "water-cover-upload", jpeg).confirmedJson()
+        val image = pending["images"].single()
+        val mediaId = image["id"].asText()
+        val privateImage = image["imageUrl"].asText()
+        val publicImage = "$publicItems/$id/images/$mediaId"
+        assertEquals("PENDING", image["status"].asText())
+        assertEquals(36, ImageIO.read(bytes(privateImage, admin).body().inputStream()).width)
+        assertEquals(403, bytes(privateImage, customer).statusCode())
+        assertEquals(404, bytes(publicImage).statusCode())
+        val secondPending = upload(path, admin, pending, "water-alt-upload", jpeg).confirmedJson()
+        val secondId = secondPending["images"].last()["id"].asText()
+        val firstApproved = call("POST", "$path/images/$mediaId/approve", reviewer, change(secondPending, "cover-approved")).confirmedJson()
+        val alternateApproval = change(firstApproved, "alt-approved").dropLast(1) + ",\"makeCover\":false}"
+        val bothApproved = call("POST", "$path/images/$secondId/approve", reviewer, alternateApproval).confirmedJson()
+        val changedDraftFields = pack(brandId, quantity = "600", key = "correct-draft-amount").dropLast(1) +
+            ",\"expectedRevision\":${bothApproved["revision"].asLong()}}"
+        val changedDraft = call("PATCH", path, admin, changedDraftFields).confirmedJson()
+        assertEquals(listOf("PENDING", "PENDING"), changedDraft["images"].map { it["status"].asText() })
+        assertTrue(changedDraft["requirements"].any { it.asText() == "APPROVED_COVER" })
+        val restoredIdentity = pack(brandId, key = "restore-draft-amount").dropLast(1) +
+            ",\"expectedRevision\":${changedDraft["revision"].asLong()}}"
+        val restoredDraft = call("PATCH", path, admin, restoredIdentity).confirmedJson()
+        val approved = call("POST", "$path/images/$mediaId/approve", reviewer, change(restoredDraft, "cover-reviewed-again")).confirmedJson()
+        assertEquals(404, bytes(publicImage).statusCode())
+        val publishBody = change(approved, "water-published")
+        val published = call("POST", "$path/publish", reviewer, publishBody).confirmedJson()
+        assertEquals(published, call("POST", "$path/publish", reviewer, publishBody).confirmedJson())
+        assertEquals(36, ImageIO.read(bytes(publicImage).body().inputStream()).width)
+        val public = call("GET", "$publicItems/$id").confirmedJson()
+        assertEquals(publicImage, public["imageUrl"].asText())
+        assertEquals(listOf(publicImage), public["imageUrls"].map { it.asText() })
+        assertEquals("036000291452", public["barcode"].asText())
+        assertFalse(public.has("images"))
+        assertFalse(public.has("linkedOfferCount"))
+        assertFalse(public.has("cameraVerified"))
+        for (query in listOf("Verte des collines 0,5 L", "EAU émeraude 500 mL", "036000291452")) {
+            val result = call("GET", "$publicItems?q=${encode(query)}&page=0&limit=1").confirmedJson()
+            assertEquals(id, result["items"].single()["id"].asText())
+            assertFalse(result["hasMore"].asBoolean())
+        }
+        assertEquals(0, call("GET", "$publicItems?q=${encode("eau 1.5 L")}").confirmedJson()["items"].size())
+        assertEquals(0, call("GET", "$publicItems?q=eau&page=1&limit=1").confirmedJson()["items"].size())
+        assertEquals(400, call("GET", "$publicItems?limit=101").statusCode())
+
+        val caseId = case["id"].asText()
+        val casePath = "$adminItems/$caseId"
+        val casePending = upload(casePath, admin, case, "water-case-upload", jpeg).confirmedJson()
+        val caseImageId = casePending["images"].single()["id"].asText()
+        val caseApproved = call("POST", "$casePath/images/$caseImageId/approve", reviewer, change(casePending, "case-approved")).confirmedJson()
+        call("POST", "$casePath/publish", reviewer, change(caseApproved, "case-published")).confirmedJson()
+        val caseLookup = call("GET", "$publicItems?q=${encode("eau bouteilles lot de 12 500mL")}").confirmedJson()
+        assertEquals(caseId, caseLookup["items"].single()["id"].asText())
+        val bottleLookup = call("GET", "$publicItems?q=${encode("eau x1 500mL")}").confirmedJson()
+        assertEquals(id, bottleLookup["items"].single()["id"].asText())
+        val firstPage = call("GET", "$publicItems?q=eau&page=0&limit=1").confirmedJson()
+        val secondPage = call("GET", "$publicItems?q=eau&page=1&limit=1").confirmedJson()
+        assertTrue(firstPage["hasMore"].asBoolean())
+        assertFalse(secondPage["hasMore"].asBoolean())
+        assertEquals(setOf(id, caseId), listOf(firstPage, secondPage).map { it["items"].single()["id"].asText() }.toSet())
+
+        val addedFields = change(published, "approve-live-alternate").dropLast(1) + ",\"makeCover\":false}"
+        val withAlternate = call("POST", "$path/images/$secondId/approve", reviewer, addedFields).confirmedJson()
+        val alternateImage = "$publicItems/$id/images/$secondId"
+        assertEquals(listOf(publicImage, alternateImage), withAlternate["imageUrls"].map { it.asText() })
+        val orderFields = change(withAlternate, "change-gallery-order").dropLast(1) +
+            ",\"imageIds\":[\"$secondId\",\"$mediaId\"]}"
+        val reordered = call("POST", "$path/images/reorder", reviewer, orderFields).confirmedJson()
+        assertEquals(listOf(secondId, mediaId), reordered["images"].map { it["id"].asText() })
+        assertEquals(publicImage, reordered["imageUrl"].asText())
+        val removed = call("POST", "$path/images/$secondId/remove", reviewer, change(reordered, "remove-alternate")).confirmedJson()
+        assertEquals(404, bytes(alternateImage).statusCode())
+
+        val editBody = pack(brandId, quantity = "1500", key = "try-changing-identity")
+            .dropLast(1) + ",\"expectedRevision\":${removed["revision"].asLong()}}"
+        call("PATCH", path, admin, editBody).assertError(409, "product_library_identity_locked")
+        val retired = call("POST", "$path/retire", reviewer, change(removed, "water-retired")).confirmedJson()
+        assertEquals("RETIRED", retired["status"].asText())
+        assertEquals(404, call("GET", "$publicItems/$id").statusCode())
+        assertEquals(404, bytes(publicImage).statusCode())
+        assertEquals(200, bytes(privateImage, admin).statusCode())
+    }
+
+    @Test
+    fun packRequestsArePrivateScopedAndRetrySafeThroughOperatorReview() {
+        val merchant = merchants.saveAndFlush(MerchantRecord("library-request-shop-a", name = "Fixture shop A")).id
+        val other = merchants.saveAndFlush(MerchantRecord("library-request-shop-b", name = "Fixture shop B")).id
+        val owner = token("library-request-owner-a", RoleCode.MERCHANT_OWNER, merchant)
+        val otherOwner = token("library-request-owner-b", RoleCode.MERCHANT_OWNER, other)
+        val admin = token("library-requests-admin", RoleCode.ADMIN)
+        val path = "$merchantRequests?merchantId=$merchant"
+        val payload = """{
+            "name":"Sealed water", "category":"grocery", "brand":"Fixture brand", "packType":"BOTTLE",
+            "netQuantity":1.5, "netUnit":"L", "packCount":6, "idempotencyKey":"requested-a-pack"
+        }"""
+        assertEquals(401, call("GET", path).statusCode())
+        assertEquals(403, call("POST", path, otherOwner, payload).statusCode())
+        assertEquals(403, call("GET", path, otherOwner).statusCode())
+        val pending = call("POST", path, owner, payload).confirmedJson()
+        assertEquals(pending, call("POST", path, owner, payload).confirmedJson())
+        call("POST", path, owner, payload.replace("Fixture brand", "Different brand"))
+            .assertError(409, "product_library_idempotency_conflict")
+        val id = pending["id"].asText()
+        assertEquals("PENDING", pending["status"].asText())
+        assertEquals(id, call("GET", path, owner).confirmedJson().single()["id"].asText())
+        assertEquals(0, call("GET", merchantRequests, otherOwner).confirmedJson().size())
+        assertEquals(403, call("GET", adminRequests, owner).statusCode())
+        assertEquals(id, call("GET", "$adminRequests?status=PENDING", admin).confirmedJson()["items"].single()["id"].asText())
+        val reviewBody = """{"status":"NEEDS_DETAILS","message":"Please confirm the bottle size.",
+            "expectedRevision":1,"idempotencyKey":"missing-bottle-size"}"""
+        val reviewed = call("POST", "$adminRequests/$id/review", admin, reviewBody).confirmedJson()
+        assertEquals(reviewed, call("POST", "$adminRequests/$id/review", admin, reviewBody).confirmedJson())
+        assertEquals(reviewed, call("GET", merchantRequests, owner).confirmedJson().single())
+        assertEquals("NEEDS_DETAILS", reviewed["status"].asText())
+        assertEquals("Please confirm the bottle size.", reviewed["message"].asText())
+    }
+
+    private fun pack(
+        brand: String, quantity: String = "500", unit: String = "ML", count: Int = 1,
+        key: String, barcode: String? = "036000291452",
+    ): String = """{"familyId":"ref-water","name":"Eau Émeraude","nameFr":"Eau Émeraude",
+        "subcategory":"beverages","brandId":"$brand","packType":"BOTTLE","netQuantity":$quantity,
+        "netUnit":"$unit","packCount":$count,"barcode":${json.writeValueAsString(barcode)},
+        "idempotencyKey":"$key","reason":"Read exact packaged identity from the label"}""".trim()
+
+    private fun change(item: JsonNode, key: String): String =
+        """{"expectedRevision":${item["revision"].asLong()},"idempotencyKey":"$key","reason":"Checked pack against product label"}"""
+
+    private fun token(id: String, role: RoleCode, merchant: String? = null): String {
+        jdbc.ensureActiveFixtureActor(id, role)
+        return jwt.generateAccessToken(UserSession(id, null, AuthProvider.EMAIL, setOf(role), setOfNotNull(merchant)))
+    }
+
+    private fun upload(path: String, actor: String, item: JsonNode, key: String, jpeg: ByteArray): HttpResponse<String> {
+        val boundary = "sequo-library-test-multipart"
+        val data = "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"pack.jpg\"\r\n" +
+            "Content-Type: image/jpeg\r\n\r\n"
+        val bytes = data.toByteArray() + jpeg + "\r\n--$boundary--\r\n".toByteArray()
+        val query = "expectedRevision=${item["revision"].asLong()}&idempotencyKey=$key&reason=${encode("Source provided by brand")}"
+        val request = request("$path/images?$query", actor).header("Content-Type", "multipart/form-data; boundary=$boundary")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build()
+        return client.send(request, HttpResponse.BodyHandlers.ofString())
+    }
+
+    private fun call(method: String, path: String, actor: String? = null, body: String? = null): HttpResponse<String> {
+        val request = request(path, actor)
+        if (body != null) request.header("Content-Type", "application/json")
+        request.method(method, body?.let(HttpRequest.BodyPublishers::ofString) ?: HttpRequest.BodyPublishers.noBody())
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString())
+    }
+
+    private fun bytes(path: String, actor: String? = null): HttpResponse<ByteArray> =
+        client.send(request(path, actor).build(), HttpResponse.BodyHandlers.ofByteArray())
+
+    private fun request(path: String, actor: String?): HttpRequest.Builder =
+        HttpRequest.newBuilder(URI("http://localhost:$port$path")).apply {
+            actor?.let { header("Authorization", "Bearer $it") }
+        }
+
+    private fun HttpResponse<String>.confirmedJson(): JsonNode {
+        assertEquals(200, statusCode(), body())
+        return json.readTree(body())
+    }
+
+    private fun HttpResponse<String>.assertError(status: Int, code: String) {
+        assertEquals(status, statusCode(), body())
+        assertEquals(code, json.readTree(body())["code"].asText())
+    }
+
+    private fun encode(value: String): String = URLEncoder.encode(value, Charsets.UTF_8)
+}

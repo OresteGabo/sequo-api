@@ -61,6 +61,7 @@ internal data class CatalogGalleryView(val images: List<CatalogGalleryImage>, va
 class CatalogGallery(
     private val jdbc: NamedParameterJdbcTemplate,
     private val json: ObjectMapper,
+    private val productLibrary: ProductLibraryService,
     @Value("\${sequo.catalog.approved-generic-image-url:}") approvedGenericImageUrl: String,
 ) {
     private val approvedStandardReference = approvedGenericImageUrl.trim().let { url ->
@@ -70,11 +71,43 @@ class CatalogGallery(
     }
 
     internal fun references(product: ProductRecord): List<CatalogGalleryReference> =
-        if (product.kind == CatalogProductKind.GenericSealedItem) listOfNotNull(approvedStandardReference) else emptyList()
+        if (product.productLibraryItemId == null && product.kind == CatalogProductKind.GenericSealedItem) {
+            listOfNotNull(approvedStandardReference)
+        } else emptyList()
 
-    internal fun galleries(products: Collection<ProductRecord>): Map<String, CatalogGalleryView> {
-        val galleryRows = approvedImages(products.map { it.id })
-        return products.associate { it.id to view(it, galleryRows[it.id].orEmpty()) }
+    internal fun galleries(
+        products: Collection<ProductRecord>,
+        libraryItems: Map<String, ProductLibraryItemDto> = productLibrary.byIds(products.mapNotNull { it.productLibraryItemId }),
+    ): Map<String, CatalogGalleryView> {
+        val galleryRows = approvedImages(products.filter { it.productLibraryItemId == null }.map { it.id })
+        return products.associate { product ->
+            val itemId = product.productLibraryItemId
+            val gallery = if (itemId == null) {
+                view(product, galleryRows[product.id].orEmpty())
+            } else {
+                libraryItems[itemId]?.offerGallery(product.id) ?: CatalogGalleryView(emptyList(), null)
+            }
+            product.id to gallery
+        }
+    }
+
+    private fun ProductLibraryItemDto.offerGallery(productId: String): CatalogGalleryView {
+        val prefix = "/api/catalog/packaged-items/$id/images/"
+        fun imageId(url: String): String? = url.takeIf { it.startsWith(prefix) }
+            ?.removePrefix(prefix)?.takeIf(libraryMediaId::matches)
+
+        val coverId = imageUrl?.let(::imageId)
+        val images = (listOfNotNull(imageUrl) + imageUrls).mapNotNull(::imageId).distinct().map { imageId ->
+            // The offer-scoped path is supported by existing Sequo image clients and keeps offer visibility checks.
+            CatalogGalleryImage(
+                id = "library:$imageId",
+                publicUrl = catalogGalleryImagePath(productId, imageId),
+                source = "SequoProductLibrary",
+                coverEligible = true,
+                cover = imageId == coverId,
+            )
+        }
+        return CatalogGalleryView(images, coverId?.let { "library:$it" })
     }
 
     internal fun forMerchant(product: ProductRecord): MerchantCatalogGalleryDto {
@@ -90,6 +123,7 @@ class CatalogGallery(
 
     /** The caller holds the product row lock, shared with the camera, reference and product update paths. */
     internal fun replace(product: ProductRecord, request: SaveCatalogGalleryRequest): Boolean {
+        product.requireShopManagedPhotos()
         val before = current(product)
         val ids = request.imageIds
         if (request.expectedRevision == null || request.expectedRevision < 0 || ids.toSet().size != ids.size ||
@@ -156,7 +190,8 @@ class CatalogGallery(
         return true
     }
 
-    internal fun cameraPhoto(product: ProductRecord, imageId: String): ByteArray? {
+    internal fun offerPhoto(product: ProductRecord, imageId: String): ByteArray? {
+        product.productLibraryItemId?.let { return productLibrary.publicImage(it, imageId) }
         if (current(product).images.none { it.id == "catalog:$imageId" && it.cameraVerified }) return null
         return cameraPayload(imageId)
     }
@@ -272,10 +307,18 @@ class CatalogGallery(
 
     private companion object {
         const val primaryId = "primary"
+        val libraryMediaId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
         const val maxCameraPhotos = 10
         const val catalogMediaBase = "https://api.sequoservice.com/test-catalog/"
         val managedImageUrl = Regex("${Regex.escape(catalogMediaBase)}[A-Za-z0-9][A-Za-z0-9_.-]{0,195}\\.(?:jpg|jpeg|png|webp)")
 
         fun isManagedUrl(url: String): Boolean = managedImageUrl.matches(url) && ".." !in url.substringAfterLast('/')
+    }
+}
+
+internal fun ProductRecord.requireShopManagedPhotos() {
+    if (productLibraryItemId != null) {
+        throw CatalogGalleryError(HttpStatus.CONFLICT, "catalog_gallery_library_managed",
+            "Sequo manages the photos for this library item.")
     }
 }

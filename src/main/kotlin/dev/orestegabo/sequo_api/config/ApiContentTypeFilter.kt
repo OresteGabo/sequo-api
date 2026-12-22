@@ -77,6 +77,7 @@ class ApiContentTypeFilter : OncePerRequestFilter() {
     private companion object {
         val PHOTO_UPLOAD_PATHS = listOf(
             Regex("/api/merchant/catalog/products/[^/]+/(?:gallery/)?photos/camera"),
+            Regex("/api/admin/web/catalog/packaged-items/[^/]+/images"),
             Regex("/api/admin/web/catalog/products/[^/]+/media/photos/(camera|generic)"),
             Regex("/api/merchant/storefront/profile/images/(logo|cover)"),
         )

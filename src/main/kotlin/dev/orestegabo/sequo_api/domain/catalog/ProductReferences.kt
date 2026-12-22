@@ -33,6 +33,7 @@ data class ProductReferenceDto(val id: String, val name: String, val category: S
 interface ProductReferenceRepository : JpaRepository<ProductReferenceRecord, String> {
     fun findByEssentialTrueOrderByCategoryAscNameAsc(): List<ProductReferenceRecord>
     fun findByCanonicalReferenceIdIsNull(): List<ProductReferenceRecord>
+    fun findByCategoryAndCanonicalReferenceIdIsNull(category: String): List<ProductReferenceRecord>
     @Modifying
     @Query(value = "INSERT INTO catalog_product_references(id,name,category,aliases,essential) VALUES (:id,:name,:category,'',FALSE) ON CONFLICT DO NOTHING", nativeQuery = true)
     fun insertIfMissing(id: String, name: String, category: String): Int

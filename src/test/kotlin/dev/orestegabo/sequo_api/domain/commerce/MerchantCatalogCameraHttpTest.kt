@@ -6,6 +6,8 @@ import dev.orestegabo.sequo_api.domain.auth.AuthProvider
 import dev.orestegabo.sequo_api.domain.auth.JwtService
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.UserSession
+import dev.orestegabo.sequo_api.domain.catalog.ProductReferenceRecord
+import dev.orestegabo.sequo_api.domain.catalog.ProductReferenceRepository
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.support.ensureActiveFixtureActor
 import java.awt.Color
@@ -18,6 +20,7 @@ import java.net.http.HttpResponse
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.UUID
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -42,6 +45,8 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
     private val merchants: CommerceMerchantRepository,
     private val jwt: JwtService,
     private val jdbc: JdbcTemplate,
+    private val categories: CatalogCategoryRepository,
+    private val productReferences: ProductReferenceRepository,
 ) {
     @LocalServerPort private var port = 0
     private val endpoint = "/api/merchant/catalog/products"
@@ -113,6 +118,108 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
         assertEquals(approvedStandardImage, publicGeneric["imageUrl"].asText())
         assertFalse(publicGeneric["cameraVerified"].asBoolean())
         assertEquals(404, image(imagePath).statusCode())
+    }
+
+    @Test
+    fun adminCanCreateAMissingFamilyInTheExistingTaxonomy() {
+        seedLibraryTaxonomy()
+        val shop = shop("packaged-family-seller")
+        val seller = token(shop)
+        val admin = token(shop, RoleCode.ADMIN)
+        val families = "/api/admin/web/catalog/packaged-families"
+        val body = """{
+            "name":"Fixture still drink family","category":"grocery","aliases":["FixtureCollaPack"],
+            "idempotencyKey":"fixture-family-key","reason":"Prepare a verified packaged product"
+        }"""
+        request("POST", families, seller, body).assertError(403)
+        val created = request("POST", families, admin, body).okJson()
+        assertEquals("grocery", created["category"].asText())
+        assertFalse(created["essential"].asBoolean())
+        assertEquals(created, request("POST", families, admin, body).okJson())
+        request("POST", families, admin, body.replace("fixture-family-key", "second-fixture-family-key"))
+            .assertError(409, "product_library_family_exists")
+        val found = request("GET", "/api/catalog/product-references?q=FixtureCollaPack").okJson().single()
+        assertEquals(created["id"], found["id"])
+    }
+
+    @Test
+    fun twoShopsUseOneApprovedPackAndKeepTheirOffersIndependent() {
+        seedLibraryTaxonomy()
+        val shopA = shop("packaged-offer-shop-a")
+        val shopB = shop("packaged-offer-shop-b")
+        val ownerA = token(shopA)
+        val ownerB = token(shopB)
+        val libraryId = UUID.randomUUID().toString()
+        val mediaId = UUID.randomUUID().toString()
+        val cover = jpeg(28, Color.GREEN)
+        jdbc.update(
+            """
+            insert into product_library_items
+            (id, family_id, category, subcategory, name, unbranded, pack_type, net_quantity, net_unit,
+             pack_count, description, aliases, search_text, cover_image_id, status, revision)
+            values (?, 'ref-water', 'grocery', 'beverages', 'Fixture still water', true, 'BOTTLE', 500, 'ML',
+                    1, 'Sealed bottle', '', 'fixture still water', ?, 'PUBLISHED', 0)
+            """.trimIndent(),
+            libraryId, mediaId,
+        )
+        jdbc.update(
+            """
+            insert into product_library_images (id, item_id, status, position, source, created_at, jpeg)
+            values (?, ?, 'APPROVED', 0, 'Fixture cover', current_timestamp, ?)
+            """.trimIndent(), mediaId, libraryId, cover,
+        )
+
+        val offerARequest = """{
+            "merchantId":"$shopA","name":"Draft title","status":"ACTIVE","basePriceCfa":300,
+            "productLibraryItemId":"$libraryId","cameraVerified":true,"idempotencyKey":"pack-offer-shop-a"
+        }"""
+        val offerA = request("POST", endpoint, ownerA, offerARequest).okJson()
+        val offerB = request("POST", endpoint, ownerB, """{
+            "merchantId":"$shopB","name":"Fixture still water","status":"ACTIVE","basePriceCfa":350,
+            "outOfStock":true,"productLibraryItemId":"$libraryId"
+        }""").okJson()
+        val offerAId = offerA["id"].asText()
+        val offerBId = offerB["id"].asText()
+        val imageA = "/api/catalog/products/$offerAId/gallery/$mediaId/image"
+
+        assertTrue(offerAId != offerBId)
+        assertTrue(offerA["name"].asText().contains("500"))
+        assertEquals("ACTIVE", offerA["status"].asText())
+        assertEquals("GenericSealedItem", offerA["kind"].asText())
+        assertEquals("grocery", offerA["category"].asText())
+        assertEquals("Sealed bottle", offerA["detail"].asText())
+        assertEquals("ref-water", offerA["productReference"]["id"].asText())
+        assertEquals(libraryId, offerA["productLibraryItemId"].asText())
+        assertFalse(offerA["photoRequired"].asBoolean())
+        assertFalse(offerA["cameraVerified"].asBoolean())
+        assertEquals(imageA, offerA["imageUrl"].asText())
+        assertContentEquals(cover, image(imageA).confirmedJpeg())
+        assertContentEquals(cover, image(offerB["imageUrl"].asText()).confirmedJpeg())
+        assertTrue(offerB["outOfStock"].asBoolean())
+        assertEquals(offerAId, request("POST", endpoint, ownerA, offerARequest).okJson()["id"].asText())
+        request("POST", endpoint, ownerA, offerARequest.replace("pack-offer-shop-a", "another-offer-key"))
+            .assertError(409, "catalog_library_offer_already_linked")
+        request("POST", endpoint, ownerB, offerARequest).assertError(403)
+
+        val offerPath = "$endpoint/$offerAId?merchantId=$shopA"
+        val revision = offerA["revision"].asLong()
+        request("PATCH", offerPath, ownerA, """{"name":"Changed package","expectedRevision":$revision}""").assertError(400)
+        val changed = request("PATCH", offerPath, ownerA, """{"basePriceCfa":325,"expectedRevision":$revision}""").okJson()
+        assertEquals(325, changed["priceCfa"].asInt())
+        assertEquals(350, ownProduct(shopB, offerBId)["priceCfa"].asInt())
+        val galleryPath = "$endpoint/$offerAId/gallery?merchantId=$shopA"
+        val gallery = request("GET", galleryPath, ownerA).okJson()
+        assertEquals("SequoProductLibrary", gallery["images"].single()["source"].asText())
+        val changedRevision = changed["revision"].asLong()
+        request("PUT", galleryPath, ownerA, """{"imageIds":[],"expectedRevision":$changedRevision}""")
+            .assertError(409, "catalog_gallery_library_managed")
+
+        jdbc.update("update product_library_items set status = 'RETIRED' where id = ?", libraryId)
+        assertContentEquals(cover, image(imageA).confirmedJpeg())
+        assertEquals(offerAId, request("POST", endpoint, ownerA, offerARequest).okJson()["id"].asText())
+        val newShop = shop("packaged-offer-shop-c")
+        val retired = request("POST", endpoint, token(newShop), offerARequest.replace(shopA, newShop))
+        assertTrue(retired.statusCode() in setOf(400, 404, 409), retired.body())
     }
 
     @Test
@@ -273,6 +380,15 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
         val recovered = upload(id, shop, token(shop), at.plusSeconds(2), replacement, activeRevision).okJson()
         assertEquals("ACTIVE", recovered["status"].asText())
         assertEquals(96, ImageIO.read(image(public).confirmedJpeg().inputStream()).width)
+    }
+
+    private fun seedLibraryTaxonomy() {
+        if (!categories.existsById("grocery")) {
+            categories.saveAndFlush(CatalogCategoryRecord("grocery", "Groceries", "Groceries", "#446655", 0))
+        }
+        if (!productReferences.existsById("ref-water")) {
+            productReferences.saveAndFlush(ProductReferenceRecord("ref-water", "Eau", "grocery", "water"))
+        }
     }
 
     private fun shop(id: String): String = merchants.save(MerchantRecord(id = id, name = "Fixture shop")).id
