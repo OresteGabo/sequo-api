@@ -37,6 +37,7 @@ The offer image URLs use the existing scoped catalog gallery routes, including p
 ## Main API surfaces
 
 - Published packaged items are listed at GET /api/catalog/packaged-items. Exact item details and approved image reads are under the same namespace.
+- GET /api/catalog/packaged-items/{id}/offers returns the published package and a zero-based page of public offers linked to its exact ID. Active shops with visible storefronts can appear even when ordering is paused or stock is depleted. Available stock appears first, followed by item price and stable shop and product identifiers. Each result carries the existing sellable product ID for the cart. Fees and delivery times still use the existing location-aware checkout calculation.
 - Admin item, brand, family, and missing-request actions are under /api/admin/web/catalog/packaged-items, /packaged-brands, /packaged-families, and /packaged-item-requests.
 - Scoped merchant requests use /api/merchant/catalog/packaged-item-requests with the active merchant ID.
 - The existing merchant product create route accepts a published productLibraryItemId. Catalog responses include that association and the item display fields.

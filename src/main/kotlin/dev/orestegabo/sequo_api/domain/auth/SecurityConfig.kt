@@ -168,6 +168,7 @@ class SecurityConfig(
                         "/api/catalog/weekly-ranking",
                         "/api/catalog/packaged-items",
                         "/api/catalog/packaged-items/*",
+                        "/api/catalog/packaged-items/*/offers",
                         "/api/catalog/packaged-items/*/images/*",
                         "/api/catalog/product-references",
                         "/api/catalog/product-references/essentials",

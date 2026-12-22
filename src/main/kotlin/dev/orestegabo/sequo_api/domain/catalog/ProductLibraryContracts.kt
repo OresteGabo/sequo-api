@@ -1,10 +1,32 @@
 package dev.orestegabo.sequo_api.domain.catalog
 
 import com.fasterxml.jackson.annotation.JsonInclude
+import dev.orestegabo.sequo_api.domain.commerce.ProductOrderingMode
 import java.math.BigDecimal
 import java.time.Instant
 
 data class ProductLibraryPage<T>(val items: List<T>, val page: Int, val limit: Int, val hasMore: Boolean)
+
+data class PackagedItemOffersDto(
+    val item: ProductLibraryItemDto,
+    val offers: List<PackagedItemOfferDto>,
+    val page: Int,
+    val limit: Int,
+    val hasMore: Boolean,
+)
+
+data class PackagedItemOfferDto(
+    val productId: String,
+    val productPublicReference: String?,
+    val merchantId: String,
+    val merchantName: String,
+    val merchantPublicReference: String?,
+    val area: String?,
+    val priceCfa: Int?,
+    val outOfStock: Boolean,
+    val canAcceptOrders: Boolean,
+    val orderingMode: ProductOrderingMode?,
+)
 
 data class ProductLibraryItemDto(
     val id: String,

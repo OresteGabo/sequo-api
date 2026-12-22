@@ -31,6 +31,8 @@ import dev.orestegabo.sequo_api.domain.catalog.validatedCustomizationSelections
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CATALOG_CAPTURE_AGE_SECONDS
 import dev.orestegabo.sequo_api.domain.catalog.MAX_PUBLIC_JPEG_BYTES
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.catalog.PackagedItemOfferDto
+import dev.orestegabo.sequo_api.domain.catalog.PackagedItemOffersDto
 import dev.orestegabo.sequo_api.domain.catalog.ProductLibraryItemDto
 import dev.orestegabo.sequo_api.domain.catalog.ProductLibraryService
 import dev.orestegabo.sequo_api.domain.catalog.StoredProductMedia
@@ -38,6 +40,8 @@ import dev.orestegabo.sequo_api.domain.catalog.catalogGalleryImagePath
 import dev.orestegabo.sequo_api.domain.catalog.catalogProductImagePath
 import dev.orestegabo.sequo_api.domain.catalog.requireShopManagedPhotos
 import dev.orestegabo.sequo_api.domain.catalog.libraryConflict
+import dev.orestegabo.sequo_api.domain.catalog.libraryMissing
+import dev.orestegabo.sequo_api.domain.catalog.libraryPage
 import dev.orestegabo.sequo_api.domain.catalog.categoryFor
 import dev.orestegabo.sequo_api.domain.catalog.validatePackageVolume
 import dev.orestegabo.sequo_api.domain.catalog.validateSellingMeasure
@@ -79,6 +83,7 @@ import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Pageable
+import org.springframework.data.domain.Slice
 import org.springframework.http.CacheControl
 import org.springframework.http.MediaType
 import org.springframework.http.HttpStatus
@@ -284,33 +289,44 @@ interface CommerceProductRepository : JpaRepository<ProductRecord, String>, JpaS
 
     @Query(
         """
-        select related
-        from ProductRecord related, ProductRecord target
+        select offer
+        from ProductRecord offer, ProductRecord target
         where target.id = :targetId
-          and related.id <> target.id
-          and related.status = dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus.ACTIVE
-          and (related.merchantId is null or exists (
-              select shop.id from MerchantRecord shop where shop.id = related.merchantId and shop.status = 'ACTIVE'
-                and (shop.moderationSuspendedUntil is null or shop.moderationSuspendedUntil <= :now)
-              and not exists (select sf.merchantId from MerchantStorefrontRecord sf where sf.merchantId = shop.id and sf.active = false)
-          ))
-          and ((target.productReferenceId is not null and related.productReferenceId = target.productReferenceId)
-               or (related.category is not null and related.category = target.category))
+          and offer.id <> target.id
+          and offer.status = dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus.ACTIVE
+          and (offer.merchantId is null or $PublicCatalogOfferShopEligibility)
+          and ((target.productReferenceId is not null and offer.productReferenceId = target.productReferenceId)
+               or (offer.category is not null and offer.category = target.category))
         order by
-          case when target.productReferenceId is not null and related.productReferenceId = target.productReferenceId then 0 else 1 end,
+          case when target.productReferenceId is not null and offer.productReferenceId = target.productReferenceId then 0 else 1 end,
           case
-              when target.subcategory is not null and related.subcategory = target.subcategory then 0
+              when target.subcategory is not null and offer.subcategory = target.subcategory then 0
               else 1
           end,
           case
-              when target.basePriceCfa is not null and related.basePriceCfa is not null
-                  then abs(related.basePriceCfa - target.basePriceCfa)
+              when target.basePriceCfa is not null and offer.basePriceCfa is not null
+                  then abs(offer.basePriceCfa - target.basePriceCfa)
               else 2147483647
           end,
-          related.createdAt desc
+          offer.createdAt desc
         """
     )
     fun findRelatedActiveProductsByCategory(targetId: String, now: Instant, pageable: Pageable): List<ProductRecord>
+
+    @Query(
+        """
+        select offer from ProductRecord offer
+        where offer.productLibraryItemId = :itemId
+          and offer.status = dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus.ACTIVE
+          and $PublicCatalogOfferShopEligibility
+        order by
+          case when offer.outOfStock then 1 else 0 end,
+          case when offer.basePriceCfa > 0 then 0 else 1 end,
+          offer.basePriceCfa, offer.merchantId, offer.id
+        """,
+    )
+    fun findPublicPackagedItemOffers(itemId: String, now: Instant, pageable: Pageable): Slice<ProductRecord>
+
 }
 
 interface CommerceMerchantRepository : JpaRepository<MerchantRecord, String>,
@@ -863,6 +879,34 @@ class CommerceService(
         if (includeArchived) return catalogDtos(visible, showConfiguredBargaining = true)
         val shops = publication.visibleShops(visible.mapNotNull { it.merchantId }.distinct())
         return publicCatalogDtos(visible.visibleOffers(shops), merchantStores.publicOrderingAvailability(shops.keys))
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun packagedItemOffers(id: String, page: Int, limit: Int): PackagedItemOffersDto {
+        libraryPage(page, limit)
+        val item = productLibrary.publicItem(id) ?: libraryMissing()
+        val now = Instant.now()
+        val matches = products.findPublicPackagedItemOffers(item.id, now, PageRequest.of(page, limit))
+        val merchantIds = matches.mapNotNull { it.merchantId }.toSet()
+        val shops = publication.visibleShops(merchantIds, now)
+        val availability = merchantStores.publicOrderingAvailability(shops.keys)
+        val offers = publicCatalogDtos(matches.content.visibleOffers(shops), availability, issueReferences = false)
+            .map { product ->
+                val shop = shops.getValue(requireNotNull(product.merchantId))
+                PackagedItemOfferDto(
+                    productId = product.id,
+                    productPublicReference = product.publicReference,
+                    merchantId = shop.merchant.id,
+                    merchantName = shop.merchant.name,
+                    merchantPublicReference = product.merchantReference,
+                    area = shop.storefront?.area,
+                    priceCfa = product.priceCfa?.takeIf { it > 0 },
+                    outOfStock = product.outOfStock,
+                    canAcceptOrders = product.canAcceptOrders == true,
+                    orderingMode = product.orderingMode,
+                )
+            }
+        return PackagedItemOffersDto(item, offers, page, limit, matches.hasNext())
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

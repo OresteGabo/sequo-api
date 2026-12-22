@@ -1,6 +1,7 @@
 package dev.orestegabo.sequo_api.domain.catalog
 
 import dev.orestegabo.sequo_api.api.requireApiInput
+import dev.orestegabo.sequo_api.domain.commerce.CommerceService
 import org.springframework.http.CacheControl
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
@@ -17,7 +18,10 @@ import org.springframework.web.multipart.MultipartFile
 
 @RestController
 @RequestMapping("/api/catalog/packaged-items")
-class PublicProductLibraryController(private val library: ProductLibraryService) {
+class PublicProductLibraryController(
+    private val library: ProductLibraryService,
+    private val commerce: CommerceService,
+) {
     @GetMapping
     fun page(
         @RequestParam(defaultValue = "") q: String,
@@ -28,6 +32,14 @@ class PublicProductLibraryController(private val library: ProductLibraryService)
 
     @GetMapping("/{id}")
     fun item(@PathVariable id: String) = library.publicItem(id) ?: libraryMissing()
+
+    @GetMapping("/{id}/offers")
+    fun offers(
+        @PathVariable id: String,
+        @RequestParam(defaultValue = "0") page: Int,
+        @RequestParam(defaultValue = "20") limit: Int,
+    ): ResponseEntity<PackagedItemOffersDto> =
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(commerce.packagedItemOffers(id, page, limit))
 
     @GetMapping("/{id}/images/{imageId}", produces = [MediaType.IMAGE_JPEG_VALUE])
     fun image(@PathVariable id: String, @PathVariable imageId: String): ResponseEntity<ByteArray> =
