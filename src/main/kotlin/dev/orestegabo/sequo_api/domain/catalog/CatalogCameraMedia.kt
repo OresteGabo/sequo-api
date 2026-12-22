@@ -25,6 +25,17 @@ internal data class CatalogCameraWrite(val snapshot: ProductMediaSnapshot, val c
 
 internal fun catalogProductImagePath(productId: String): String = "/api/catalog/products/$productId/image"
 
+internal fun catalogGalleryImagePath(productId: String, imageId: String): String =
+    "/api/catalog/products/$productId/gallery/$imageId/image"
+
+@Entity
+@Table(name = "catalog_gallery_camera_payloads")
+class CatalogGalleryCameraPayload(
+    @Id @Column(name = "image_id") val imageId: String,
+    @Column(name = "captured_at", nullable = false, length = 40) val capturedAt: String,
+    @Column(nullable = false, columnDefinition = "bytea") val jpeg: ByteArray,
+)
+
 @Entity
 @Table(name = "catalog_camera_payloads")
 class CatalogCameraPayload(
@@ -58,21 +69,36 @@ class CatalogCameraMedia(private val payloads: CatalogCameraPayloadRepository) {
         compareWithSaved: Boolean,
         verifyChange: () -> Unit,
     ): CatalogCameraWrite {
+        var changed = false
+        val snapshot = verifyAndStore(product, fileName, contentType, bytes, capturedAt, deviceId) { jpeg ->
+            val previous = if (compareWithSaved) read(product.id) else null
+            if (previous != null) {
+                if (!previous.contentEquals(jpeg)) throw CatalogCameraConflict()
+            } else {
+                verifyChange()
+                usingStorage { payloads.saveAndFlush(CatalogCameraPayload(product.id, jpeg)) }
+                changed = true
+            }
+            StoredProductMedia("products/${product.id}/camera.jpg", catalogProductImagePath(product.id))
+        }
+        return CatalogCameraWrite(snapshot, changed)
+    }
+
+    internal fun verifyAndStore(
+        product: ProductRecord,
+        fileName: String,
+        contentType: String,
+        bytes: ByteArray,
+        capturedAt: java.time.Instant,
+        deviceId: String,
+        store: (ByteArray) -> StoredProductMedia,
+    ): ProductMediaSnapshot {
         require(contentType == "image/jpeg") { "Camera uploads must be JPEG images." }
         val hash = "sha256:" + MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        var changed = false
         val policy = ProductMediaPolicyService(
             storage = { capture ->
                 val jpeg = normalizeJpeg(capture.contentBytes, requireCompleteImage = true)
-                val previous = if (compareWithSaved) read(capture.productId) else null
-                if (previous != null) {
-                    if (!previous.contentEquals(jpeg)) throw CatalogCameraConflict()
-                } else {
-                    verifyChange()
-                    usingStorage { payloads.saveAndFlush(CatalogCameraPayload(capture.productId, jpeg)) }
-                    changed = true
-                }
-                StoredProductMedia("products/${capture.productId}/camera.jpg", catalogProductImagePath(capture.productId))
+                usingStorage { store(jpeg) }
             },
             moderator = { ProductMediaModerationResult(ProductMediaModerationStatus.Approved) },
         )
@@ -82,7 +108,7 @@ class CatalogCameraMedia(private val payloads: CatalogCameraPayloadRepository) {
                 LiveCameraMetadata(capturedAt, deviceId, hash),
             )
         )) {
-            is ProductMediaUploadResult.Accepted -> CatalogCameraWrite(result.snapshot, changed)
+            is ProductMediaUploadResult.Accepted -> result.snapshot
             is ProductMediaUploadResult.Rejected -> throw CatalogCameraRejected(result.error.code, result.error.message)
         }
     }

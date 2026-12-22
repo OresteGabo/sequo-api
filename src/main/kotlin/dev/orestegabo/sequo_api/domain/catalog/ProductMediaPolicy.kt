@@ -115,7 +115,7 @@ data class StoredProductMedia(
         require(storageKey.isNotBlank()) { "storageKey is required." }
         require(publicUrl.isNotBlank()) { "publicUrl is required." }
         require(storageKey.isSafeStorageKey()) { "storageKey must be a relative safe object key." }
-        require(publicUrl.startsWith("https://") || publicUrl.matches(Regex("/api/catalog/products/[A-Za-z0-9._-]+/image"))) {
+        require(publicUrl.startsWith("https://") || publicUrl.matches(Regex("/api/catalog/products/[A-Za-z0-9._-]+/(?:gallery/[A-Za-z0-9-]+/)?image"))) {
             "publicUrl must be HTTPS or a catalog image path."
         }
     }

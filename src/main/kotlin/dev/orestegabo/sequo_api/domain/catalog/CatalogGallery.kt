@@ -106,9 +106,65 @@ class CatalogGallery(
         if (product.photoRequired && product.status == CatalogProductStatus.ACTIVE && before.coverId != null && request.coverId == null) {
             throw CatalogGalleryError(HttpStatus.BAD_REQUEST, "catalog_gallery_photo_required", "This active product needs a cover photo.")
         }
+        val removedCaptures = before.images.filter { it.cameraVerified && it.id.startsWith("catalog:") && it.id !in ids }
+            .map { it.id.removePrefix("catalog:") }
+        if (removedCaptures.isNotEmpty()) {
+            jdbc.update("delete from catalog_gallery_camera_payloads where image_id in (:ids)", mapOf("ids" to removedCaptures))
+            jdbc.update("delete from catalog_images where product_id = :productId and id in (:ids)",
+                mapOf("productId" to product.id, "ids" to removedCaptures))
+        }
         product.gallerySelection = json.writeValueAsString(CatalogGallerySelection(ids, request.coverId))
         return true
     }
+
+    /** The caller holds the same product row lock used for cover uploads and gallery edits. */
+    internal fun appendCamera(
+        product: ProductRecord,
+        imageId: String,
+        capturedAt: Instant,
+        expectedRevision: Long,
+        jpeg: ByteArray,
+    ): Boolean {
+        val previous = cameraPayload(imageId)
+        if (previous != null) {
+            if (!previous.contentEquals(jpeg)) throw CatalogCameraConflict()
+            return false
+        }
+        if (product.version != expectedRevision) throw CatalogCameraConflict()
+        val before = current(product)
+        if (before.images.count { it.id.startsWith("catalog:") && it.cameraVerified } >= maxCameraPhotos) {
+            throw CatalogGalleryError(HttpStatus.BAD_REQUEST, "catalog_gallery_photo_limit",
+                "Remove an additional photo before adding another. A product can have up to $maxCameraPhotos additional camera photos.")
+        }
+
+        jdbc.update("""
+            insert into catalog_images (id, product_id, storage_key, public_url, source, moderation_status, created_at, updated_at, version)
+            values (:id, :productId, :storageKey, :url, 'SellerLiveCapture', 'Approved', current_timestamp, current_timestamp, 0)
+        """.trimIndent(), mapOf(
+            "id" to imageId, "productId" to product.id,
+            "storageKey" to "products/${product.id}/gallery/$imageId.jpg",
+            "url" to catalogGalleryImagePath(product.id, imageId),
+        ))
+        jdbc.update("""
+            insert into catalog_gallery_camera_payloads (image_id, captured_at, jpeg)
+            values (:id, :capturedAt, :jpeg)
+        """.trimIndent(), mapOf("id" to imageId, "capturedAt" to capturedAt.toString(), "jpeg" to jpeg))
+        val newEntry = "catalog:$imageId"
+        val entries = before.images.map { it.id }
+        val updatedEntries = if (before.coverId == null) listOf(newEntry) + entries else entries + newEntry
+        product.gallerySelection = json.writeValueAsString(CatalogGallerySelection(updatedEntries, before.coverId ?: newEntry))
+        return true
+    }
+
+    internal fun cameraPhoto(product: ProductRecord, imageId: String): ByteArray? {
+        if (current(product).images.none { it.id == "catalog:$imageId" && it.cameraVerified }) return null
+        return cameraPayload(imageId)
+    }
+
+    private fun cameraPayload(imageId: String): ByteArray? = jdbc.query(
+        "select jpeg from catalog_gallery_camera_payloads where image_id = :id",
+        mapOf("id" to imageId),
+    ) { row, _ -> row.getBytes("jpeg") }.singleOrNull()
 
     internal fun verifyRevision(product: ProductRecord, expectedRevision: Long?) {
         if (expectedRevision != null && expectedRevision != product.version) {
@@ -177,19 +233,25 @@ class CatalogGallery(
         .flatMap { ids ->
             jdbc.query(
                 """
-                select id, product_id, public_url, source
-                from catalog_images
-                where product_id in (:productIds) and moderation_status = 'Approved'
-                  and public_url like :managedPrefix
-                order by product_id, created_at, id
+                select ci.id, ci.product_id, ci.public_url, ci.source, camera.captured_at
+                from catalog_images ci
+                left join catalog_gallery_camera_payloads camera on camera.image_id = ci.id
+                where ci.product_id in (:productIds) and ci.moderation_status = 'Approved'
+                  and (ci.public_url like :managedPrefix or camera.image_id is not null)
+                order by ci.product_id, ci.created_at, ci.id
                 """.trimIndent(),
                 mapOf("productIds" to ids, "managedPrefix" to "$catalogMediaBase%"),
-            ) { row, _ -> GalleryRow(row.getString("id"), row.getString("product_id"), row.getString("public_url"), row.getString("source")) }
+            ) { row, _ ->
+                GalleryRow(row.getString("id"), row.getString("product_id"), row.getString("public_url"),
+                    row.getString("source"), row.getString("captured_at")?.let(Instant::parse))
+            }
         }
-        .filter { isManagedUrl(it.url) }
+        .filter { isManagedUrl(it.url) || it.verifiedCapture }
         .groupBy { it.productId }
 
-    private data class GalleryRow(val id: String, val productId: String, val url: String, val storedSource: String) {
+    private data class GalleryRow(val id: String, val productId: String, val url: String, val storedSource: String, val capturedAt: Instant?) {
+        val verifiedCapture = capturedAt != null && storedSource == "SellerLiveCapture" && url == catalogGalleryImagePath(productId, id)
+
         fun toImage(kind: CatalogProductKind): CatalogGalleryImage {
             val camera = storedSource == "SellerLiveCapture" || storedSource == ProductMediaSource.LiveCamera.name
             val generic = storedSource == "SupplierReference" || storedSource == ProductMediaSource.GenericCatalogReference.name
@@ -201,13 +263,16 @@ class CatalogGallery(
                     generic -> ProductMediaSource.GenericCatalogReference.name
                     else -> "SequoManaged"
                 },
-                coverEligible = if (kind == CatalogProductKind.SellerSpecific) camera else generic || storedSource == "SequoManaged",
+                cameraVerified = verifiedCapture,
+                capturedAt = capturedAt.takeIf { verifiedCapture },
+                coverEligible = verifiedCapture || if (kind == CatalogProductKind.SellerSpecific) camera else generic || storedSource == "SequoManaged",
             )
         }
     }
 
     private companion object {
         const val primaryId = "primary"
+        const val maxCameraPhotos = 10
         const val catalogMediaBase = "https://api.sequoservice.com/test-catalog/"
         val managedImageUrl = Regex("${Regex.escape(catalogMediaBase)}[A-Za-z0-9][A-Za-z0-9_.-]{0,195}\\.(?:jpg|jpeg|png|webp)")
 

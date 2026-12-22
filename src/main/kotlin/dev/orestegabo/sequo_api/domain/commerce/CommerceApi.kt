@@ -31,6 +31,8 @@ import dev.orestegabo.sequo_api.domain.catalog.validatedCustomizationSelections
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CATALOG_CAPTURE_AGE_SECONDS
 import dev.orestegabo.sequo_api.domain.catalog.MAX_PUBLIC_JPEG_BYTES
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.catalog.StoredProductMedia
+import dev.orestegabo.sequo_api.domain.catalog.catalogGalleryImagePath
 import dev.orestegabo.sequo_api.domain.catalog.catalogProductImagePath
 import dev.orestegabo.sequo_api.domain.catalog.categoryFor
 import dev.orestegabo.sequo_api.domain.catalog.validatePackageVolume
@@ -959,15 +961,16 @@ class CommerceService(
         return records.map { record ->
             val groups = menus[record.id].orEmpty()
             val gallery = galleries.getValue(record.id)
-            val coverUrl = gallery.cover?.publicUrl
+            val cover = gallery.cover
+            val coverUrl = cover?.publicUrl
             val hasPrimaryCover = record.gallerySelection == null || (coverUrl != null && coverUrl == record.imageUrl)
             val galleryUrls = gallery.images.mapNotNull { it.publicUrl }
             record.toDto(showConfiguredBargaining, sharedReferences[record.productReferenceId], issueReferences).copy(
                 customizations = if (showConfiguredBargaining) groups else groups.filter { it.active },
                 imageUrl = coverUrl,
                 imageUrls = if (galleryUrls.size == 1 && coverUrl != null) emptyList() else galleryUrls,
-                cameraVerified = hasPrimaryCover && record.cameraVerified,
-                capturedAtLabel = record.capturedAtLabel.takeIf { hasPrimaryCover },
+                cameraVerified = cover?.cameraVerified == true || (hasPrimaryCover && record.cameraVerified),
+                capturedAtLabel = cover?.capturedAt?.toString() ?: record.capturedAtLabel.takeIf { hasPrimaryCover },
             )
         }
     }
@@ -1349,6 +1352,33 @@ class CommerceService(
     }
 
     @Transactional
+    fun appendMerchantGalleryCameraPhoto(
+        merchantId: String,
+        productId: String,
+        file: MultipartFile,
+        capturedAt: Instant,
+        deviceId: String,
+        expectedRevision: Long,
+    ): CatalogProductDto {
+        val product = lockMerchantProduct(merchantId, productId)
+        validateCameraUpload(file, capturedAt, expectedRevision)
+        val imageId = UUID.nameUUIDFromBytes("gallery-camera:${product.id}\u0000$capturedAt".toByteArray()).toString()
+        var added = false
+        cameraMedia.verifyAndStore(
+            product, file.originalFilename.orEmpty(), file.contentType.orEmpty(), file.bytes,
+            capturedAt, ApiInputPolicy.requiredIdentifier(deviceId, "deviceId"),
+        ) { jpeg ->
+            added = catalogGallery.appendCamera(product, imageId, capturedAt, expectedRevision, jpeg)
+            StoredProductMedia("products/${product.id}/gallery/$imageId.jpg", catalogGalleryImagePath(product.id, imageId))
+        }
+        if (added) {
+            product.updatedAt = Instant.now()
+            products.flush()
+        }
+        return catalogDtos(listOf(product), true).single()
+    }
+
+    @Transactional
     fun uploadAdminCameraPhoto(productId: String, file: MultipartFile, capturedAt: Instant, deviceId: String): CatalogProductDto {
         val product = lockProduct(productId)
         require(product.kind == CatalogProductKind.SellerSpecific) { "This product uses generic catalog images." }
@@ -1362,11 +1392,7 @@ class CommerceService(
         deviceId: String,
         expectedRevision: Long? = null,
     ): CatalogProductDto {
-        require(file.size in 1..MAX_PUBLIC_JPEG_BYTES.toLong()) { "Camera photos must be at most 8 MiB." }
-        require(expectedRevision == null || expectedRevision >= 0) { "expectedRevision must be non-negative." }
-        if (capturedAt.isBefore(Instant.now().minusSeconds(MAX_CATALOG_CAPTURE_AGE_SECONDS))) {
-            throw CatalogCameraRejected("camera_capture_stale", "Capture a new photo before uploading.")
-        }
+        validateCameraUpload(file, capturedAt, expectedRevision)
         val previousCapture = product.cameraCaptureInstant()
         if (previousCapture != null && capturedAt.isBefore(previousCapture)) throw CatalogCameraConflict()
         val write = cameraMedia.upload(
@@ -1386,6 +1412,14 @@ class CommerceService(
         return catalogDtos(listOf(product), true).single()
     }
 
+    private fun validateCameraUpload(file: MultipartFile, capturedAt: Instant, expectedRevision: Long?) {
+        require(file.size in 1..MAX_PUBLIC_JPEG_BYTES.toLong()) { "Camera photos must be at most 8 MiB." }
+        require(expectedRevision == null || expectedRevision >= 0) { "expectedRevision must be non-negative." }
+        if (capturedAt.isBefore(Instant.now().minusSeconds(MAX_CATALOG_CAPTURE_AGE_SECONDS))) {
+            throw CatalogCameraRejected("camera_capture_stale", "Capture a new photo before uploading.")
+        }
+    }
+
     @Transactional(readOnly = true)
     fun cameraPhoto(productId: String): ByteArray? {
         val id = ApiInputPolicy.requiredIdentifier(productId, "productId")
@@ -1399,6 +1433,24 @@ class CommerceService(
         val product = products.findByIdAndMerchantId(id, merchantId) ?: return null
         return storedCatalogPhoto(product)
     }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun publicGalleryCameraPhoto(productId: String, imageId: String): ByteArray? {
+        val id = ApiInputPolicy.requiredIdentifier(productId, "productId")
+        val product = products.findByIdAndStatus(id, CatalogProductStatus.ACTIVE) ?: return null
+        if (!publication.visible(product)) return null
+        return galleryCameraPhoto(product, imageId)
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun merchantGalleryCameraPhoto(merchantId: String, productId: String, imageId: String): ByteArray? {
+        val id = ApiInputPolicy.requiredIdentifier(productId, "productId")
+        val product = products.findByIdAndMerchantId(id, merchantId) ?: return null
+        return galleryCameraPhoto(product, imageId)
+    }
+
+    private fun galleryCameraPhoto(product: ProductRecord, imageId: String): ByteArray? =
+        catalogGallery.cameraPhoto(product, ApiInputPolicy.requiredIdentifier(imageId, "imageId"))
 
     private fun storedCatalogPhoto(product: ProductRecord): ByteArray? =
         if (product.imageUrl == catalogProductImagePath(product.id) && catalogGallery.primaryVisible(product)) cameraMedia.read(product.id) else null
@@ -1737,6 +1789,10 @@ class CatalogController(private val commerce: CommerceService) {
     fun productImage(@PathVariable productId: String): ResponseEntity<ByteArray> =
         catalogImageResponse(commerce.cameraPhoto(productId))
 
+    @GetMapping("/products/{productId}/gallery/{imageId}/image", produces = [MediaType.IMAGE_JPEG_VALUE])
+    fun galleryImage(@PathVariable productId: String, @PathVariable imageId: String): ResponseEntity<ByteArray> =
+        catalogImageResponse(commerce.publicGalleryCameraPhoto(productId, imageId))
+
     @GetMapping("/products/{productId}/related")
     fun relatedProducts(
         @PathVariable productId: String,
@@ -1792,6 +1848,16 @@ class MerchantCatalogController(private val commerce: CommerceService, private v
     @GetMapping("/products/{productId}/gallery")
     fun gallery(authentication: Authentication?, @PathVariable productId: String, @RequestParam merchantId: String): ResponseEntity<Any> =
         merchantCatalogAccess(authentication, merchantId) { commerce.merchantGallery(it, productId) }
+
+    @GetMapping("/products/{productId}/gallery/{imageId}/image")
+    fun galleryImage(
+        authentication: Authentication?,
+        @PathVariable productId: String,
+        @PathVariable imageId: String,
+        @RequestParam merchantId: String,
+    ): ResponseEntity<ByteArray> = scopedMerchantCatalogResponse(authentication, merchantId) {
+        catalogImageResponse(commerce.merchantGalleryCameraPhoto(it, productId, imageId))
+    }
 
     @PutMapping("/products/{productId}/gallery")
     fun saveGallery(
@@ -1868,6 +1934,19 @@ class MerchantCatalogController(private val commerce: CommerceService, private v
         @RequestParam(required = false) expectedRevision: Long?,
     ): ResponseEntity<Any> = merchantCatalogAccess(authentication, merchantId) {
         commerce.uploadMerchantCameraPhoto(it, productId, file, capturedAt, deviceId, expectedRevision)
+    }
+
+    @PostMapping("/products/{productId}/gallery/photos/camera", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun appendGalleryCameraPhoto(
+        authentication: Authentication?,
+        @PathVariable productId: String,
+        @RequestParam merchantId: String,
+        @RequestParam file: MultipartFile,
+        @RequestParam capturedAt: Instant,
+        @RequestParam deviceId: String,
+        @RequestParam expectedRevision: Long,
+    ): ResponseEntity<Any> = merchantCatalogAccess(authentication, merchantId) {
+        commerce.appendMerchantGalleryCameraPhoto(it, productId, file, capturedAt, deviceId, expectedRevision)
     }
 
     @PostMapping("/products/{productId}/photos")

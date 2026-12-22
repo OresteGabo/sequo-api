@@ -116,6 +116,68 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
     }
 
     @Test
+    fun merchantAppendsVerifiedGalleryPhotosWithoutReplacingTheCover() {
+        val shop = shop("merchant-append-gallery")
+        val other = shop("merchant-append-gallery-other")
+        val owner = token(shop)
+        val foreign = token(other)
+        val product = sellerProduct(shop)
+        val id = product["id"].asText()
+        val capturedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(10)
+        val coverPath = "/api/catalog/products/$id/image"
+        val galleryPath = "$endpoint/$id/gallery?merchantId=$shop"
+        val first = upload(id, shop, owner, capturedAt, jpeg(28, Color.GREEN), product["revision"].asLong()).okJson()
+        val reviewedRevision = first["revision"].asLong()
+        val nextAt = capturedAt.plusNanos(1_123_456_789)
+        val nextBytes = jpeg(46, Color.BLUE)
+
+        upload(id, shop, foreign, nextAt, nextBytes, reviewedRevision, gallery = true).assertError(403)
+        upload(id, other, foreign, nextAt, nextBytes, reviewedRevision, gallery = true).assertError(400)
+        upload(id, shop, owner, nextAt, nextBytes, reviewedRevision + 1, gallery = true).assertError(409, "camera_photo_conflict")
+        val appended = upload(id, shop, owner, nextAt, nextBytes, reviewedRevision, gallery = true).okJson()
+        assertEquals(coverPath, appended["imageUrl"].asText())
+        assertEquals(reviewedRevision + 1, appended["revision"].asLong())
+        val gallery = request("GET", galleryPath, owner).okJson()
+        assertEquals("primary", gallery["coverId"].asText())
+        val second = gallery["images"].last()
+        val imageId = second["id"].asText().removePrefix("catalog:")
+        val public = second["publicUrl"].asText()
+        val preview = "$endpoint/$id/gallery/$imageId/image?merchantId=$shop"
+        assertEquals("/api/catalog/products/$id/gallery/$imageId/image", public)
+        assertEquals(listOf(coverPath, public), appended["imageUrls"].map(JsonNode::asText))
+        assertEquals("LiveCamera", second["source"].asText())
+        assertEquals(nextAt.toString(), second["capturedAt"].asText())
+        assertTrue(second["cameraVerified"].asBoolean())
+        assertTrue(second["coverEligible"].asBoolean())
+        assertFalse(second["cover"].asBoolean())
+        assertEquals(401, image(preview).statusCode())
+        assertEquals(403, image(preview, foreign).statusCode())
+        assertEquals(404, image(preview.replace("merchantId=$shop", "merchantId=$other"), foreign).statusCode())
+        assertEquals(404, image(public).statusCode())
+        val savedJpeg = image(preview, token(shop, RoleCode.MERCHANT_STAFF)).confirmedJpeg()
+        assertEquals(46, ImageIO.read(savedJpeg.inputStream()).width)
+        val replay = upload(id, shop, owner, nextAt, nextBytes, reviewedRevision, gallery = true).okJson()
+        assertEquals(appended["revision"], replay["revision"])
+        upload(id, shop, owner, nextAt, jpeg(64, Color.RED), reviewedRevision, gallery = true)
+            .assertError(409, "camera_photo_conflict")
+
+        val active = request("POST", "$endpoint/$id/activate?merchantId=$shop", owner).okJson()
+        assertContentEquals(savedJpeg, image(public).confirmedJpeg())
+        val entry = second["id"].asText()
+        val chosen = request("PUT", galleryPath, owner, """{
+            "expectedRevision":${active["revision"].asLong()},"imageIds":["$entry","primary"],"coverId":"$entry"
+        }""").okJson()
+        assertPublicPhoto(shop, id, nextAt, public)
+        assertEquals(28, ImageIO.read(image(coverPath).confirmedJpeg().inputStream()).width)
+        request("PUT", galleryPath, owner, """{
+            "expectedRevision":${chosen["revision"].asLong()},"imageIds":["primary"],"coverId":"primary"
+        }""").okJson()
+        assertEquals(404, image(public).statusCode())
+        assertEquals(404, image(preview, owner).statusCode())
+        assertPublicPhoto(shop, id, capturedAt, coverPath)
+    }
+
+    @Test
     fun merchantPreviewPublicReadbackAndRetryKeepTheLatestConfirmedCameraPhoto() {
         val shop = shop("merchant-camera-shop")
         val other = shop("merchant-camera-other")
@@ -243,10 +305,11 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
     }
 
     private fun upload(
-        id: String, shop: String, token: String?, at: Instant, jpeg: ByteArray, revision: Long? = null,
+        id: String, shop: String, token: String?, at: Instant, jpeg: ByteArray, revision: Long? = null, gallery: Boolean = false,
     ): HttpResponse<String> {
         val revisionQuery = revision?.let { "&expectedRevision=$it" }.orEmpty()
-        val path = "$endpoint/$id/photos/camera?merchantId=$shop&deviceId=fixture-camera&capturedAt=$at$revisionQuery"
+        val photoPath = if (gallery) "gallery/photos/camera" else "photos/camera"
+        val path = "$endpoint/$id/$photoPath?merchantId=$shop&deviceId=fixture-camera&capturedAt=$at$revisionQuery"
         val boundary = "sequo-camera-fixture-boundary"
         val data = "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fixture.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".toByteArray() +
             jpeg + "\r\n--$boundary--\r\n".toByteArray()
