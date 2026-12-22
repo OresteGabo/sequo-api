@@ -46,6 +46,14 @@ internal fun libraryId(value: String): String {
     return requireNotNull(parsed)
 }
 
+internal fun productLibraryDescription(input: String?, field: String): String? {
+    val normalized = input?.replace("\r\n", "\n")?.replace('\r', '\n')?.trim()?.takeIf(String::isNotBlank) ?: return null
+    requireApiInput(normalized.length <= 2_000) { "$field cannot exceed 2000 characters." }
+    requireApiInput(normalized.none { it.isISOControl() && it != '\n' } &&
+        normalized.codePoints().noneMatch { it in 0xD800..0xDFFF }) { "$field must contain valid text." }
+    return normalized
+}
+
 internal fun libraryAliases(input: List<String>): List<String> {
     requireApiInput(input.size <= 15) { "Use at most 15 aliases." }
     return input.map { ApiInputPolicy.requiredShortText(it, "alias", 120) }

@@ -145,6 +145,7 @@ class SecurityConfig(
                     .requestMatchers("/api/admin-auth/mobile/**").authenticated()
                     .requestMatchers(HttpMethod.POST,
                         "/api/admin/web/catalog/packaged-offer-links/approve", "/api/admin/web/catalog/packaged-offer-links/reverse",
+                        "/api/admin/web/catalog/packaged-item-imports/*/apply",
                     ).hasAnyRole(*RoleGroups.StaffManagers.map { it.name }.toTypedArray())
                     .requestMatchers(
                         "/api/admin/web/catalog/packaged-items", "/api/admin/web/catalog/packaged-items/**",
@@ -152,6 +153,7 @@ class SecurityConfig(
                         "/api/admin/web/catalog/packaged-brands", "/api/admin/web/catalog/packaged-brands/**",
                         "/api/admin/web/catalog/packaged-item-requests", "/api/admin/web/catalog/packaged-item-requests/**",
                         "/api/admin/web/catalog/packaged-offer-links", "/api/admin/web/catalog/packaged-offer-links/**",
+                        "/api/admin/web/catalog/packaged-item-imports/**",
                     ).hasAnyRole(*RoleGroups.AdminOnly.map { it.name }.toTypedArray())
                     .requestMatchers("/api/merchant/catalog/packaged-item-requests")
                     .hasAnyRole(RoleCode.MERCHANT_OWNER.name, RoleCode.MERCHANT_STAFF.name)

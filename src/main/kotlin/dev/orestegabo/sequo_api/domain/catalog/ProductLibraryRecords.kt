@@ -162,6 +162,8 @@ interface ProductLibraryItemRepository : JpaRepository<ProductLibraryItem, Strin
 
     fun findByBarcodeKey(barcodeKey: String): ProductLibraryItem?
     fun findByIdentityKey(identityKey: String): ProductLibraryItem?
+    fun findByBarcodeKeyIn(barcodeKeys: Collection<String>): List<ProductLibraryItem>
+    fun findByIdentityKeyIn(identityKeys: Collection<String>): List<ProductLibraryItem>
 }
 
 interface ProductLibraryImageRepository : JpaRepository<ProductLibraryImage, String> {

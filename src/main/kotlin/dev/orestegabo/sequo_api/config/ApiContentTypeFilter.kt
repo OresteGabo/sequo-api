@@ -22,7 +22,7 @@ class ApiContentTypeFilter : OncePerRequestFilter() {
         response: HttpServletResponse,
         filterChain: FilterChain,
     ) {
-        if (!request.isApiRequest() || request.method !in BODY_METHODS || request.contentLengthLong == 0L || isPhotoUpload(request)) {
+        if (!request.isApiRequest() || request.method !in BODY_METHODS || request.contentLengthLong == 0L || isMultipartUpload(request)) {
             filterChain.doFilter(request, response)
             return
         }
@@ -54,9 +54,9 @@ class ApiContentTypeFilter : OncePerRequestFilter() {
         filterChain.doFilter(BoundedJsonRequest(request, body), response)
     }
 
-    private fun isPhotoUpload(request: HttpServletRequest): Boolean =
+    private fun isMultipartUpload(request: HttpServletRequest): Boolean =
         request.method == HttpMethod.POST.name() &&
-            PHOTO_UPLOAD_PATHS.any { it.matches(request.requestURI.removePrefix(request.contextPath)) } &&
+            MULTIPART_UPLOAD_PATHS.any { it.matches(request.requestURI.removePrefix(request.contextPath)) } &&
             request.contentType?.substringBefore(';')?.trim()?.equals("multipart/form-data", ignoreCase = true) == true
 
     private fun isJson(contentType: String?): Boolean {
@@ -75,9 +75,10 @@ class ApiContentTypeFilter : OncePerRequestFilter() {
     )
 
     private companion object {
-        val PHOTO_UPLOAD_PATHS = listOf(
+        val MULTIPART_UPLOAD_PATHS = listOf(
             Regex("/api/merchant/catalog/products/[^/]+/(?:gallery/)?photos/camera"),
             Regex("/api/admin/web/catalog/packaged-items/[^/]+/images"),
+            Regex("/api/admin/web/catalog/packaged-item-imports/preview"),
             Regex("/api/admin/web/catalog/products/[^/]+/media/photos/(camera|generic)"),
             Regex("/api/merchant/storefront/profile/images/(logo|cover)"),
         )

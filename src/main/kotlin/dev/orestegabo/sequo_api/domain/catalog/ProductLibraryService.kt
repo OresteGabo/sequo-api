@@ -94,10 +94,24 @@ class ProductLibraryService internal constructor(
     @Transactional
     fun save(actor: Authentication, id: String?, request: ProductLibraryItemWrite): ProductLibraryItemDto {
         audit.administrator(actor)
+        return saveVersionedItem(actor, id, request, draftOnly = false)
+    }
+
+    @Transactional
+    internal fun saveImportedDraft(actor: Authentication, id: String?, request: ProductLibraryItemWrite): ProductLibraryItemDto {
+        audit.administrator(actor, RoleGroups.StaffManagers)
+        return saveVersionedItem(actor, id, request, draftOnly = true)
+    }
+
+    private fun saveVersionedItem(actor: Authentication, id: String?, request: ProductLibraryItemWrite,
+                                  draftOnly: Boolean): ProductLibraryItemDto {
         val current = id?.let { items.lock(libraryId(it)) ?: libraryMissing() }
         val command = audit.command(actor.name, if (current == null) "CREATE_ITEM" else "EDIT_ITEM",
-            current?.id, request.idempotencyKey, request.reason, request)
+            current?.id, request.idempotencyKey, request.reason, request, if (draftOnly) "pack-csv-import" else "")
         audit.replay(command, ProductLibraryItemDto::class.java)?.let { return it }
+        if (draftOnly && current != null && current.status != ProductLibraryStatus.DRAFT) {
+            libraryConflict("product_library_csv_draft_only", "This item is no longer a draft. CSV import only updates drafts.")
+        }
         current?.let { libraryRevision(request.expectedRevision, it.revision) }
 
         val before = current?.let(::adminProjection)
@@ -261,6 +275,9 @@ class ProductLibraryService internal constructor(
         return ProductLibraryPage(project(ids.take(limit).mapNotNull(byId::get), admin), page, limit, ids.size > limit)
     }
 
+    internal fun normalizeImportedDraft(input: ProductLibraryItemWrite): ProductLibraryItem =
+        normalizedItem("csv-preview", input)
+
     private fun normalizedItem(id: String, input: ProductLibraryItemWrite): ProductLibraryItem {
         val name = ApiInputPolicy.requiredShortText(input.name, "name", ProductLibraryNameLimit)
         requireApiInput(normalizeProductName(name).isNotBlank()) { "The product name must contain a letter or number." }
@@ -286,8 +303,8 @@ class ProductLibraryService internal constructor(
             ApiInputPolicy.optionalShortText(input.nameFr, "nameFr", ProductLibraryNameLimit), brand?.id, input.unbranded == true,
             ApiInputPolicy.optionalShortText(input.variant, "variant", 100), input.packType, quantity, input.netUnit,
             count, barcode, barcodeKey, null,
-            ApiInputPolicy.optionalLongText(input.description, "description", 2_000),
-            ApiInputPolicy.optionalLongText(input.descriptionFr, "descriptionFr", 2_000),
+            productLibraryDescription(input.description, "description"),
+            productLibraryDescription(input.descriptionFr, "descriptionFr"),
             libraryAliasText(aliases), input.grossWeightGrams, "",
         )
         item.identityKey = item.packIdentity()
