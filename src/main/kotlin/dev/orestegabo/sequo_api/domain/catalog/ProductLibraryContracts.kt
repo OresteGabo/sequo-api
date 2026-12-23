@@ -92,7 +92,7 @@ data class ProductLibraryItemWrite(
     val grossWeightGrams: Int? = null,
     val expectedRevision: Long? = null,
     val idempotencyKey: String = "",
-    val reason: String = "",
+    val reason: String? = null,
 )
 
 data class ProductLibraryChangeRequest(

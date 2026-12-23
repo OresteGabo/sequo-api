@@ -26,7 +26,7 @@ Sequo staff enter packaged items, brands, and product families individually usin
 
 A published pack can receive ordinary copy and image corrections. A change to brand, formulation, packaging, amount, or selling unit calls for a new packaged item. Retirement stops selection for new offers. Existing linked offers retain access to their metadata and approved media and follow the normal offer and shop visibility rules.
 
-Admin mutations follow server-side role checks and use revisions and retry keys. The API records brand creation automatically; editing a brand requires a change reason. Product-library publication and shop-offer publication are separate actions.
+Admin mutations follow server-side role checks and use revisions and retry keys. The API records a standard audit reason automatically for new brands and first packaged-item drafts. Staff enter a reason when correcting an existing draft, editing a published item, publishing, or retiring an item. Brand edits also require a reason. Product-library publication and shop-offer publication are separate actions.
 
 ## Seller workflow
 

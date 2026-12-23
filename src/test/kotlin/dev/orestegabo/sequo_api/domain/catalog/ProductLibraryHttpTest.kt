@@ -2,6 +2,7 @@ package dev.orestegabo.sequo_api.domain.catalog
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
 import dev.orestegabo.sequo_api.domain.auth.AuthProvider
 import dev.orestegabo.sequo_api.domain.auth.JwtService
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
@@ -128,6 +129,65 @@ class ProductLibraryHttpTest @Autowired constructor(
         assertEquals("Checked the label", jdbc.queryForObject(
             "select reason from product_library_changes where target_id = ? and action = ?",
             String::class.java, legacyBrand["id"].asText(), "CREATE_BRAND",
+        ))
+    }
+
+    @Test
+    fun firstDraftUsesAutomaticAuditReasonWithoutRelaxingCorrectionAndLifecycleAudit() {
+        val actorId = "library-draft-audit-admin"
+        val admin = token(actorId, RoleCode.ADMIN)
+        val reviewer = token("library-draft-audit-reviewer", RoleCode.STAFF_MANAGER)
+        val brand = call("POST", "/api/admin/web/catalog/packaged-brands", admin,
+            """{"name":"Draft Audit Water","idempotencyKey":"draft-audit-brand"}""").confirmedJson()
+        val create = json.readValue(pack(brand["id"].asText(), key = "draft-audit-create", barcode = null), ObjectNode::class.java)
+        create.remove("reason")
+        val item = call("POST", adminItems, admin, create.toString()).confirmedJson()
+        val id = item["id"].asText()
+        val path = "$adminItems/$id"
+        assertEquals("DRAFT", item["status"].asText())
+
+        assertEquals(item, call("POST", adminItems, admin, create.toString()).confirmedJson())
+        assertEquals(item, call("POST", adminItems, admin, create.deepCopy().putNull("reason").toString()).confirmedJson())
+        assertEquals(item, call("POST", adminItems, admin, create.deepCopy().put("reason", "  ").toString()).confirmedJson())
+        call("POST", adminItems, admin, create.deepCopy().put("netQuantity", 750).toString())
+            .assertError(409, "product_library_idempotency_conflict")
+
+        // queryForMap expects exactly one record, including after all retries.
+        val auditEntry = jdbc.queryForMap(
+            "select actor_id, reason, created_at from product_library_changes where target_id = ? and action = ?",
+            id, "CREATE_ITEM",
+        )
+        assertEquals(actorId, auditEntry["actor_id"])
+        assertEquals("Created a Product Library draft.", auditEntry["reason"])
+        assertNotNull(auditEntry["created_at"])
+
+        val revision = item["revision"].asLong()
+        val correction = create.deepCopy().put("netQuantity", 1).put("netUnit", "L")
+            .put("expectedRevision", revision).put("idempotencyKey", "draft-audit-correct")
+        call("PATCH", path, admin, correction.toString()).assertError(400, "invalid_request")
+        for (action in listOf("publish", "retire")) {
+            call("POST", "$path/$action", reviewer,
+                """{"expectedRevision":$revision,"idempotencyKey":"draft-audit-$action","reason":""}""")
+                .assertError(400, "invalid_request")
+        }
+        assertEquals(item, call("GET", path, admin).confirmedJson())
+
+        val correctionReason = "Corrected the bottle volume from 500 mL to 1 L after checking the label."
+        val corrected = call("PATCH", path, admin, correction.put("reason", correctionReason).toString()).confirmedJson()
+        assertEquals("L", corrected["netUnit"].asText())
+        assertEquals(revision + 1, corrected["revision"].asLong())
+        assertEquals(correctionReason, jdbc.queryForObject(
+            "select reason from product_library_changes where target_id = ? and action = ?",
+            String::class.java, id, "EDIT_ITEM",
+        ))
+
+        val explicit = create.deepCopy().put("netQuantity", 250).put("idempotencyKey", "draft-audit-explicit")
+            .put("reason", "Verified the smaller pack label").toString()
+        val explicitDraft = call("POST", adminItems, admin, explicit).confirmedJson()
+        assertEquals(explicitDraft, call("POST", adminItems, admin, explicit).confirmedJson())
+        assertEquals("Verified the smaller pack label", jdbc.queryForObject(
+            "select reason from product_library_changes where target_id = ? and action = ?",
+            String::class.java, explicitDraft["id"].asText(), "CREATE_ITEM",
         ))
     }
 

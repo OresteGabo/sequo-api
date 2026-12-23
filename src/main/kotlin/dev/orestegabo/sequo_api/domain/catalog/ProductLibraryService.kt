@@ -113,8 +113,11 @@ class ProductLibraryService internal constructor(
     fun save(actor: Authentication, id: String?, request: ProductLibraryItemWrite): ProductLibraryItemDto {
         audit.administrator(actor)
         val current = id?.let { items.lock(libraryId(it)) ?: libraryMissing() }
+        val body = if (current == null && request.reason.isNullOrBlank()) request.copy(reason = "") else request
+        val suppliedReason = body.reason.orEmpty()
+        val reason = if (current == null) suppliedReason.ifEmpty { "Created a Product Library draft." } else suppliedReason
         val command = audit.command(actor.name, if (current == null) "CREATE_ITEM" else "EDIT_ITEM",
-            current?.id, request.idempotencyKey, request.reason, request)
+            current?.id, request.idempotencyKey, reason, body)
         audit.replay(command, ProductLibraryItemDto::class.java)?.let { return it }
         current?.let { libraryRevision(request.expectedRevision, it.revision) }
 
