@@ -6,6 +6,7 @@ import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.commerce.CatalogCategoryRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import org.springframework.data.domain.Page
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
+import java.util.Locale
 
 data class AdminCatalogOverviewDto(
     val shopCount: Long,
@@ -56,6 +58,7 @@ data class AdminCatalogShopPage(
 @Service
 class AdminCatalogOverviewService(
     private val merchants: CommerceMerchantRepository,
+    private val categories: CatalogCategoryRepository,
     private val directory: AdminDirectorySearchService,
     private val db: NamedParameterJdbcTemplate,
 ) {
@@ -90,8 +93,11 @@ class AdminCatalogOverviewService(
     fun shops(q: String?, status: AdminCatalogShopStatus?, category: String?, page: Int, limit: Int): AdminCatalogShopPage {
         requireApiInput(page in 0..MaxCatalogPage) { "page must be between 0 and $MaxCatalogPage." }
         requireApiInput(limit in 1..100) { "limit must be between 1 and 100." }
-        val categoryKey = ApiInputPolicy.optionalIdentifier(category, "category")
-        val filters = directory.merchantSearchFilters(q).and(shopFilters(status, categoryKey))
+        val categoryKey = ApiInputPolicy.optionalIdentifier(category, "category")?.lowercase(Locale.ROOT)
+        val registeredCategories = categories.findByActiveTrueOrderBySortOrderAsc().associate { it.key.lowercase(Locale.ROOT) to it.key }
+        val search = directory.merchantSearchFilters(q)
+        if (categoryKey != null && categoryKey !in registeredCategories) return AdminCatalogShopPage(emptyList(), page, limit, false, 0)
+        val filters = search.and(shopFilters(status, categoryKey))
         val paging = PageRequest.of(page, limit, Sort.by(Sort.Order.desc("createdAt"), Sort.Order.asc("id")))
         val result = merchants.findBy<MerchantRecord, Page<MerchantRecord>>(filters) { it.page(paging) }
         val ids = result.content.map(MerchantRecord::id)
@@ -102,7 +108,7 @@ class AdminCatalogOverviewService(
             val identifiers = references[shop.id]
             AdminCatalogShopDto(
                 shop.id, shop.name, shop.status, identifiers?.publicReference, identifiers?.supportReference,
-                counts.sumOf { it.count }, counts.mapNotNull { it.category?.takeIf(String::isNotBlank) }.sorted(),
+                counts.sumOf { it.count }, counts.mapNotNull { it.category?.let(registeredCategories::get) }.sorted(),
             )
         }
         return AdminCatalogShopPage(shopRows, result.number, result.size, result.number < MaxCatalogPage && result.hasNext(), result.totalElements)
@@ -121,7 +127,7 @@ class AdminCatalogOverviewService(
                 val listing = exists.from(ProductRecord::class.java)
                 exists.select(builder.literal(1)).where(
                     builder.equal(listing.get<String>("merchantId"), shop.get<String>("id")),
-                    builder.equal(listing.get<String>("category"), it),
+                    builder.equal(builder.lower(builder.trim(listing.get<String>("category"))), it),
                     builder.notEqual(listing.get<CatalogProductStatus>("status"), CatalogProductStatus.ARCHIVED),
                 )
                 builder.exists(exists)
@@ -134,13 +140,13 @@ class AdminCatalogOverviewService(
     private fun listingCounts(ids: List<String>): Map<String, List<CategoryListingCount>> =
         db.query(
             """
-            select merchant_id, category, count(*) as listing_count
+            select merchant_id, lower(trim(category)) as category_key, count(*) as listing_count
             from products
             where merchant_id in (:ids) and status <> 'ARCHIVED'
-            group by merchant_id, category
+            group by merchant_id, lower(trim(category))
             """.trimIndent(),
             mapOf("ids" to ids),
-        ) { row, _ -> CategoryListingCount(row.getString("merchant_id"), row.getString("category"), row.getLong("listing_count")) }
+        ) { row, _ -> CategoryListingCount(row.getString("merchant_id"), row.getString("category_key"), row.getLong("listing_count")) }
             .groupBy(CategoryListingCount::merchantId)
 
     private data class ShopReferences(val publicReference: String?, val supportReference: String?)

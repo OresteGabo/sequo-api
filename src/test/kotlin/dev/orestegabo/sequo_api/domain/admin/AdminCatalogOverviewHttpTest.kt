@@ -10,6 +10,8 @@ import dev.orestegabo.sequo_api.domain.auth.UserSession
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.catalog.configureProductLibraryAcceptancePostgres
+import dev.orestegabo.sequo_api.domain.commerce.CatalogCategoryRecord
+import dev.orestegabo.sequo_api.domain.commerce.CatalogCategoryRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceProductRepository
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
@@ -41,6 +43,7 @@ import kotlin.test.assertTrue
 class AdminCatalogOverviewHttpTest @Autowired constructor(
     private val merchants: CommerceMerchantRepository,
     private val products: CommerceProductRepository,
+    private val categories: CatalogCategoryRepository,
     private val jwt: JwtService,
     private val jdbc: JdbcTemplate,
     private val references: PublicReferenceRegistry,
@@ -59,6 +62,11 @@ class AdminCatalogOverviewHttpTest @Autowired constructor(
 
     @Test
     fun aggregatesUseAllMatchingRecordsAndCategoryFiltersRunBeforePaging() {
+        for (category in listOf("food", "grocery", "electronics")) {
+            if (!categories.existsById(category)) {
+                categories.saveAndFlush(CatalogCategoryRecord(category, category, category, "#28493C", 0))
+            }
+        }
         val admin = token(RoleCode.ADMIN)
         val baseline = get("/overview", admin).ok()
         val now = Instant.parse("2026-12-01T10:00:00Z")
@@ -72,10 +80,10 @@ class AdminCatalogOverviewHttpTest @Autowired constructor(
         val removed = CatalogProductStatus.ARCHIVED
         products.saveAllAndFlush(listOf(
             offer("alpha-grocery", alpha.id, published, "grocery"),
-            offer("alpha-grocery-unavailable", alpha.id, published, "grocery", true),
-            offer("alpha-fashion", alpha.id, draft, "fashion"),
-            offer("alpha-uncategorized", alpha.id, published, null),
-            offer("alpha-archives", alpha.id, removed, "technology"),
+            offer("alpha-grocery-unavailable", alpha.id, published, " Grocery ", true),
+            offer("alpha-food", alpha.id, draft, " Food "),
+            offer("alpha-legacy-kind", alpha.id, published, "GenericSealedItem"),
+            offer("alpha-archives", alpha.id, removed, "electronics"),
             offer("beta-grocery", beta.id, draft, "grocery"),
             offer("archive-grocery", archived.id, removed, "grocery"),
             offer("unassigned-pending", null, draft, null),
@@ -99,7 +107,7 @@ class AdminCatalogOverviewHttpTest @Autowired constructor(
         val firstRow = first.path("items").single()
         assertEquals(alpha.id, firstRow.path("id").asText())
         assertEquals(4, firstRow.path("listingCount").asInt())
-        assertEquals(listOf("fashion", "grocery"), firstRow.path("categories").map(JsonNode::asText))
+        assertEquals(listOf("food", "grocery"), firstRow.path("categories").map(JsonNode::asText))
         assertTrue(firstRow.path("supportReference").isNull)
         assertTrue(firstRow.path("publicReference").isNull)
         val second = get("$grocery&page=1", admin).ok()
@@ -119,7 +127,15 @@ class AdminCatalogOverviewHttpTest @Autowired constructor(
         val emptyShop = active.path("items").single { it.path("id").asText() == empty.id }
         assertEquals(0, emptyShop.path("listingCount").asInt())
         assertTrue(emptyShop.path("categories").isEmpty)
-        assertEquals(0, get("$query&category=technology", admin).ok().path("total").asInt())
+        assertEquals(0, get("$query&category=electronics", admin).ok().path("total").asInt())
+        assertEquals(0, get("$query&category=GenericSealedItem", admin).ok().path("total").asInt())
+        for (food in listOf("food", " FOOD ")) {
+            val foodPage = get("$query&category=${encode(food)}", admin).ok()
+            assertEquals(1, foodPage.path("total").asInt())
+            assertEquals(alpha.id, foodPage.path("items").single().path("id").asText())
+        }
+        assertEquals(" Food ", products.findById("overview-alpha-food").orElseThrow().category)
+        assertEquals("GenericSealedItem", products.findById("overview-alpha-legacy-kind").orElseThrow().category)
         assertEquals(0, jdbc.queryForObject(
             "select count(*) from merchant_support_references where merchant_id = ?", Int::class.java, alpha.id,
         ))
