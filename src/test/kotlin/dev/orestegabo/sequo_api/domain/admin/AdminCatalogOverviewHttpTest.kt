@@ -9,6 +9,8 @@ import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.UserSession
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.catalog.ProductReferenceRecord
+import dev.orestegabo.sequo_api.domain.catalog.ProductReferenceRepository
 import dev.orestegabo.sequo_api.domain.catalog.configureProductLibraryAcceptancePostgres
 import dev.orestegabo.sequo_api.domain.commerce.CatalogCategoryRecord
 import dev.orestegabo.sequo_api.domain.commerce.CatalogCategoryRepository
@@ -24,12 +26,16 @@ import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Instant
+import java.util.UUID
+import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -44,6 +50,7 @@ class AdminCatalogOverviewHttpTest @Autowired constructor(
     private val merchants: CommerceMerchantRepository,
     private val products: CommerceProductRepository,
     private val categories: CatalogCategoryRepository,
+    private val families: ProductReferenceRepository,
     private val jwt: JwtService,
     private val jdbc: JdbcTemplate,
     private val references: PublicReferenceRegistry,
@@ -172,6 +179,75 @@ class AdminCatalogOverviewHttpTest @Autowired constructor(
         for (badQuery in listOf("?status=UNKNOWN", "?limit=101", "?page=-1")) {
             assertEquals(400, get("/shops$badQuery", admin).statusCode())
         }
+    }
+
+    @Test
+    fun listingSearchKeepsVerifiedPackCodesAndDescriptionMatchesInScope() {
+        val admin = token(RoleCode.ADMIN)
+        if (!categories.existsById("grocery")) categories.saveAndFlush(CatalogCategoryRecord("grocery", "Grocery", "Groceries", "#28493C", 0))
+        if (!families.existsById("ref-water")) families.saveAndFlush(ProductReferenceRecord("ref-water", "Eau", "grocery", "water"))
+        val shop = merchants.saveAndFlush(MerchantRecord("catalog-search-pack", name = "Catalog fixture exact"))
+        val other = merchants.saveAndFlush(MerchantRecord("catalog-search-outside", name = "Catalog fixture outside"))
+        val barcode = "012345678905"
+        val single = seedPack(barcode, "00012345678905", 1, "Mineral from Example Valley", "Eau du Val Exemple")
+        val case = seedPack("10012345678902", "10012345678902", 12, "Case of twelve", "Caisse de douze")
+        val active = CatalogProductStatus.ACTIVE
+        val inactive = CatalogProductStatus.INACTIVE
+        val archived = CatalogProductStatus.ARCHIVED
+        products.saveAllAndFlush(listOf(
+            ProductRecord("find-single-active", shop.id, name = "Single", detail = "Former package description",
+                status = active, category = "grocery", productReferenceId = "ref-water", productLibraryItemId = single),
+            ProductRecord("find-single-inactive", other.id, name = "Single elsewhere", status = inactive,
+                category = "grocery", productReferenceId = "ref-water", productLibraryItemId = single),
+            ProductRecord("find-single-archived", shop.id, name = "Archived single", status = archived,
+                category = "grocery", productReferenceId = "ref-water", productLibraryItemId = single),
+            ProductRecord("find-case", shop.id, name = "Case ($barcode)", status = active,
+                category = "grocery", productReferenceId = "ref-water", productLibraryItemId = case),
+            ProductRecord("find-unassigned-legacy", name = "Legacy unassigned", status = active,
+                detail = "Older listing note %_ alpha. Printed text: $barcode and 036000291452.",
+                category = "grocery", productReferenceId = "ref-water"),
+            ProductRecord("find-name-decoy", shop.id, name = "Legacy decoy", status = active,
+                detail = "Older listing note AB alpha.", category = "grocery", productReferenceId = "ref-water"),
+        ))
+
+        fun ids(query: String, filters: String = ""): List<String> =
+            get("/listings?q=${encode(query)}$filters", admin).ok().path("items").map { it.path("id").asText() }
+
+        assertEquals(listOf("find-single-active"), ids(barcode))
+        assertEquals(listOf("find-single-active"), ids("00012345678905", "&merchantId=${shop.id}"))
+        assertEquals(listOf("find-single-inactive"), ids(barcode, "&merchantId=${other.id}&includeInactive=true"))
+        assertTrue(ids(barcode, "&merchantId=${other.id}").isEmpty())
+        assertTrue(ids(barcode, "&unassigned=true").isEmpty())
+        assertEquals(listOf("find-single-archived", "find-single-active"),
+            ids(barcode, "&merchantId=${shop.id}&includeArchived=true"))
+        assertEquals(listOf("find-case"), ids("10012345678902"))
+        assertTrue(ids("036000291452").isEmpty())
+
+        assertEquals(listOf("find-single-active"), ids("mineral from example valley"))
+        assertEquals(listOf("find-single-active"), ids("eau du val exemple", "&merchantId=${shop.id}"))
+        assertTrue(ids("former package description").isEmpty())
+        assertEquals(listOf("find-unassigned-legacy"), ids("older listing note %_ alpha", "&unassigned=true"))
+        assertTrue(ids("older listing note %_ alpha", "&merchantId=${shop.id}").isEmpty())
+    }
+
+    private fun seedPack(barcode: String, barcodeKey: String, packCount: Int, description: String, descriptionFr: String): String {
+        val id = UUID.randomUUID().toString()
+        val photoId = UUID.randomUUID().toString()
+        jdbc.update("""
+            insert into product_library_items
+            (id, family_id, category, subcategory, name, unbranded, pack_type, net_quantity, net_unit, pack_count,
+             barcode, barcode_key, description, description_fr, aliases, search_text, cover_image_id, status, revision)
+            values (?, 'ref-water', 'grocery', 'beverages', 'Catalogue fixture water', true, 'BOTTLE', 500, 'ML', ?,
+                    ?, ?, ?, ?, '', 'catalogue fixture water', ?, 'PUBLISHED', 1)
+        """.trimIndent(), id, packCount, barcode, barcodeKey, description, descriptionFr, photoId)
+        val jpeg = ByteArrayOutputStream().also {
+            ImageIO.write(BufferedImage(6, 6, BufferedImage.TYPE_INT_RGB), "jpeg", it)
+        }.toByteArray()
+        jdbc.update("""
+            insert into product_library_images (id, item_id, status, position, source, created_at, jpeg)
+            values (?, ?, 'APPROVED', 0, 'Fixture cover', current_timestamp, ?)
+        """.trimIndent(), photoId, id, jpeg)
+        return id
     }
 
     private fun offer(id: String, merchant: String?, status: CatalogProductStatus, category: String?, outOfStock: Boolean = false) =

@@ -4,10 +4,18 @@ import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
+import dev.orestegabo.sequo_api.domain.catalog.ProductLibraryItem
+import dev.orestegabo.sequo_api.domain.catalog.ProductLibraryService
+import dev.orestegabo.sequo_api.domain.catalog.ProductLibraryStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.catalog.validGtin
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceProductRepository
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
+import jakarta.persistence.criteria.CriteriaBuilder
+import jakarta.persistence.criteria.CriteriaQuery
+import jakarta.persistence.criteria.Predicate
+import jakarta.persistence.criteria.Root
 import org.springframework.data.domain.PageRequest
 import org.springframework.data.domain.Slice
 import org.springframework.data.domain.Sort
@@ -16,6 +24,7 @@ import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestMapping
@@ -42,8 +51,9 @@ class AdminCatalogListingsService(
     private val products: CommerceProductRepository,
     private val merchants: CommerceMerchantRepository,
     private val references: PublicReferenceRegistry,
+    private val library: ProductLibraryService,
 ) {
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun listings(
         q: String?, merchantId: String?, unassigned: Boolean, includeArchived: Boolean, includeInactive: Boolean, page: Int, limit: Int,
     ): AdminDirectoryPage<AdminCatalogListingDto> {
@@ -55,8 +65,10 @@ class AdminCatalogListingsService(
         requireApiInput(limit in 1..100) { "limit must be between 1 and 100." }
 
         val referencedId = query?.let { references.resolve(PublicReferenceKind.PRODUCT, it) }
-        val nameTerm = query?.lowercase()?.replace("!", "!!")?.replace("%", "!%")?.replace("_", "!_")
-        val filters = Specification<ProductRecord> { root, _, builder ->
+        val barcode = query?.takeIf { referencedId == null && it.validGtin() }
+        val barcodeItem = barcode?.let { library.lookupBarcode(it).item?.id }
+        val pattern = query?.lowercase()?.replace("!", "!!")?.replace("%", "!%")?.replace("_", "!_")?.let { "%$it%" }
+        val filters = Specification<ProductRecord> { root, criteria, builder ->
             val merchantField = root.get<String>("merchantId")
             val merchantMatch = when {
                 merchant != null -> builder.equal(merchantField, merchant)
@@ -71,9 +83,12 @@ class AdminCatalogListingsService(
             }
             val searchMatch = when {
                 referencedId != null -> builder.equal(root.get<String>("id"), referencedId)
-                nameTerm != null -> builder.or(
-                    builder.like(builder.lower(root.get("name")), "%$nameTerm%", '!'),
+                barcode != null -> barcodeItem?.let { builder.equal(root.get<String>("productLibraryItemId"), it) }
+                    ?: builder.disjunction()
+                pattern != null -> builder.or(
+                    builder.like(builder.lower(root.get("name")), pattern, '!'),
                     builder.equal(root.get<String>("id"), query),
+                    descriptionMatch(root, requireNotNull(criteria), builder, pattern),
                 )
                 else -> null
             }
@@ -98,6 +113,30 @@ class AdminCatalogListingsService(
                 outOfStock = product.outOfStock,
             )
         }, result.number, result.size, result.number < MaxCatalogPage && result.hasNext())
+    }
+
+    private fun descriptionMatch(
+        product: Root<ProductRecord>, criteria: CriteriaQuery<*>, builder: CriteriaBuilder, pattern: String,
+    ): Predicate {
+        val libraryItem = product.get<String>("productLibraryItemId")
+        val reviewedLink = product.get<String>("reviewedProductLibraryLinkId")
+        val shared = criteria.subquery(Int::class.javaObjectType)
+        val item = shared.from(ProductLibraryItem::class.java)
+        shared.select(builder.literal(1)).where(
+            builder.equal(item.get<String>("id"), libraryItem),
+            builder.notEqual(item.get<ProductLibraryStatus>("status"), ProductLibraryStatus.DRAFT),
+            builder.or(
+                builder.like(builder.lower(item.get("description")), pattern, '!'),
+                builder.like(builder.lower(item.get("descriptionFr")), pattern, '!'),
+            ),
+        )
+        return builder.or(
+            builder.and(builder.isNull(reviewedLink), builder.exists(shared)),
+            builder.and(
+                builder.or(builder.isNull(libraryItem), builder.isNotNull(reviewedLink)),
+                builder.like(builder.lower(product.get("detail")), pattern, '!'),
+            ),
+        )
     }
 }
 
