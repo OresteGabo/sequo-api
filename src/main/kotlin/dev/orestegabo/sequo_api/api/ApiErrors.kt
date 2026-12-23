@@ -89,6 +89,11 @@ class ApiExceptionHandler {
     fun productLibrary(error: ProductLibraryProblem): ResponseEntity<ApiErrorResponse> =
         errorResponse(error.status, error.code, requireNotNull(error.message))
 
+    @ExceptionHandler(dev.orestegabo.sequo_api.domain.commerce.MerchantCatalogCreateConflict::class)
+    fun catalogCreateConflict(): ResponseEntity<ApiErrorResponse> =
+        errorResponse(HttpStatus.CONFLICT, "catalog_create_conflict",
+            "This catalog create was already used for a different product state.")
+
     @ExceptionHandler(CatalogCameraRejected::class)
     fun cameraRejected(error: CatalogCameraRejected): ResponseEntity<ApiErrorResponse> =
         errorResponse(HttpStatus.BAD_REQUEST, error.code, requireNotNull(error.message))

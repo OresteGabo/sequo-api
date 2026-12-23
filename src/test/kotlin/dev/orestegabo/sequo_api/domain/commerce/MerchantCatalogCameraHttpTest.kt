@@ -21,6 +21,8 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -43,6 +45,7 @@ private const val approvedStandardImage = "https://cdn.sequo.example/catalog/sta
 )
 class MerchantCatalogCameraHttpTest @Autowired constructor(
     private val merchants: CommerceMerchantRepository,
+    private val storefronts: MerchantStorefrontRepository,
     private val jwt: JwtService,
     private val jdbc: JdbcTemplate,
     private val categories: CatalogCategoryRepository,
@@ -149,25 +152,7 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
         val shopB = shop("packaged-offer-shop-b")
         val ownerA = token(shopA)
         val ownerB = token(shopB)
-        val libraryId = UUID.randomUUID().toString()
-        val mediaId = UUID.randomUUID().toString()
-        val cover = jpeg(28, Color.GREEN)
-        jdbc.update(
-            """
-            insert into product_library_items
-            (id, family_id, category, subcategory, name, unbranded, pack_type, net_quantity, net_unit,
-             pack_count, description, aliases, search_text, cover_image_id, status, revision)
-            values (?, 'ref-water', 'grocery', 'beverages', 'Fixture still water', true, 'BOTTLE', 500, 'ML',
-                    1, 'Sealed bottle', '', 'fixture still water', ?, 'PUBLISHED', 0)
-            """.trimIndent(),
-            libraryId, mediaId,
-        )
-        jdbc.update(
-            """
-            insert into product_library_images (id, item_id, status, position, source, created_at, jpeg)
-            values (?, ?, 'APPROVED', 0, 'Fixture cover', current_timestamp, ?)
-            """.trimIndent(), mediaId, libraryId, cover,
-        )
+        val (libraryId, mediaId, cover) = seedLibraryPack()
 
         val offerARequest = """{
             "merchantId":"$shopA","name":"Draft title","status":"ACTIVE","basePriceCfa":300,
@@ -220,6 +205,101 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
         val newShop = shop("packaged-offer-shop-c")
         request("POST", endpoint, token(newShop), offerARequest.replace(shopA, newShop))
             .assertError(409, "catalog_library_item_unavailable")
+    }
+
+    @Test
+    fun adminAssistsAnExactShopOfferAndTheSellerCanPublishIt() {
+        seedLibraryTaxonomy()
+        val shop = shop("support-library-shop")
+        val differentShop = shop("support-library-different-shop")
+        val owner = token(shop)
+        val admin = token(shop, RoleCode.ADMIN)
+        val support = "/api/admin/web/merchants/$shop/catalog/offers"
+        val (item, imageId, cover) = seedLibraryPack()
+        val body = """{
+            "productLibraryItemId":"$item","basePriceCfa":300,"outOfStock":true,"idempotencyKey":"support-pack-one"
+        }"""
+
+        request("POST", support, body = body).assertError(401)
+        request("POST", support, owner, body).assertError(403)
+        request("POST", support, token(shop, RoleCode.SUPPORT_AGENT), body).assertError(403)
+        request("POST", support, admin, body.replaceFirst("{", """{"merchantId":"$differentShop",""")).assertError(400)
+        request("POST", support, admin, body.replaceFirst("{", """{"status":"ACTIVE",""")).assertError(400)
+        request("POST", support, admin, body.replace(":300", ":0")).assertError(400, "invalid_request")
+        request("POST", support, admin, body.replace(":300", ":300.5")).assertError(400)
+
+        val attempts = List(2) { CompletableFuture.supplyAsync { request("POST", support, admin, body).okJson() } }
+        val (offer, replay) = attempts.map { it.get(30, TimeUnit.SECONDS) }
+        assertEquals(offer, replay)
+        val id = offer["id"].asText()
+        val imagePath = offer["imageUrl"].asText()
+        assertEquals(shop, offer["merchantId"].asText())
+        assertEquals("INACTIVE", offer["status"].asText())
+        assertEquals("GenericSealedItem", offer["kind"].asText())
+        assertEquals(item, offer["productLibraryItemId"].asText())
+        assertEquals(300, offer["priceCfa"].asInt())
+        assertEquals(590, offer["unitDeliveryWeightGrams"].asInt())
+        assertTrue(offer["outOfStock"].asBoolean())
+        assertFalse(offer["cameraVerified"].asBoolean())
+        assertEquals("/api/catalog/products/$id/gallery/$imageId/image", imagePath)
+        assertEquals(404, image(imagePath).statusCode())
+        assertEquals(404, request("GET", "/api/catalog/products/$id").statusCode())
+        assertTrue(request("GET", "/api/catalog/packaged-items/$item/offers").okJson()["offers"].isEmpty)
+        assertTrue(request("GET", "$endpoint?merchantId=$differentShop", token(differentShop)).okJson().isEmpty)
+        assertEquals(offer, ownProduct(shop, id))
+        assertContentEquals(cover, image("$endpoint/$id/gallery/$imageId/image?merchantId=$shop", owner).confirmedJpeg())
+
+        val audit = jdbc.queryForList(
+            "select actor_id, after_state from product_library_changes where target_id = ? and action = 'CREATE_ASSISTED_OFFER'", item,
+        ).single()
+        assertEquals("actor-$shop-ADMIN", audit["actor_id"])
+        val recorded = json.readTree(audit["after_state"] as String)
+        assertEquals(shop, recorded["merchantId"].asText())
+        assertEquals(id, recorded["id"].asText())
+        request("POST", support, admin, body.replace(":300", ":325")).assertError(409, "catalog_create_conflict")
+        request("POST", support, admin, body.replace("support-pack-one", "support-pack-duplicate"))
+            .assertError(409, "catalog_library_offer_already_linked")
+
+        val repriced = request("PATCH", "$endpoint/$id?merchantId=$shop", owner,
+            """{"basePriceCfa":325,"outOfStock":false,"expectedRevision":${offer["revision"].asLong()}}""").okJson()
+        assertEquals("INACTIVE", repriced["status"].asText())
+        val active = request("POST", "$endpoint/$id/activate?merchantId=$shop&expectedRevision=${repriced["revision"].asLong()}",
+            owner).okJson()
+        assertEquals("ACTIVE", active["status"].asText())
+        assertEquals(325, active["priceCfa"].asInt())
+        assertContentEquals(cover, image(imagePath).confirmedJpeg())
+        assertEquals(offer, request("POST", support, admin, body).okJson())
+        assertEquals(active, ownProduct(shop, id))
+    }
+
+    @Test
+    fun merchantAssistanceRequiresAnEligibleShopAndAPublishedPackWithACover() {
+        seedLibraryTaxonomy()
+        val shop = shop("eligible-support-shop")
+        val hidden = shop("hidden-support-shop")
+        storefronts.saveAndFlush(MerchantStorefrontRecord(hidden, active = false))
+        val inactive = merchants.saveAndFlush(MerchantRecord(id = "inactive-support-shop", name = "Fixture shop", status = "INACTIVE")).id
+        val suspended = merchants.saveAndFlush(MerchantRecord(
+            id = "suspended-support-shop", name = "Fixture shop", moderationSuspendedUntil = Instant.now().plusSeconds(600),
+        )).id
+        val admin = token(shop, RoleCode.STAFF_MANAGER)
+        val (published) = seedLibraryPack()
+        val (draft) = seedLibraryPack(status = "DRAFT")
+        val (retired) = seedLibraryPack(status = "RETIRED")
+        val (withoutApprovedCover) = seedLibraryPack(approved = false)
+
+        fun create(targetShop: String, item: String) = request("POST", "/api/admin/web/merchants/$targetShop/catalog/offers",
+            admin, """{"productLibraryItemId":"$item","basePriceCfa":350,"idempotencyKey":"support-eligible-key"}""")
+
+        create("missing-support-shop", published).assertError(404, "catalog_support_merchant_not_found")
+        for (blockedShop in listOf(hidden, inactive, suspended)) {
+            create(blockedShop, published).assertError(409, "catalog_support_merchant_unavailable")
+        }
+        for (unavailablePack in listOf(draft, retired, withoutApprovedCover)) {
+            create(shop, unavailablePack).assertError(409, "catalog_library_item_unavailable")
+        }
+        assertTrue(request("GET", "$endpoint?merchantId=$shop", token(shop)).okJson().isEmpty)
+        assertFalse(create(shop, published).okJson().path("outOfStock").asBoolean())
     }
 
     @Test
@@ -389,6 +469,29 @@ class MerchantCatalogCameraHttpTest @Autowired constructor(
         if (!productReferences.existsById("ref-water")) {
             productReferences.saveAndFlush(ProductReferenceRecord("ref-water", "Eau", "grocery", "water"))
         }
+    }
+
+    private data class LibraryPackFixture(val id: String, val mediaId: String, val jpeg: ByteArray)
+
+    private fun seedLibraryPack(status: String = "PUBLISHED", approved: Boolean = true): LibraryPackFixture {
+        val item = LibraryPackFixture(UUID.randomUUID().toString(), UUID.randomUUID().toString(), jpeg(28, Color.GREEN))
+        jdbc.update(
+            """
+            insert into product_library_items
+            (id, family_id, category, subcategory, name, unbranded, pack_type, net_quantity, net_unit,
+             pack_count, description, aliases, search_text, gross_weight_grams, cover_image_id, status, revision)
+            values (?, 'ref-water', 'grocery', 'beverages', 'Fixture still water', true, 'BOTTLE', 500, 'ML',
+                    1, 'Sealed bottle', '', 'fixture still water', 590, ?, ?, 0)
+            """.trimIndent(),
+            item.id, item.mediaId, status,
+        )
+        jdbc.update(
+            """
+            insert into product_library_images (id, item_id, status, position, source, created_at, jpeg)
+            values (?, ?, ?, 0, 'Fixture cover', current_timestamp, ?)
+            """.trimIndent(), item.mediaId, item.id, if (approved) "APPROVED" else "PENDING", item.jpeg,
+        )
+        return item
     }
 
     private fun shop(id: String): String = merchants.save(MerchantRecord(id = id, name = "Fixture shop")).id

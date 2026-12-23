@@ -95,6 +95,7 @@ class SecurityConfig(
             paths.matcher("/api/rider/missions/**"),
             paths.matcher("/api/notifications/inbox/**"),
             paths.matcher("/api/admin/web/notifications/**"),
+            paths.matcher(HttpMethod.POST, "/api/admin/web/merchants/{merchantId}/catalog/offers"),
             paths.matcher("/api/notifications/devices/**"),
             paths.matcher("/api/notifications/preferences/**"),
         )
@@ -148,6 +149,7 @@ class SecurityConfig(
                         "/api/admin/web/catalog/packaged-item-imports/*/apply",
                     ).hasAnyRole(*RoleGroups.StaffManagers.map { it.name }.toTypedArray())
                     .requestMatchers(
+                        "/api/admin/web/merchants/*/catalog/offers",
                         "/api/admin/web/catalog/packaged-items", "/api/admin/web/catalog/packaged-items/**",
                         "/api/admin/web/catalog/packaged-families",
                         "/api/admin/web/catalog/packaged-brands", "/api/admin/web/catalog/packaged-brands/**",

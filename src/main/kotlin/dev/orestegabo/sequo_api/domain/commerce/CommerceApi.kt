@@ -34,6 +34,7 @@ import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.catalog.PackagedItemOfferDto
 import dev.orestegabo.sequo_api.domain.catalog.PackagedItemOffersDto
 import dev.orestegabo.sequo_api.domain.catalog.ProductLibraryItemDto
+import dev.orestegabo.sequo_api.domain.catalog.ProductLibraryProblem
 import dev.orestegabo.sequo_api.domain.catalog.ProductLibraryService
 import dev.orestegabo.sequo_api.domain.catalog.StoredProductMedia
 import dev.orestegabo.sequo_api.domain.catalog.catalogGalleryImagePath
@@ -1330,7 +1331,29 @@ class CommerceService(
         updateProduct(productId, PatchCatalogProductRequest(status = CatalogProductStatus.ARCHIVED))
 
     @Transactional
-    fun createMerchantProduct(merchantId: String, request: ManageCatalogProductRequest): CatalogProductDto {
+    fun createMerchantProduct(merchantId: String, request: ManageCatalogProductRequest): CatalogProductDto =
+        createScopedMerchantProduct(merchantId, request)
+
+    @Transactional
+    internal fun createAdminAssistedLibraryOffer(
+        merchantId: String, itemId: String, priceCfa: Int, outOfStock: Boolean, idempotencyKey: String,
+    ): CatalogProductDto = createScopedMerchantProduct(
+        merchantId,
+        ManageCatalogProductRequest(
+            name = itemId, // The selected library item supplies the stored display name.
+            kind = CatalogProductKind.GenericSealedItem,
+            status = CatalogProductStatus.INACTIVE,
+            basePriceCfa = priceCfa,
+            productLibraryItemId = itemId,
+            outOfStock = outOfStock,
+            idempotencyKey = idempotencyKey,
+        ),
+        requiresEligibleShop = true,
+    )
+
+    private fun createScopedMerchantProduct(
+        merchantId: String, request: ManageCatalogProductRequest, requiresEligibleShop: Boolean = false,
+    ): CatalogProductDto {
         val safeMerchantId = ApiInputPolicy.requiredIdentifier(merchantId, "merchantId")
         require(request.merchantId == null || request.merchantId == safeMerchantId) {
             "merchantId must match the authenticated merchant scope."
@@ -1338,12 +1361,20 @@ class CommerceService(
         val scopedRequest = request.copy(merchantId = safeMerchantId, cameraVerified = null, capturedAtLabel = null)
         val photoRequired = (request.kind ?: CatalogProductKind.SellerSpecific) == CatalogProductKind.SellerSpecific
         val key = request.idempotencyKey?.let { ApiInputPolicy.requiredIdempotencyKey(it) }
-        requireNotNull(merchants.lockForCatalogCreate(safeMerchantId)) { "merchantId does not reference an existing merchant." }
+        val shop = merchants.lockForCatalogCreate(safeMerchantId)
+        if (requiresEligibleShop && shop == null) {
+            throw ProductLibraryProblem(HttpStatus.NOT_FOUND, "catalog_support_merchant_not_found", "This shop was not found.")
+        }
+        requireNotNull(shop) { "merchantId does not reference an existing merchant." }
+        val eligible = publication.visibleShops(listOf(safeMerchantId)).isNotEmpty()
+        if (requiresEligibleShop && !eligible) {
+            libraryConflict("catalog_support_merchant_unavailable", "This shop must be active and publicly visible to create an assisted offer.")
+        }
         val productId = if (key == null) UUID.randomUUID().toString()
             else UUID.nameUUIDFromBytes("merchant-catalog:$safeMerchantId\u0000$key".toByteArray()).toString()
         return saveNewProduct(
             scopedRequest, productId, photoRequired,
-            merchantCanPublish = publication.visibleShops(listOf(safeMerchantId)).isNotEmpty(),
+            merchantCanPublish = eligible,
             merchantWrite = true,
         )
     }
@@ -1963,7 +1994,7 @@ class CatalogController(private val commerce: CommerceService) {
         adminCatalogAccess(authentication) { commerce.archiveProduct(productId) }
 }
 
-private class MerchantCatalogCreateConflict : RuntimeException()
+internal class MerchantCatalogCreateConflict : RuntimeException()
 
 internal class MerchantCatalogStaleProduct : RuntimeException()
 
@@ -2017,12 +2048,6 @@ class MerchantCatalogController(private val commerce: CommerceService, private v
         @RequestParam merchantId: String,
         @RequestBody request: SaveCatalogGalleryRequest,
     ): ResponseEntity<Any> = merchantCatalogAccess(authentication, merchantId) { commerce.saveMerchantGallery(it, productId, request) }
-
-    @ExceptionHandler(MerchantCatalogCreateConflict::class)
-    fun createConflict(): ResponseEntity<ApiErrorResponse> =
-        ResponseEntity.status(HttpStatus.CONFLICT).body(
-            ApiErrorResponse("catalog_create_conflict", "This catalog create was already used for a different product state.")
-        )
 
     @PostMapping("/products")
     fun createProduct(authentication: Authentication?, @RequestBody request: ManageCatalogProductRequest): ResponseEntity<Any> =
