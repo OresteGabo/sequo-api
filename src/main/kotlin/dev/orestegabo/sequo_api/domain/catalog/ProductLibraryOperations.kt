@@ -38,8 +38,11 @@ class ProductLibraryOperations internal constructor(
     fun saveBrand(actor: Authentication, id: String?, input: ProductLibraryBrandWrite): ProductLibraryBrandDto {
         audit.administrator(actor)
         val current = id?.let { brands.lock(libraryId(it)) ?: libraryMissing() }
+        val body = if (current == null && input.reason.isNullOrBlank()) input.copy(reason = "") else input
+        val suppliedReason = body.reason.orEmpty()
+        val reason = if (current == null) suppliedReason.ifEmpty { "Created a Product Library brand." } else suppliedReason
         val command = audit.command(actor.name, if (current == null) "CREATE_BRAND" else "EDIT_BRAND",
-            current?.id, input.idempotencyKey, input.reason, input)
+            current?.id, input.idempotencyKey, reason, body)
         audit.replay(command, ProductLibraryBrandDto::class.java)?.let { return it }
         current?.let { libraryRevision(input.expectedRevision, it.revision) }
 

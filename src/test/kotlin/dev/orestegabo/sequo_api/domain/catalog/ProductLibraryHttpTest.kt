@@ -26,6 +26,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
@@ -85,6 +86,49 @@ class ProductLibraryHttpTest @Autowired constructor(
         )
         assertEquals(404, apply.statusCode(), apply.body())
         assertEquals(countsBefore, tables.map { table -> jdbc.queryForObject("select count(*) from $table", Long::class.java) })
+    }
+
+    @Test
+    fun brandCreationUsesAutomaticAuditReasonWithoutRelaxingEditAudit() {
+        val actorId = "library-brand-manual-entry-admin"
+        val admin = token(actorId, RoleCode.ADMIN)
+        val brands = "/api/admin/web/catalog/packaged-brands"
+        val create = """{"name":"Manual Source","idempotencyKey":"manual-brand-create"}"""
+        val brand = call("POST", brands, admin, create).confirmedJson()
+        val brandId = brand["id"].asText()
+        val brandPath = "$brands/$brandId"
+
+        assertEquals(brand, call("POST", brands, admin, create).confirmedJson())
+        val blankReason = create.dropLast(1) + ",\"reason\":\"   \"}"
+        assertEquals(brand, call("POST", brands, admin, blankReason).confirmedJson())
+        call("POST", brands, admin, create.replace("Manual Source", "Another Source"))
+            .assertError(409, "product_library_idempotency_conflict")
+
+        val created = jdbc.queryForMap(
+            "select actor_id, reason, created_at from product_library_changes where target_id = ? and action = ?",
+            brandId, "CREATE_BRAND",
+        )
+        assertEquals(actorId, created["actor_id"])
+        assertEquals("Created a Product Library brand.", created["reason"])
+        assertNotNull(created["created_at"])
+
+        val edit = """{"name":"Manual Source Corrected","expectedRevision":${brand["revision"].asLong()},"idempotencyKey":"manual-brand-edit"}"""
+        call("PATCH", brandPath, admin, edit).assertError(400, "invalid_request")
+        val edited = call("PATCH", brandPath, admin, edit.dropLast(1) + ",\"reason\":\"Corrected the printed name\"}")
+            .confirmedJson()
+        assertEquals("Manual Source Corrected", edited["name"].asText())
+        assertEquals("Corrected the printed name", jdbc.queryForObject(
+            "select reason from product_library_changes where target_id = ? and action = ?",
+            String::class.java, brandId, "EDIT_BRAND",
+        ))
+
+        val legacyCreate = """{"name":"Legacy Manual Source","idempotencyKey":"legacy-brand-create","reason":"Checked the label"}"""
+        val legacyBrand = call("POST", brands, admin, legacyCreate).confirmedJson()
+        assertEquals(legacyBrand, call("POST", brands, admin, legacyCreate).confirmedJson())
+        assertEquals("Checked the label", jdbc.queryForObject(
+            "select reason from product_library_changes where target_id = ? and action = ?",
+            String::class.java, legacyBrand["id"].asText(), "CREATE_BRAND",
+        ))
     }
 
     @Test

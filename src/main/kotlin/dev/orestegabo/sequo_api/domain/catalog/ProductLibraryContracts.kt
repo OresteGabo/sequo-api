@@ -110,7 +110,7 @@ data class ProductLibraryBrandWrite(
     val aliases: List<String>? = null,
     val expectedRevision: Long? = null,
     val idempotencyKey: String = "",
-    val reason: String = "",
+    val reason: String? = null,
 )
 
 data class PackRequestWrite(
