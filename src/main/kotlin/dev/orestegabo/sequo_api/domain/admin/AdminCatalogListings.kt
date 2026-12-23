@@ -35,7 +35,7 @@ data class AdminCatalogListingDto(
     val outOfStock: Boolean,
 )
 
-private const val MaxCatalogPage = 1000
+internal const val MaxCatalogPage = 1000
 
 @Service
 class AdminCatalogListingsService(
@@ -45,7 +45,7 @@ class AdminCatalogListingsService(
 ) {
     @Transactional(readOnly = true)
     fun listings(
-        q: String?, merchantId: String?, unassigned: Boolean, includeArchived: Boolean, page: Int, limit: Int,
+        q: String?, merchantId: String?, unassigned: Boolean, includeArchived: Boolean, includeInactive: Boolean, page: Int, limit: Int,
     ): AdminDirectoryPage<AdminCatalogListingDto> {
         val query = ApiInputPolicy.optionalShortText(q, "q", 160)
         val merchant = ApiInputPolicy.optionalIdentifier(merchantId, "merchantId")
@@ -63,7 +63,12 @@ class AdminCatalogListingsService(
                 unassigned -> builder.isNull(merchantField)
                 else -> null
             }
-            val statusMatch = if (includeArchived) null else builder.equal(root.get<CatalogProductStatus>("status"), CatalogProductStatus.ACTIVE)
+            val status = root.get<CatalogProductStatus>("status")
+            val statusMatch = when {
+                includeArchived -> null
+                includeInactive -> builder.notEqual(status, CatalogProductStatus.ARCHIVED)
+                else -> builder.equal(status, CatalogProductStatus.ACTIVE)
+            }
             val searchMatch = when {
                 referencedId != null -> builder.equal(root.get<String>("id"), referencedId)
                 nameTerm != null -> builder.or(
@@ -106,9 +111,11 @@ class AdminCatalogListingsController(private val service: AdminCatalogListingsSe
         @RequestParam(required = false) merchantId: String?,
         @RequestParam(defaultValue = "false") unassigned: Boolean,
         @RequestParam(defaultValue = "false") includeArchived: Boolean,
+        @RequestParam(defaultValue = "false") includeInactive: Boolean,
         @RequestParam(defaultValue = "0") page: Int,
         @RequestParam(defaultValue = "50") limit: Int,
     ): ResponseEntity<Any> = adminControlRead(authentication) {
-        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.listings(q, merchantId, unassigned, includeArchived, page, limit))
+        ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(service.listings(q, merchantId, unassigned, includeArchived, includeInactive, page, limit))
     }
 }

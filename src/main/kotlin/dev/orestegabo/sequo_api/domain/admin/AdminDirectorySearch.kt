@@ -74,11 +74,21 @@ class AdminDirectorySearchService(
     @Transactional(readOnly = true)
     fun merchants(q: String?, page: Int, limit: Int): AdminDirectoryPage<AdminMerchantDto> {
         val paging = pageRequest(page, limit)
+        val result = merchants.findBy<MerchantRecord, Slice<MerchantRecord>>(merchantSearchFilters(q)) { it.slice(paging) }
+        return result.directoryPage { merchant ->
+            merchant.toAdminDto().copy(
+                commissionRateBps = commissions.resolveRateBps(merchant.id),
+                supportReference = supportReferences.reference(merchant),
+            )
+        }
+    }
+
+    internal fun merchantSearchFilters(q: String?): Specification<MerchantRecord> {
         val term = searchTerm(q)
         val supportReferencedId = term?.let(supportReferences::resolve)
         val referencedId = term?.let { references.resolve(PublicReferenceKind.MERCHANT, it) }
         val referencedOwner = term?.let { references.resolve(PublicReferenceKind.USER, it) }
-        val filters = Specification<MerchantRecord> { root, _, builder ->
+        return Specification { root, _, builder ->
             when {
                 term == null -> builder.conjunction()
                 supportReferencedId != null -> builder.equal(root.get<String>("id"), supportReferencedId)
@@ -89,13 +99,6 @@ class AdminDirectorySearchService(
                     builder.or(*matches.toTypedArray())
                 }
             }
-        }
-        val result = merchants.findBy<MerchantRecord, Slice<MerchantRecord>>(filters) { it.slice(paging) }
-        return result.directoryPage { merchant ->
-            merchant.toAdminDto().copy(
-                commissionRateBps = commissions.resolveRateBps(merchant.id),
-                supportReference = supportReferences.reference(merchant),
-            )
         }
     }
 
