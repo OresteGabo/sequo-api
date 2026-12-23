@@ -19,6 +19,6 @@ The acceptance test uses the real Spring HTTP stack with Flyway and Hibernate sc
 | Customer checkout stays with the selected shop | PostgreSQL acceptance verifies product, seller, price, quantity, shared photo evidence, and price and stock revalidation before the pending checkout |
 | Seller-specific photo and verification | PostgreSQL acceptance verifies the seller camera upload and gallery source. `ProductLibraryHttpTest` covers the shared-photo publication lifecycle |
 | Existing order snapshots after approved link correction | PostgreSQL `ReviewedPackagedOfferLinkHttpTest` verifies a seeded historical order and seller media through linking, repricing, and reversing the exact association |
-| CSV draft validation and public route permissions | `ProductLibraryCsvImportHttpTest`, `ProductLibraryCsvParserTest`, and `EndpointMappingAuditTest` cover regressions in the same runner |
+| Manual Product Library entry and retired import routes | `ProductLibraryHttpTest` verifies that the former import requests cannot write records even for a super admin. `EndpointMappingAuditTest` checks authorization on active routes. |
 
 The runner supplies a disposable loopback database for the acceptance and review-link suites. Other regression classes use their existing test configuration. The runner uses a clean process environment for Gradle. Results are in [the Gradle test report](../build/reports/tests/test/index.html). Mobile and Admin interaction evidence is captured separately from the API report.

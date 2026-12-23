@@ -16,10 +16,12 @@ The nullable association on a shop offer is additive. Existing families and offe
 
 ## Operator workflow
 
+Sequo staff enter packaged items, brands, and product families individually using the Admin forms.
+
 1. Open Product Library in the Catalog workspace. Find or create the brand, choose an existing category, and select or create a product family within it.
 2. Enter the product name, variant, package type, per-unit amount, unit, and pack count. Add the barcode and localized description when verified.
-3. Upload a JPEG of the exact pack. Review it and select an approved cover. Draft images may be previewed by authorized Admin staff.
-4. Save the draft and resolve the publication requirements. Publish to make the pack available to shops.
+3. Save the draft, then upload a JPEG of the exact pack. Authorized Admin staff can preview draft photos and review the cover.
+4. Approve the cover and resolve the remaining publication requirements. Publish to make the pack available to shops.
 5. Review missing-item requests. Respond to the submitting shop and point it to the relevant published item when resolved.
 
 A published pack can receive ordinary copy and image corrections. A change to brand, formulation, packaging, amount, or selling unit calls for a new packaged item. Retirement stops selection for new offers. Existing linked offers retain access to their metadata and approved media and follow the normal offer and shop visibility rules.
@@ -54,29 +56,3 @@ The preview is read-only. Staff managers can approve one exact candidate with a 
 Reviewed links add a customer comparison association to an existing offer. They retain the seller's gallery and verification evidence, original offer identity and terms, and existing compatible options. Changing package identity or introducing conflicting choices requires reversing the reviewed link first. Existing orders continue to read their original snapshots. The reversal removes the recorded association from that offer and leaves any later commercial changes intact.
 
 The Admin route is `/api/admin/web/catalog/packaged-offer-links`. Use the shop-scoped directory and `/preview` before `/approve`; reverse a workflow link by its exact audit ID through `/reverse`. Each approved mutation stores the actor, reason, before and after mapping, and affected offer revision in the Product Library audit. Keep the same idempotency key and payload when retrying an uncertain response. V114 adds a nullable reference to that approval record.
-
-## Import a CSV of packaged items
-
-Open **Import CSV** in the Admin Product Library and download the header template. Export the sheet as UTF-8 CSV using commas or semicolons between columns. A UTF-8 BOM is accepted. `0.5` and `0,5` are valid decimal values. Quote a value such as `"0,5"` when commas separate the columns. Quoted descriptions can contain commas or line breaks. Format the barcode column as text in the spreadsheet so the original leading zeros survive export.
-
-| Column | Required | Valid content |
-| --- | --- | --- |
-| `name` | Yes | Exact product name |
-| `name_fr` | Optional | French product name |
-| `category` | Yes | An active catalog category key |
-| `subcategory` | Yes | The packaged item's subcategory within that category |
-| `family_id` | Yes | An existing Product Library family ID in that category |
-| `brand` | Brand or unbranded | An existing brand name, alias, or ID |
-| `unbranded` | Brand or unbranded | `true` for a verified unbranded item |
-| `variant` | Optional | Formulation or variant, such as Original or Zero sugar |
-| `pack_type` | Yes | `BOTTLE`, `CAN`, `BAG`, `BOX`, `JAR`, `POUCH`, `CARTON`, `TUB`, `SACHET`, `PACK`, `TIN`, `TUBE`, or `OTHER` |
-| `net_quantity` | Yes | Positive net content **per inner unit**, such as `500` |
-| `net_unit` | Yes | `ML`, `L`, `G`, `KG`, or `UNIT` |
-| `pack_count` | Yes | Whole number of inner units in the selling pack. Use `1` for one bottle. |
-| `barcode` | Optional | The verified 8-, 12-, 13-, or 14-digit GTIN of the selling pack as text |
-| `description`, `description_fr` | Optional | Product descriptions |
-| `gross_weight_grams` | Optional | Measured gross weight of the selling pack for delivery |
-
-Review the parsed rows before selecting any actions. Rows can propose a new draft, propose an explicit update to an exact existing draft, show an existing published item, or require correction. The preview shows the CSV line and a fix for each error. Correct the file and upload a new preview to resolve duplicates, inconsistent identifiers, or missing taxonomy. Staff managers and super admins can apply the selected drafts with an audit reason. Standard gallery review and publication follow the import. Shops enter their own prices.
-
-Each file is limited to 100 data rows and 256 KiB. Previews are scoped to the reviewing account and expire after 24 hours. An account can retain up to 24 active previews. Once an operator starts applying a selection, retry the same selection and reason to confirm its outcome or resume any failed rows. Successful rows preserve their original item IDs on replay. A stale or published draft update requires a new preview. V115 adds storage for the bounded previews.

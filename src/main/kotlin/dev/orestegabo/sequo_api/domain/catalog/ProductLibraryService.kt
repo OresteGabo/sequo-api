@@ -112,24 +112,10 @@ class ProductLibraryService internal constructor(
     @Transactional
     fun save(actor: Authentication, id: String?, request: ProductLibraryItemWrite): ProductLibraryItemDto {
         audit.administrator(actor)
-        return saveVersionedItem(actor, id, request, draftOnly = false)
-    }
-
-    @Transactional
-    internal fun saveImportedDraft(actor: Authentication, id: String?, request: ProductLibraryItemWrite): ProductLibraryItemDto {
-        audit.administrator(actor, RoleGroups.StaffManagers)
-        return saveVersionedItem(actor, id, request, draftOnly = true)
-    }
-
-    private fun saveVersionedItem(actor: Authentication, id: String?, request: ProductLibraryItemWrite,
-                                  draftOnly: Boolean): ProductLibraryItemDto {
         val current = id?.let { items.lock(libraryId(it)) ?: libraryMissing() }
         val command = audit.command(actor.name, if (current == null) "CREATE_ITEM" else "EDIT_ITEM",
-            current?.id, request.idempotencyKey, request.reason, request, if (draftOnly) "pack-csv-import" else "")
+            current?.id, request.idempotencyKey, request.reason, request)
         audit.replay(command, ProductLibraryItemDto::class.java)?.let { return it }
-        if (draftOnly && current != null && current.status != ProductLibraryStatus.DRAFT) {
-            libraryConflict("product_library_csv_draft_only", "This item is no longer a draft. CSV import only updates drafts.")
-        }
         current?.let { libraryRevision(request.expectedRevision, it.revision) }
 
         val before = current?.let(::adminProjection)

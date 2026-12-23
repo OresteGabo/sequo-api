@@ -57,6 +57,37 @@ class ProductLibraryHttpTest @Autowired constructor(
     }
 
     @Test
+    fun retiredCsvImportRoutesCannotWriteEvenForASuperAdmin() {
+        val owner = token("library-manual-entry-owner", RoleCode.SUPER_ADMIN)
+        val imports = "/api/admin/web/catalog/packaged-item-imports"
+        val tables = listOf("product_library_items", "product_library_brands", "product_library_changes")
+        val countsBefore = tables.map { table -> jdbc.queryForObject("select count(*) from $table", Long::class.java) }
+
+        assertEquals(200, call("GET", adminItems, owner).statusCode())
+        val template = call("GET", "$imports/template", owner)
+        assertEquals(404, template.statusCode(), template.body())
+
+        val boundary = "sequo-library-removed-import"
+        val multipart = "--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"file\"; filename=\"packs.csv\"\r\n" +
+            "Content-Type: text/csv\r\n\r\nname\r\nSynthetic water\r\n--$boundary--\r\n"
+        val upload = request("$imports/preview", owner)
+            .header("Content-Type", "multipart/form-data; boundary=$boundary")
+            .POST(HttpRequest.BodyPublishers.ofString(multipart)).build()
+        val preview = client.send(upload, HttpResponse.BodyHandlers.ofString())
+        assertEquals(415, preview.statusCode(), preview.body())
+        val previewJson = call("POST", "$imports/preview", owner, "{}")
+        assertEquals(404, previewJson.statusCode(), previewJson.body())
+
+        val apply = call(
+            "POST", "$imports/retired-preview-fixture/apply", owner,
+            """{"reason":"Manual entry fixture","selections":[{"line":2,"action":"CREATE_DRAFT"}]}""",
+        )
+        assertEquals(404, apply.statusCode(), apply.body())
+        assertEquals(countsBefore, tables.map { table -> jdbc.queryForObject("select count(*) from $table", Long::class.java) })
+    }
+
+    @Test
     fun exactIdentityPublishedSearchAndApprovedMediaStaySeparateFromDrafts() {
         val admin = token("library-admin", RoleCode.ADMIN)
         val reviewer = token("library-reviewer", RoleCode.STAFF_MANAGER)

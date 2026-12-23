@@ -78,7 +78,6 @@ class ApiContentTypeFilter : OncePerRequestFilter() {
         val MULTIPART_UPLOAD_PATHS = listOf(
             Regex("/api/merchant/catalog/products/[^/]+/(?:gallery/)?photos/camera"),
             Regex("/api/admin/web/catalog/packaged-items/[^/]+/images"),
-            Regex("/api/admin/web/catalog/packaged-item-imports/preview"),
             Regex("/api/admin/web/catalog/products/[^/]+/media/photos/(camera|generic)"),
             Regex("/api/merchant/storefront/profile/images/(logo|cover)"),
         )

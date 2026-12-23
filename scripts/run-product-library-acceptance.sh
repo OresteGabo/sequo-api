@@ -59,7 +59,6 @@ env -i "HOME=$HOME" "PATH=$PATH" "JAVA_HOME=${JAVA_HOME:-}" "TMPDIR=${TMPDIR:-/t
     --tests '*ProductLibraryHttpTest' \
     --tests '*ProductLibraryOfferEvidenceTest' \
     --tests '*ReviewedPackagedOfferLinkHttpTest' \
-    --tests '*ProductLibraryCsv*Test' \
     --tests '*PackagedItemOffersHttpTest' \
     --tests '*EndpointMappingAuditTest'
 
