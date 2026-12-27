@@ -47,6 +47,26 @@ The offer image URLs use the existing scoped catalog gallery routes, including p
 
 V113 creates the library tables and the nullable offer association. Existing offer identities and photos require no data backfill. The customer comparison and reviewed links use the same exact packaged-item IDs.
 
+## Find a research suggestion
+
+The Admin Product Library shares a read-only research snapshot with active administrators, staff managers and super admins. Pass the item ID and dataset revision back when staff selects a suggestion.
+
+- `GET /api/admin/web/catalog/packaged-items/suggestions` accepts `q` for name, alias, brand or a full GTIN, and an optional `barcode` for exact verified code lookup. Filters are `category` and `completeness` (`COMPLETE`, `INCOMPLETE`, `NEEDS_REVIEW`). Pass a zero-based `page` from 0 to 10,000 and a `limit` from 1 to 50. The default limit is 24. Restart paging if the dataset revision changes.
+- `GET /api/admin/web/catalog/packaged-items/suggestions/{id}?datasetRevision=…` returns the selected suggestion and its current catalog comparisons. A changed snapshot returns HTTP 409 with `product_library_suggestion_stale`. An unknown ID in the current revision returns HTTP 404.
+
+The page returns `datasetRevision`, `items`, `page`, `limit` and `hasMore`. Each item carries the `suggestion` and `matches`, which separates the live brand, exact item and up to four near items. Evidence identifies confirmed, missing and conflicting fields. `COMPLETE` refers to pack identity evidence. Publication still needs the required editor fields and an approved cover. Display names and aliases as text and use the live brand ID for form submission.
+
+When staff explicitly creates an individual draft, use the existing create route and send the reviewed editor values. Clients can include `"suggestion": {"id": "tgo-pack-example", "datasetRevision": "<revision returned by search>"}`. The selection is validated before a new write. A missing ID in the current revision returns HTTP 409 with `product_library_suggestion_withdrawn`. The server uses the ordinary draft validation, audit, revision and retry rules. Existing clients can omit the selection.
+
+Install a snapshot with a reviewed software release. The bundled snapshot contains the 100 approved pilot suggestions. The [pilot scope](../scripts/product-library-pilot-v1.json) records the exact IDs from the staff shortlist and the SHA-256 of the reviewed research v1 manifest. The projection verifies all release inputs against the manifest and includes a pilot ID only when the release supports its exact packaging and availability in Togo without a conflict. An expansion requires a newly approved scope and a software release.
+
+The service builds an in-memory index from the bundled snapshot. The pilot has its own dataset revision. Disable Suggestions with `sequo.product-library.suggestions.enabled=false`. A disabled, absent or invalid snapshot produces an empty page with a null revision.
+
+```sh
+python3 scripts/prepare-product-library-suggestions.py /path/to/research/releases/v1
+python3 scripts/prepare-product-library-suggestions.py /path/to/research/releases/v1 --check
+```
+
 ## Review a legacy shop offer
 
 Open **Review existing offers** in the Admin Product Library and select the owning shop and its offer. Look at the recorded family and packaging facts before checking candidates. Add evidence only after verifying the actual selling unit. A barcode copied from the candidate or a generic offer title does not establish an exact match.

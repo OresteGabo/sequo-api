@@ -129,6 +129,18 @@ class AdminProductLibraryBrandController(private val operations: ProductLibraryO
         @RequestParam(defaultValue = "24") limit: Int,
     ) = libraryPrivate(operations.brandPage(actor, q, page, limit))
 
+    @GetMapping("/matches")
+    fun matches(
+        actor: Authentication,
+        @RequestParam q: String,
+        @RequestParam(defaultValue = "12") limit: Int,
+        @RequestParam parameters: Map<String, String>,
+    ): ResponseEntity<ProductLibraryBrandMatches> {
+        val aliases = parameters.filterKeys { it.startsWith("alias") }
+        requireApiInput(aliases.keys.all(BrandMatchAliasParameter::matches)) { "Use alias1 through alias15 for observed spellings." }
+        return libraryPrivate(operations.brandMatches(actor, q, aliases.values.toList(), limit))
+    }
+
     @PostMapping
     fun create(actor: Authentication, @RequestBody request: ProductLibraryBrandWrite) =
         libraryPrivate(operations.saveBrand(actor, null, request))
@@ -137,6 +149,8 @@ class AdminProductLibraryBrandController(private val operations: ProductLibraryO
     fun edit(actor: Authentication, @PathVariable id: String, @RequestBody request: ProductLibraryBrandWrite) =
         libraryPrivate(operations.saveBrand(actor, id, request))
 }
+
+private val BrandMatchAliasParameter = Regex("alias(?:[1-9]|1[0-5])")
 
 @RestController
 @RequestMapping("/api/merchant/catalog/packaged-item-requests")

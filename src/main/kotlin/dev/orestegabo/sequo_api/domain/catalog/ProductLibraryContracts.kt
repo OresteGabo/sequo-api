@@ -93,6 +93,8 @@ data class ProductLibraryItemWrite(
     val expectedRevision: Long? = null,
     val idempotencyKey: String = "",
     val reason: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val suggestion: ProductSuggestionSelection? = null,
 )
 
 data class ProductLibraryChangeRequest(
@@ -105,6 +107,15 @@ data class ProductLibraryChangeRequest(
 )
 
 data class ProductLibraryBrandDto(val id: String, val name: String, val aliases: List<String>, val revision: Long)
+
+enum class ProductLibraryBrandMatchReason { CANONICAL, ALIAS, SIMILAR }
+
+data class ProductLibraryBrandMatch(
+    val id: String, val name: String, val aliases: List<String>, val reason: ProductLibraryBrandMatchReason,
+)
+
+data class ProductLibraryBrandMatches(val items: List<ProductLibraryBrandMatch>, val hasMore: Boolean)
+
 data class ProductLibraryBrandWrite(
     val name: String = "",
     val aliases: List<String>? = null,

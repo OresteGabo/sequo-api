@@ -62,6 +62,7 @@ import kotlin.test.assertTrue
 @Import(ProductLibraryPostgresAcceptanceTest.FixturePayments::class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
     "server.address=127.0.0.1",
+    "sequo.product-library.suggestions.enabled=true",
     "sequo.cart.straight-line-dispatch-origin=0,0",
     "sequo.customer-benefits.enabled=true",
     "sequo.delivery.zone-id=TEST_ZONE",
@@ -113,12 +114,23 @@ class ProductLibraryPostgresAcceptanceTest @Autowired constructor(
     fun approvedExactPackFlowsFromCatalogThroughTwoShopsToTheSelectedPendingCheckout() {
         assertTrue(jdbc.queryForObject("show server_version", String::class.java).orEmpty().isNotBlank())
         val fixture = fixture()
-        val brand = brand(fixture.admin, "Acceptance Spring Source", "source-a")
+        verifySuggestionDraft(fixture)
+        val brand = brand(fixture.admin, "Épure Test", "source-a")
         val alternateBrand = brand(fixture.admin, "Acceptance Other Source", "source-b")
         post(adminItems, fixture.admin, packWrite(brand, "invalid-category", 1, null) + ("category" to "fashion"))
             .error(400, "invalid_request")
 
-        val single = curate(fixture, brand, "single", 1, "012345678905")
+        val bottleDetails = mapOf("name" to "Épure Test Still Spring Water", "nameFr" to "Épure Test Eau de source plate", "variant" to "Plate verre")
+        val single = curate(fixture, brand, "single", 1, "012345678905", bottleDetails)
+        val exact = get("$adminItems/suggestions?barcode=012345678905", fixture.admin)
+            .body(200).path("items").single().path("matches").path("exact")
+        assertEquals(single.id, exact.id)
+        assertEquals("VERIFIED_BARCODE", exact.path("reason").asText())
+        val duplicate = packWrite(brand, "duplicate-suggestion-identity", 1, null) + bottleDetails + mapOf(
+            "netQuantity" to 500, "netUnit" to "ML",
+            "suggestion" to mapOf("id" to "tgo-pack-fixture-epure-verre-500", "datasetRevision" to "v1-0123456789abcdef"),
+        )
+        post(adminItems, fixture.admin, duplicate).error(409, "product_library_identity_duplicate")
         val case = curate(fixture, brand, "outer", 12, "10012345678902")
         val other = curate(fixture, alternateBrand, "other-brand", 1, null)
         val retired = curate(fixture, brand, "retired", 6, "20012345678909")
@@ -130,8 +142,8 @@ class ProductLibraryPostgresAcceptanceTest @Autowired constructor(
         for (shop in listOf(fixture.shopA, fixture.shopB)) {
             val chosen = get("$publicItems/barcode?code=00012345678905", shop.actor).body(200).path("item")
             assertEquals(single.id, chosen.id)
-            assertEquals("Acceptance Spring Water", chosen.path("name").asText())
-            assertEquals("Eau de source — essai", chosen.path("nameFr").asText())
+            assertEquals(bottleDetails["name"], chosen.path("name").asText())
+            assertEquals(bottleDetails["nameFr"], chosen.path("nameFr").asText())
             assertEquals("012345678905", chosen.path("barcode").asText())
         }
         assertEquals(case.id, barcode("10012345678902").path("item").id)
@@ -183,6 +195,64 @@ class ProductLibraryPostgresAcceptanceTest @Autowired constructor(
         checkCheckoutUsesCurrentShop(fixture, offerB)
         verifySellerCamera(fixture.shopA)
     }
+
+    private fun verifySuggestionDraft(fixture: Fixture) {
+        val suggestions = "$adminItems/suggestions"
+        val now = libraryCounts()
+        assertEquals(listOf(0L, 0L, 0L), now, "Snapshot activation must leave a fresh library empty.")
+        val byFrenchAlias = get("$suggestions?q=${encode("fontaine câline")}", fixture.admin).body(200)
+        val byEnglishName = get("$suggestions?q=${encode("still spring")}", fixture.admin).body(200)
+        val byBarcode = get("$suggestions?barcode=012345678905", fixture.admin).body(200)
+        val revision = byBarcode.path("datasetRevision").asText()
+        assertEquals("v1-0123456789abcdef", revision)
+        val glass = byBarcode.path("items").single().path("suggestion")
+        for (page in listOf(byFrenchAlias, byEnglishName)) {
+            assertEquals(glass.id, page.path("items").single().path("suggestion").id)
+        }
+        assertEquals("012345678905", glass.path("barcode").path("value").asText())
+        assertEquals("Verre", glass.path("packagingMaterial").asText())
+        assertEquals("SINGLE_ITEM", glass.path("barcode").path("level").asText())
+        val carton = get("$suggestions?barcode=10012345678902", fixture.admin).body(200).path("items").single().path("suggestion")
+        assertEquals(12, carton.path("packCount").asInt())
+        assertEquals("OUTER_PACK", carton.path("barcode").path("level").asText())
+        val conflict = get("$suggestions?completeness=NEEDS_REVIEW", fixture.admin).body(200).path("items").single().path("suggestion")
+        assertTrue(conflict.path("conflictingFields").any { it.asText() == "barcode" })
+        assertTrue(conflict.path("barcode").isMissingNode || conflict.path("barcode").isNull)
+        get("$suggestions/${glass.id}?datasetRevision=$revision", fixture.admin).status(200)
+        get(suggestions, fixture.shopA.actor).status(403)
+        get("/api/admin/web/catalog/packaged-item-imports/template", fixture.admin).status(404)
+        assertEquals(now, libraryCounts(), "Search, detail and inactive import must leave the library unchanged.")
+
+        fun reviewed(selectionRevision: String, key: String) = mapOf(
+            "name" to "Staff-reviewed glass bottle fixture",
+            "suggestion" to mapOf("id" to glass.id, "datasetRevision" to selectionRevision),
+            "idempotencyKey" to key,
+        )
+        val staleDraft = reviewed("v1-aaaaaaaaaaaaaaaa", "acceptance-stale-suggestion")
+        post(adminItems, fixture.admin, staleDraft).error(409, "product_library_suggestion_stale")
+        assertEquals(now, libraryCounts())
+
+        val reviewed = reviewed(revision, "acceptance-single-suggestion")
+        val saved = post(adminItems, fixture.admin, reviewed).body(200)
+        assertEquals("DRAFT", saved.path("status").asText())
+        assertEquals("Staff-reviewed glass bottle fixture", saved.path("name").asText())
+        for (field in listOf("brandId", "barcode", "netQuantity", "grossWeightGrams", "imageUrl")) {
+            assertTrue(saved.path(field).isNull || saved.path(field).isMissingNode, field)
+        }
+        assertEquals(saved, post(adminItems, fixture.admin, reviewed).body(200))
+        assertEquals(listOf(1L, 0L, 1L), libraryCounts(), "An explicit save and retry must create one draft and audit event.")
+        val audit = jdbc.queryForMap("select actor_id, reason, created_at from product_library_changes where target_id = ?", saved.id)
+        assertEquals(fixture.admin.id, audit["actor_id"])
+        assertEquals("Created a Product Library draft.", audit["reason"])
+        assertTrue(audit["created_at"] != null)
+        post("$adminItems/${saved.id}/publish", fixture.reviewer, change(saved, "publish-incomplete-suggestion"))
+            .error(409, "product_library_incomplete")
+        get("$publicItems/${saved.id}").status(404)
+        assertEquals(listOf(1L, 0L, 1L), libraryCounts())
+    }
+
+    private fun libraryCounts() = listOf("product_library_items", "product_library_brands", "product_library_changes")
+        .map { table -> jdbc.queryForObject("select count(*) from $table", Long::class.java) }
 
     private fun concurrentSingleOffer(shop: Shop, item: JsonNode): JsonNode {
         val start = CountDownLatch(1)
@@ -281,8 +351,10 @@ class ProductLibraryPostgresAcceptanceTest @Autowired constructor(
         assertEquals("LiveCamera", sellerGallery.path("images").single().path("source").asText())
     }
 
-    private fun curate(fixture: Fixture, brand: String, key: String, count: Int, code: String?): JsonNode {
-        val draft = post(adminItems, fixture.admin, packWrite(brand, key, count, code)).body(200)
+    private fun curate(
+        fixture: Fixture, brand: String, key: String, count: Int, code: String?, details: Map<String, Any?> = emptyMap(),
+    ): JsonNode {
+        val draft = post(adminItems, fixture.admin, packWrite(brand, key, count, code) + details).body(200)
         val path = "$adminItems/${draft.id}"
         assertEquals("DRAFT", draft.path("status").asText())
         get("$publicItems/${draft.id}").status(404)

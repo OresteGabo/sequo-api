@@ -34,6 +34,28 @@ class ProductLibraryOperations internal constructor(
         return ProductLibraryPage(result.content.map(ProductLibraryBrand::dto), page, limit, result.hasNext())
     }
 
+    @Transactional(readOnly = true)
+    fun brandMatches(actor: Authentication, q: String, aliases: List<String>, limit: Int): ProductLibraryBrandMatches {
+        audit.administrator(actor)
+        requireApiInput(limit in 1..25) { "Use a brand match limit between 1 and 25." }
+        val query = normalizeProductName(ApiInputPolicy.requiredShortText(q, "q", ProductLibraryNameLimit))
+        requireApiInput(query.isNotBlank()) { "The brand search must contain a letter or number." }
+        val lookupNames = (listOf(query) + libraryAliases(aliases).map(::normalizeProductName)).distinct()
+        val exact = brands.matchingExactNames(lookupNames).map { brand ->
+            val reason = if (normalizeProductName(brand.name) == query) ProductLibraryBrandMatchReason.CANONICAL
+                else ProductLibraryBrandMatchReason.ALIAS
+            brand.match(reason)
+        }.sortedWith(compareBy(ProductLibraryBrandMatch::reason, ProductLibraryBrandMatch::name, ProductLibraryBrandMatch::id))
+
+        val compact = query.replace(" ", "")
+        if (exact.size > limit || compact.length < 3) return ProductLibraryBrandMatches(exact.take(limit), exact.size > limit)
+        val exactIds = exact.mapTo(mutableSetOf(), ProductLibraryBrandMatch::id)
+        val similar = brands.matchingSimilarNames(query, "%$query%", compact, PageRequest.of(0, limit + 1))
+            .content.filterNot { it.id in exactIds }.map { it.match(ProductLibraryBrandMatchReason.SIMILAR) }
+        val matches = exact + similar
+        return ProductLibraryBrandMatches(matches.take(limit), matches.size > limit)
+    }
+
     @Transactional
     fun saveBrand(actor: Authentication, id: String?, input: ProductLibraryBrandWrite): ProductLibraryBrandDto {
         audit.administrator(actor)
@@ -65,7 +87,9 @@ class ProductLibraryOperations internal constructor(
             val removed = brandNames.findByBrandId(brand.id).filterNot { it.normalizedName in names }
             brandNames.deleteAll(removed)
             val retained = matches.mapTo(mutableSetOf()) { it.normalizedName }
-            brandNames.saveAllAndFlush(names.filterNot(retained::contains).map { ProductLibraryBrandName(it, brand.id) })
+            // Claim each new spelling with an insert so a concurrent write cannot reassign it.
+            names.filterNot(retained::contains).sorted().forEach { brandNames.claim(it, brand.id) }
+            brandNames.flush()
         }
         val after = brand.dto()
         audit.record(command, brand.id, before?.let { LibrarySnapshot(it, it.revision) }, LibrarySnapshot(after, after.revision))
@@ -163,6 +187,9 @@ class ProductLibraryOperations internal constructor(
 private val productLibraryMerchantRoles = setOf(RoleCode.MERCHANT_OWNER, RoleCode.MERCHANT_STAFF)
 
 private fun ProductLibraryBrand.dto() = ProductLibraryBrandDto(id, name, libraryAliasesFromText(aliases), revision)
+
+private fun ProductLibraryBrand.match(reason: ProductLibraryBrandMatchReason) =
+    ProductLibraryBrandMatch(id, name, libraryAliasesFromText(aliases), reason)
 
 private fun ProductLibraryRequest.dto() = PackRequestDto(
     id, merchantId, name, category, brand, unbranded, variant, packType, netQuantity?.stripTrailingZeros(),

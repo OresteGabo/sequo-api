@@ -1,0 +1,79 @@
+{
+  "revision": "v1-0123456789abcdef",
+  "items": [
+    {
+      "id": "tgo-pack-fixture-epure-verre-500",
+      "name": "Épure Test Still Spring Water",
+      "nameFr": "Épure Test Eau de source plate",
+      "nameEn": "Épure Test Still Spring Water",
+      "brand": {"researchId": "tgo-brand-fixture-epure", "name": "Épure Test", "aliases": ["Épure Démo"]},
+      "unbranded": false,
+      "category": "grocery",
+      "subcategory": "Boissons",
+      "familyId": "ref-water",
+      "variant": "Plate verre",
+      "packagingMaterial": "Verre",
+      "packType": "BOTTLE",
+      "netQuantity": 500,
+      "netUnit": "ML",
+      "packCount": 1,
+      "barcode": {"value": "012345678905", "level": "SINGLE_ITEM"},
+      "aliases": ["Fontaine câline"],
+      "completeness": "COMPLETE",
+      "evidence": {
+        "identityStatus": "EVIDENCE_BACKED", "marketStatus": "EVIDENCED",
+        "confirmedFields": ["name", "brand", "unbranded", "category", "variant", "packagingMaterial", "packType", "netQuantity", "netUnit", "packCount", "barcode"],
+        "marketSourceCount": 1, "sourceCount": 1
+      },
+      "missingFields": ["grossWeightGrams"],
+      "conflictingFields": []
+    },
+    {
+      "id": "tgo-pack-fixture-epure-carton-12",
+      "name": "Épure Test Carton de douze",
+      "brand": {"researchId": "tgo-brand-fixture-epure", "name": "Épure Test", "aliases": ["Épure Démo"]},
+      "unbranded": false,
+      "category": "grocery",
+      "subcategory": "Boissons",
+      "familyId": "ref-water",
+      "variant": "Plate verre",
+      "packType": "CARTON",
+      "netQuantity": 500,
+      "netUnit": "ML",
+      "packCount": 12,
+      "barcode": {"value": "10012345678902", "level": "OUTER_PACK"},
+      "aliases": [],
+      "completeness": "COMPLETE",
+      "evidence": {
+        "identityStatus": "EVIDENCE_BACKED", "marketStatus": "EVIDENCED",
+        "confirmedFields": ["name", "brand", "unbranded", "category", "variant", "packType", "netQuantity", "netUnit", "packCount", "barcode"],
+        "marketSourceCount": 1, "sourceCount": 1
+      },
+      "missingFields": ["grossWeightGrams", "packagingMaterial"],
+      "conflictingFields": []
+    },
+    {
+      "id": "tgo-pack-fixture-savon-piste",
+      "name": "Savon synthétique à vérifier",
+      "category": "home",
+      "aliases": [],
+      "completeness": "INCOMPLETE",
+      "evidence": {"identityStatus": "LEAD", "marketStatus": "NOT_CHECKED", "confirmedFields": [], "marketSourceCount": 0, "sourceCount": 0},
+      "missingFields": ["brand", "netQuantity", "netUnit", "packCount"],
+      "conflictingFields": []
+    },
+    {
+      "id": "tgo-pack-fixture-epure-revue",
+      "name": "Eau synthétique en revue",
+      "category": "grocery",
+      "aliases": [],
+      "completeness": "NEEDS_REVIEW",
+      "evidence": {
+        "identityStatus": "NEEDS_REVIEW", "marketStatus": "EVIDENCED",
+        "confirmedFields": ["category"], "marketSourceCount": 1, "sourceCount": 2
+      },
+      "missingFields": ["brand", "netQuantity"],
+      "conflictingFields": ["barcode"]
+    }
+  ]
+}

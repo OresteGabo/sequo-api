@@ -22,6 +22,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -130,6 +131,74 @@ class ProductLibraryHttpTest @Autowired constructor(
             "select reason from product_library_changes where target_id = ? and action = ?",
             String::class.java, legacyBrand["id"].asText(), "CREATE_BRAND",
         ))
+    }
+
+    @Test
+    fun brandMatchingFindsAccentedCanonicalNamesObservedAliasesAndSimilarBrands() {
+        val admin = token("library-brand-matches-admin", RoleCode.ADMIN)
+        val customer = token("library-brand-matches-customer", RoleCode.CUSTOMER)
+        val brands = "/api/admin/web/catalog/packaged-brands"
+        val canonical = call("POST", brands, admin,
+            """{"name":"Zéphyr d’Ô","aliases":["Grande Source"],"idempotencyKey":"matching-brand-canonical"}""").confirmedJson()
+        val alias = call("POST", brands, admin,
+            """{"name":"Aube Boréale","aliases":["Nord & Co","Édition, Standard"],"idempotencyKey":"matching-brand-alias"}""").confirmedJson()
+        val similar = call("POST", brands, admin,
+            """{"name":"Zéphyr d’Ô Réserve","idempotencyKey":"matching-brand-similar"}""").confirmedJson()
+        assertTrue(call("GET", "$brands?limit=1", admin).confirmedJson()["items"].none { it["id"] == canonical["id"] })
+
+        val before = jdbc.queryForObject("select count(*) from product_library_changes", Long::class.java)
+        val lookup = "$brands/matches?q=${encode("Zephyr d-O")}&alias1=${encode("Aube Boreale")}&alias2=${encode("Nord-Co")}"
+        val response = call("GET", lookup, admin)
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(null))
+        val result = response.confirmedJson()
+        assertEquals(listOf(canonical, alias, similar).map { it["id"].asText() }, result["items"].map { it["id"].asText() })
+        assertEquals(listOf("CANONICAL", "ALIAS", "SIMILAR"), result["items"].map { it["reason"].asText() })
+        assertEquals("Zéphyr d’Ô", result["items"].first()["name"].asText())
+        assertFalse(result["hasMore"].asBoolean())
+        val limited = call("GET", "$lookup&limit=1", admin).confirmedJson()
+        assertEquals(1, limited["items"].size())
+        assertTrue(limited["hasMore"].asBoolean())
+
+        val withComma = call("GET", "$brands/matches?q=Unknown&alias1=${encode("Edition, Standard")}", admin).confirmedJson()
+        assertEquals(alias["id"], withComma["items"].single()["id"])
+        val typedAlias = call("GET", "$brands/matches?q=${encode("Grande Source")}", admin).confirmedJson()
+        assertEquals(canonical["id"], typedAlias["items"].single()["id"])
+        assertEquals("ALIAS", typedAlias["items"].single()["reason"].asText())
+        val omittedPunctuation = call("GET", "$brands/matches?q=Zephyrdo", admin).confirmedJson()
+        assertEquals(canonical["id"], omittedPunctuation["items"].single()["id"])
+        assertEquals("SIMILAR", omittedPunctuation["items"].single()["reason"].asText())
+
+        assertTrue(call("GET", lookup).statusCode() in setOf(401, 403))
+        assertEquals(403, call("GET", lookup, customer).statusCode())
+        call("GET", "$lookup&limit=26", admin).assertError(400, "invalid_request")
+        val tooManyAliases = (1..16).joinToString("") { "&alias$it=Fixture$it" }
+        call("GET", "$brands/matches?q=Zephyr$tooManyAliases", admin).assertError(400, "invalid_request")
+        call("GET", "$lookup&alias1=Duplicate", admin).assertError(400, "invalid_request")
+        assertEquals(before, jdbc.queryForObject("select count(*) from product_library_changes", Long::class.java))
+    }
+
+    @Test
+    fun afterTwoStaffRaceToCreateAnAliasTheLiveDirectoryFindsTheWinner() {
+        val firstActor = token("library-brand-race-first", RoleCode.ADMIN)
+        val secondActor = token("library-brand-race-second", RoleCode.ADMIN)
+        val brands = "/api/admin/web/catalog/packaged-brands"
+        val lookup = "$brands/matches?q=Unmatched&alias1=${encode("Concurrent d'eau")}"
+        assertTrue(call("GET", lookup, firstActor).confirmedJson()["items"].isEmpty)
+
+        val first = """{"name":"Concurrent Source A","aliases":["Concurrent d’Eau"],"idempotencyKey":"concurrent-brand-first"}"""
+        val second = """{"name":"Concurrent Source B","aliases":["Concurrent d-Eau"],"idempotencyKey":"concurrent-brand-second"}"""
+        val responses = listOf(firstActor to first, secondActor to second).map { (actor, body) ->
+            val write = request(brands, actor).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build()
+            client.sendAsync(write, HttpResponse.BodyHandlers.ofString())
+        }.map { it.get(20, TimeUnit.SECONDS) }
+        val winner = responses.single { it.statusCode() == 200 }.confirmedJson()
+        val conflict = responses.single { it.statusCode() == 409 }
+        assertTrue(json.readTree(conflict.body())["code"].asText() in
+            setOf("product_library_brand_duplicate", "product_library_write_conflict"))
+        val found = call("GET", lookup, secondActor).confirmedJson()["items"].single()
+        assertEquals(winner["id"], found["id"])
+        assertEquals("ALIAS", found["reason"].asText())
     }
 
     @Test

@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export LC_ALL="${LC_ALL:-C}"
 
 api_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 pg_bin=${SEQUO_ACCEPTANCE_PG_BIN:-}
@@ -32,8 +33,11 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 "$pg_bin/initdb" -D "$test_dir/data" -A trust -U sequo_fixture --no-locale -E UTF8 >/dev/null
-"$pg_bin/pg_ctl" -D "$test_dir/data" -l "$test_dir/postgres.log" \
-    -o "-h 127.0.0.1 -p $port -k $test_dir -c shared_buffers=32MB -c max_connections=30" -w start
+if ! "$pg_bin/pg_ctl" -D "$test_dir/data" -l "$test_dir/postgres.log" \
+    -o "-h 127.0.0.1 -p $port -k $test_dir -c shared_buffers=32MB -c max_connections=30" -w start; then
+    tail -n 25 "$test_dir/postgres.log" >&2
+    exit 1
+fi
 "$pg_bin/createdb" -h 127.0.0.1 -p "$port" -U sequo_fixture sequo_product_library_acceptance
 
 cat > "$test_dir/gradle-test-limits.gradle" <<'LIMITS'
@@ -57,6 +61,8 @@ env -i "HOME=$HOME" "PATH=$PATH" "JAVA_HOME=${JAVA_HOME:-}" "TMPDIR=${TMPDIR:-/t
     --init-script "$test_dir/gradle-test-limits.gradle" test \
     --tests '*ProductLibraryPostgresAcceptanceTest' \
     --tests '*ProductLibraryHttpTest' \
+    --tests '*ProductLibrarySuggestionHttpTest' \
+    --tests '*ProductLibrarySuggestionSnapshotTest' \
     --tests '*ProductLibraryOfferEvidenceTest' \
     --tests '*ReviewedPackagedOfferLinkHttpTest' \
     --tests '*PackagedItemOffersHttpTest' \

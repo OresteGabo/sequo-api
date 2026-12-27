@@ -24,6 +24,7 @@ class ProductLibraryService internal constructor(
     private val categories: CatalogCategoryRepository,
     private val db: NamedParameterJdbcTemplate,
     private val audit: ProductLibraryAudit,
+    private val suggestions: ProductLibrarySuggestionSnapshot,
 ) {
     @Transactional(readOnly = true)
     fun browse(
@@ -119,6 +120,10 @@ class ProductLibraryService internal constructor(
         val command = audit.command(actor.name, if (current == null) "CREATE_ITEM" else "EDIT_ITEM",
             current?.id, request.idempotencyKey, reason, body)
         audit.replay(command, ProductLibraryItemDto::class.java)?.let { return it }
+        request.suggestion?.let { selection ->
+            requireApiInput(current == null) { "A suggestion can be selected when creating a draft." }
+            suggestions.requireDraftSelection(selection)
+        }
         current?.let { libraryRevision(request.expectedRevision, it.revision) }
 
         val before = current?.let(::adminProjection)

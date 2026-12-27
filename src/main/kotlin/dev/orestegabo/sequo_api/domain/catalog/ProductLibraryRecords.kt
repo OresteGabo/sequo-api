@@ -145,10 +145,34 @@ interface ProductLibraryBrandRepository : JpaRepository<ProductLibraryBrand, Str
 
     @Query("select b from ProductLibraryBrand b where b.searchText like :pattern order by b.name, b.id")
     fun matching(pattern: String, pageable: Pageable): Slice<ProductLibraryBrand>
+
+    @Query("""
+        select b from ProductLibraryBrand b where exists (
+            select n.brandId from ProductLibraryBrandName n
+            where n.brandId = b.id and n.normalizedName in :names
+        )
+    """)
+    fun matchingExactNames(names: Collection<String>): List<ProductLibraryBrand>
+
+    @Query("""
+        select b from ProductLibraryBrand b where exists (
+            select n.brandId from ProductLibraryBrandName n
+            where n.brandId = b.id and (
+                n.normalizedName like :contains
+                or (length(n.normalizedName) >= 3 and :query like concat(n.normalizedName, '%'))
+                or replace(n.normalizedName, ' ', '') = :compact
+            )
+        ) order by b.name, b.id
+    """)
+    fun matchingSimilarNames(query: String, contains: String, compact: String, pageable: Pageable): Slice<ProductLibraryBrand>
 }
 
 interface ProductLibraryBrandNameRepository : JpaRepository<ProductLibraryBrandName, String> {
     fun findByBrandId(brandId: String): List<ProductLibraryBrandName>
+
+    @Modifying
+    @Query(value = "insert into product_library_brand_names (normalized_name, brand_id) values (:name, :brandId)", nativeQuery = true)
+    fun claim(name: String, brandId: String): Int
 }
 
 interface ProductLibraryItemRepository : JpaRepository<ProductLibraryItem, String> {
