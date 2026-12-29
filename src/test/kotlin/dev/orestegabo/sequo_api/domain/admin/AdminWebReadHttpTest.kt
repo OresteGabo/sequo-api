@@ -9,6 +9,7 @@ import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.auth.UserSession
+import dev.orestegabo.sequo_api.domain.auth.UserStatus
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.returns.ReturnRequestRecord
@@ -122,6 +123,51 @@ class AdminWebReadHttpTest @Autowired constructor(
         assertTrue(mapper.readTree(get("/api/admin/web/users", owner).body()).isArray)
         assertEquals(400, get("/api/admin/web/users/search?page=-1", owner).statusCode())
         assertEquals(400, get("/api/admin/web/merchants/search?page=1001", owner).statusCode())
+    }
+
+    @Test
+    fun userAudienceCountsUseSearchAndStateAcrossPagesAndDeduplicateMultipleRoles() {
+        fun fixture(suffix: String, status: UserStatus, active: Boolean, vararg roles: RoleCode): User =
+            users.saveAndFlush(User(name = "Directory facet fixture $suffix", status = status, active = active,
+                email = "fixture-facet-$suffix@fixture.invalid", roles = roles.toMutableSet()))
+
+        val seller = fixture("seller", UserStatus.ACTIVE, true, RoleCode.CUSTOMER, RoleCode.MERCHANT_OWNER, RoleCode.MERCHANT_STAFF)
+        val relay = fixture("relay", UserStatus.ACTIVE, true, RoleCode.RELAY_PARTNER, RoleCode.SUPPORT_AGENT)
+        val admin = fixture("admin", UserStatus.ACTIVE, true, RoleCode.ADMIN, RoleCode.STAFF_MANAGER)
+        val inactive = fixture("inactive", UserStatus.ACTIVE, false, RoleCode.MERCHANT_STAFF)
+        val pending = fixture("pending", UserStatus.PENDING, true, RoleCode.CUSTOMER)
+        val locked = fixture("locked", UserStatus.LOCKED, false, RoleCode.CUSTOMER)
+        val suspended = fixture("suspended", UserStatus.SUSPENDED, false, RoleCode.CUSTOMER)
+        val deleted = fixture("deleted", UserStatus.DELETED, false, RoleCode.CUSTOMER)
+        val token = jwt.generateAccessToken(session(RoleCode.ADMIN))
+        val base = "/api/admin/web/users/search?q=directory+facet+fixture"
+        val mapper = ObjectMapper()
+        fun search(filters: String) = get(base + filters, token).let { response ->
+            assertEquals(200, response.statusCode(), response.body())
+            mapper.readTree(response.body())
+        }
+
+        val active = search("&state=active&limit=1&includeCounts=true")
+        val counts = active["counts"]
+        assertEquals(1, active["items"].size())
+        assertTrue(active["hasNext"].asBoolean())
+        assertEquals(3L, counts["all"].asLong())
+        for (audience in listOf("customers", "relay", "merchants", "admins")) assertEquals(1L, counts[audience].asLong())
+        assertEquals(counts, search("&state=active&limit=1&page=2&includeCounts=true")["counts"])
+        val merchant = search("&state=active&group=merchants&role=CUSTOMER&includeCounts=true")
+        assertEquals(seller.id, merchant["items"].single()["id"].asText())
+        assertEquals(counts, merchant["counts"])
+        assertEquals(admin.id, search("&state=active&group=admins")["items"].single()["id"].asText())
+        val legacySupport = search("&state=active&role=SUPPORT_AGENT")
+        assertEquals(relay.id, legacySupport["items"].single()["id"].asText())
+        assertTrue(!legacySupport.has("counts"))
+        for ((state, account) in listOf("inactive" to inactive, "pending" to pending, "locked" to locked,
+                "suspended" to suspended, "deleted" to deleted)) {
+            assertEquals(account.id, search("&state=$state")["items"].single()["id"].asText())
+        }
+        assertEquals(400, get(base + "&group=unknown", token).statusCode())
+        assertEquals(400, get(base + "&state=unknown", token).statusCode())
+        assertEquals(403, get(base + "&includeCounts=true", jwt.generateAccessToken(session(RoleCode.CUSTOMER))).statusCode())
     }
 
     @Test

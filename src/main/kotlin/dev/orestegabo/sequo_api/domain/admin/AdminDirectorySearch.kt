@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.api.requireApiInput
@@ -13,7 +14,9 @@ import dev.orestegabo.sequo_api.domain.commission.MerchantCommissionConfiguratio
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.reference.MerchantSupportReferences
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
+import jakarta.persistence.EntityManager
 import jakarta.persistence.criteria.CriteriaBuilder
+import jakarta.persistence.criteria.JoinType
 import jakarta.persistence.criteria.Predicate
 import jakarta.persistence.criteria.Root
 import org.springframework.data.domain.PageRequest
@@ -24,6 +27,7 @@ import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.Authentication
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestMapping
@@ -35,7 +39,27 @@ data class AdminDirectoryPage<T>(
     val page: Int,
     val limit: Int,
     val hasNext: Boolean,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val counts: AdminUserDirectoryCounts? = null,
 )
+
+data class AdminUserDirectoryCounts(val all: Long, val customers: Long, val relay: Long, val merchants: Long, val admins: Long)
+
+enum class AdminUserDirectoryGroup(val roles: Set<RoleCode>) {
+    CUSTOMERS(setOf(RoleCode.CUSTOMER)),
+    RELAY(setOf(RoleCode.RELAY_PARTNER)),
+    MERCHANTS(setOf(RoleCode.MERCHANT_OWNER, RoleCode.MERCHANT_STAFF)),
+    ADMINS(setOf(RoleCode.ADMIN, RoleCode.STAFF_MANAGER, RoleCode.SUPER_ADMIN)),
+}
+
+enum class AdminUserDirectoryState(val status: UserStatus, val active: Boolean? = null) {
+    ACTIVE(UserStatus.ACTIVE, true),
+    INACTIVE(UserStatus.ACTIVE, false),
+    PENDING(UserStatus.PENDING),
+    LOCKED(UserStatus.LOCKED),
+    SUSPENDED(UserStatus.SUSPENDED),
+    DELETED(UserStatus.DELETED),
+}
 
 private const val MAX_DIRECTORY_PAGE = 1000
 
@@ -46,14 +70,22 @@ class AdminDirectorySearchService(
     private val references: PublicReferenceRegistry,
     private val commissions: MerchantCommissionConfigurationService,
     private val supportReferences: MerchantSupportReferences,
+    private val entities: EntityManager,
 ) {
-    @Transactional(readOnly = true)
-    fun users(q: String?, role: RoleCode?, page: Int, limit: Int): AdminDirectoryPage<AdminUserDto> {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun users(
+        q: String?,
+        role: RoleCode?,
+        page: Int,
+        limit: Int,
+        group: AdminUserDirectoryGroup? = null,
+        state: AdminUserDirectoryState? = null,
+        includeCounts: Boolean = false,
+    ): AdminDirectoryPage<AdminUserDto> {
         val paging = pageRequest(page, limit)
         val term = searchTerm(q)
         val referencedId = term?.let { references.resolve(PublicReferenceKind.USER, it) }
-        val filters = Specification<User> { root, _, builder ->
-            val roleMatch = role?.let { builder.isMember(it, root.get<Set<RoleCode>>("roles")) }
+        val searchAndState = Specification<User> { root, _, builder ->
             val searchMatch = term?.let {
                 val matches = builder.textMatches(root, it, "id", "name", "email", "phoneNumber")
                 referencedId?.let { id -> matches += builder.equal(root.get<String>("id"), id) }
@@ -65,10 +97,42 @@ class AdminDirectorySearchService(
                     .forEach { code -> matches += builder.isMember(code, root.get<Set<RoleCode>>("roles")) }
                 builder.or(*matches.toTypedArray())
             }
-            builder.and(*listOfNotNull(roleMatch, searchMatch).toTypedArray())
+            val statusMatch = state?.let { builder.equal(root.get<UserStatus>("status"), it.status) }
+            val activeMatch = state?.active?.let { builder.equal(root.get<Boolean>("active"), it) }
+            builder.and(*listOfNotNull(searchMatch, statusMatch, activeMatch).toTypedArray())
         }
-        val result = users.findBy<User, Slice<User>>(filters) { it.slice(paging) }
-        return result.directoryPage(User::toAdminDto)
+        val audience = Specification<User> { root, _, builder ->
+            val roles = root.get<Set<RoleCode>>("roles")
+            val roleMatch = role?.let { builder.isMember(it, roles) }
+            val groupMatch = group?.let { builder.or(*it.roles.map { code -> builder.isMember(code, roles) }.toTypedArray()) }
+            builder.and(*listOfNotNull(roleMatch, groupMatch).toTypedArray())
+        }
+        val result = users.findBy<User, Slice<User>>(searchAndState.and(audience)) { it.slice(paging) }.directoryPage(User::toAdminDto)
+        return if (includeCounts) result.copy(counts = userCounts(searchAndState)) else result
+    }
+
+    private fun userCounts(filters: Specification<User>): AdminUserDirectoryCounts {
+        val builder = entities.criteriaBuilder
+        val query = builder.createTupleQuery()
+        val root = query.from(User::class.java)
+        val userId = root.get<String>("id")
+        val role = root.joinSet<User, RoleCode>("roles", JoinType.LEFT)
+        val groupCounts = AdminUserDirectoryGroup.entries.map { group ->
+            val groupUser = builder.selectCase<String>()
+                .`when`(role.`in`(group.roles), userId)
+                .otherwise(builder.nullLiteral(String::class.java))
+            builder.countDistinct(groupUser).alias(group.name)
+        }
+        query.select(builder.tuple(builder.countDistinct(userId).alias("all"), *groupCounts.toTypedArray()))
+        filters.toPredicate(root, query, builder)?.let { query.where(it) }
+        val row = entities.createQuery(query).singleResult
+        return AdminUserDirectoryCounts(
+            all = row.get("all", Long::class.javaObjectType),
+            customers = row.get(AdminUserDirectoryGroup.CUSTOMERS.name, Long::class.javaObjectType),
+            relay = row.get(AdminUserDirectoryGroup.RELAY.name, Long::class.javaObjectType),
+            merchants = row.get(AdminUserDirectoryGroup.MERCHANTS.name, Long::class.javaObjectType),
+            admins = row.get(AdminUserDirectoryGroup.ADMINS.name, Long::class.javaObjectType),
+        )
     }
 
     @Transactional(readOnly = true)
@@ -129,8 +193,16 @@ class AdminDirectorySearchController(private val service: AdminDirectorySearchSe
         @RequestParam(required = false) role: RoleCode?,
         @RequestParam(defaultValue = "0") page: Int,
         @RequestParam(defaultValue = "50") limit: Int,
+        @RequestParam(required = false) group: String?,
+        @RequestParam(required = false) state: String?,
+        @RequestParam(defaultValue = "false") includeCounts: Boolean,
     ): ResponseEntity<Any> = adminControlRead(authentication) {
-        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.users(q, role, page, limit))
+        val selectedGroup = AdminUserDirectoryGroup.entries.firstOrNull { it.name.equals(group, ignoreCase = true) }
+        val selectedState = AdminUserDirectoryState.entries.firstOrNull { it.name.equals(state, ignoreCase = true) }
+        requireApiInput(group == null || selectedGroup != null) { "group must be customers, relay, merchants or admins." }
+        requireApiInput(state == null || selectedState != null) { "state must be active, inactive, pending, locked, suspended or deleted." }
+        ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(service.users(q, role, page, limit, selectedGroup, selectedState, includeCounts))
     }
 
     @GetMapping("/merchants/search")

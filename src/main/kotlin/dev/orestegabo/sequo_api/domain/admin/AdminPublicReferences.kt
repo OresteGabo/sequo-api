@@ -108,6 +108,7 @@ internal fun projectAdminReferences(value: Any?, reference: (PublicReferenceKind
             val fields = value.javaClass.declaredFields.filter { !it.isSynthetic && !Modifier.isStatic(it.modifiers) }
                 .associate { field -> field.trySetAccessible(); field.name to field.get(value) }
             val result = fields.mapValuesTo(linkedMapOf()) { projectAdminReferences(it.value, reference) }
+            if (value is AdminDirectoryPage<*> && value.counts == null) result.remove("counts")
             declared.forEach { field ->
                 result[field.target] = (fields[field.source] as? String)?.takeIf { it.isNotBlank() }?.let { reference(field.kind, it) }
             }
