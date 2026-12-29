@@ -202,6 +202,7 @@ private fun NotificationEventType.defaultSeverity(): NotificationSeverity =
         NotificationEventType.RETURN_PIN_CREATED,
         NotificationEventType.MERCHANT_SLA_WARNING,
         NotificationEventType.ORDER_READY_FOR_PICKUP,
+        NotificationEventType.DELIVERY_REQUEST_RECEIVED,
         NotificationEventType.RIDER_MISSION_OFFERED,
         NotificationEventType.RIDER_MISSION_UPDATED -> NotificationSeverity.ACTION_REQUIRED
         NotificationEventType.DELIVERY_PROBLEM_REPORTED,
@@ -219,6 +220,8 @@ private fun NotificationEventType.defaultTitle(): String =
         NotificationEventType.ADMIN_LIVE_UPDATE_TEST -> AdminNotificationTestTitle
         NotificationEventType.ORDER_CREATED -> "Order created"
         NotificationEventType.PAYMENT_CONFIRMED -> "Payment confirmed"
+        NotificationEventType.DELIVERY_REQUEST_RECEIVED -> "Demande de livraison"
+        NotificationEventType.DELIVERY_REQUEST_ANSWERED -> "Réponse à votre demande de livraison"
         NotificationEventType.BARGAINING_PROPOSAL_CREATED -> "New bargaining proposal"
         NotificationEventType.BARGAINING_COUNTERED -> "Bargaining counter received"
         NotificationEventType.BARGAINING_ACCEPTED -> "Bargaining accepted"
@@ -253,6 +256,8 @@ private fun NotificationEventType.defaultBody(): String =
         NotificationEventType.ADMIN_LIVE_UPDATE_TEST -> AdminNotificationTestBody
         NotificationEventType.ORDER_CREATED -> "Your order has been created."
         NotificationEventType.PAYMENT_CONFIRMED -> "Payment was confirmed and fulfillment can continue."
+        NotificationEventType.DELIVERY_REQUEST_RECEIVED -> "Ouvrez Sequo pour répondre à la demande."
+        NotificationEventType.DELIVERY_REQUEST_ANSWERED -> "Ouvrez Sequo pour consulter la réponse."
         NotificationEventType.BARGAINING_PROPOSAL_CREATED -> "A customer sent a new price proposal."
         NotificationEventType.BARGAINING_COUNTERED -> "The seller sent a counter offer."
         NotificationEventType.BARGAINING_ACCEPTED -> "The negotiated price was accepted."

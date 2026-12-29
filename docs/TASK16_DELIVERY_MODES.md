@@ -36,7 +36,7 @@ DELIVERY_DEFERRED_ETA_MIN_MINUTES
 DELIVERY_DEFERRED_ETA_MAX_MINUTES
 ```
 
-Also configure the existing `sequo.cart.straight-line-dispatch-origin` / its existing environment setting. ETA windows are configured service estimates captured at checkout, not live GPS predictions or a booked delivery appointment. No nonexistent road-distance/provider integration is claimed. Approval must clarify whether windows include preparation before production enablement.
+Set `SEQUO_CART_STRAIGHT_LINE_DISPATCH_ORIGIN` to the approved `latitude,longitude` pair when using Compose. It maps to `sequo.cart.straight-line-dispatch-origin`. With a zone and radius configured, home addresses outside that radius cannot receive a quote. ETA windows are service estimates captured at checkout. Confirm whether they include preparation before enabling them in production.
 
 V44 adds nullable delivery-option/assignment/fee-estimate fields plus a false-default subscriber flag to missions. Existing records are not inferred into new modes or silently reassigned.
 

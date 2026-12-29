@@ -57,6 +57,8 @@ class NotificationRoutingService {
                 if (eventType == NotificationEventType.BARGAINING_ACCEPTED) addMerchants(recipients, context)
             }
             NotificationEventType.MERCHANT_ACCEPTED_ORDER,
+            NotificationEventType.DELIVERY_REQUEST_RECEIVED,
+            NotificationEventType.DELIVERY_REQUEST_ANSWERED,
             NotificationEventType.MERCHANT_REJECTED_ORDER,
             NotificationEventType.MERCHANT_CANCELLED_ORDER,
             NotificationEventType.MERCHANT_CANCELLATION_REVIEW_REQUESTED,

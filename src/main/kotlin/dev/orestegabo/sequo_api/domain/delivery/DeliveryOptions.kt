@@ -9,6 +9,9 @@ import org.springframework.stereotype.Service
 
 enum class DeliveryModeChoice { EXPRESS, CLASSIC, DEFERRED }
 
+internal class DeliveryAddressOutsideZone : IllegalArgumentException("This address is outside the delivery area.")
+internal class DeliveryOptionUnavailable : IllegalArgumentException("This delivery option is unavailable. Review a new quote.")
+
 data class DeliveryModeOffer(val id: DeliveryModeChoice, val missionMode: DeliveryMissionRecordMode,
     val etaMinMinutes: Int, val etaMaxMinutes: Int, val zoneId: String, val deliveryFeeCfa: Int,
     val scheduledPricing: ScheduledDeliveryPricingBreakdown? = null)
@@ -30,10 +33,14 @@ fun readDeliveryModeOffer(payload: String): DeliveryModeOffer {
 
 @Service
 class DeliveryOptionsService(private val environment: Environment, private val benefits: dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitsService) {
-    fun offers(distanceKm: Double, deliveryFeeCfa: Int): List<DeliveryModeOffer> {
+    fun offers(distanceKm: Double, deliveryFeeCfa: Int, requireHomeCoverage: Boolean = false): List<DeliveryModeOffer> {
         val zone = environment.getProperty("sequo.delivery.zone-id").orEmpty().trim()
         val limit = environment.getProperty("sequo.delivery.max-distance-km")?.toDoubleOrNull()
-        if (zone.isBlank() || limit == null || !limit.isFinite() || limit <= 0 || distanceKm > limit) return emptyList()
+        if (zone.isBlank() || limit == null || !limit.isFinite() || limit <= 0) return emptyList()
+        if (distanceKm > limit) {
+            if (requireHomeCoverage) throw DeliveryAddressOutsideZone()
+            return emptyList()
+        }
         return DeliveryModeChoice.entries.mapNotNull { choice ->
             val key = "sequo.delivery.modes.${choice.name.lowercase()}"
             val min = environment.getProperty("$key.eta-min-minutes")?.toIntOrNull()
@@ -48,7 +55,7 @@ class DeliveryOptionsService(private val environment: Environment, private val b
     }
     fun select(choice: String?, offers: List<DeliveryModeOffer>): DeliveryModeOffer? =
         if (choice == null) offers.firstOrNull { it.id == DeliveryModeChoice.EXPRESS }
-        else requireNotNull(offers.firstOrNull { it.id.name == choice }) { "Delivery option is unavailable. Review a new quote." }
+        else offers.firstOrNull { it.id.name == choice } ?: throw DeliveryOptionUnavailable()
 
     fun subscriberPriority(customerId: String, now: Instant = Instant.now()): Boolean = benefits.subscriberPriority(customerId)
 }
