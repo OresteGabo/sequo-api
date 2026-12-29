@@ -50,6 +50,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
@@ -2126,6 +2127,42 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
                 "deviceJourneysVerified" to false, "providerPaymentVerified" to false,
             )), java.nio.file.StandardOpenOption.CREATE_NEW)
         }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "SEQUO_RELAY_JOURNEY_TEST_URL", matches = ".+")
+    fun migratedWaxFabricGetsRelayQuoteAndGroceriesStillRequireHomeDelivery() {
+        val customer = fixture()
+        val site = relayFixture()
+        val wax = "pagne-wax-6-yards"
+        val grocery = "tomato-onion-basket"
+        val cartPath = "/api/cart"
+        val pointsPath = "$cartPath/relay-points"
+        val quotePath = "$cartPath/quote?relayPointId=${site.id}"
+
+        assertEquals("fashion", read("GET", "/api/catalog/products/$wax", customer.token)["category"].asText())
+        val references = read("GET", "/api/catalog/product-references?q=Pagne%20wax%206%20yards", customer.token)
+        val reference = references.single { it["name"].asText() == "Pagne wax 6 yards" }
+        assertEquals("fashion", reference["category"].asText())
+        assertEquals("grocery", read("GET", "/api/catalog/products/$grocery", customer.token)["category"].asText())
+
+        assertEquals(200, call("DELETE", cartPath, customer.token).statusCode())
+        fun addProduct(id: String): JsonNode {
+            val response = call("PUT", "$cartPath/items", customer.token, """{"productId":"$id","quantity":1}""")
+            assertEquals(200, response.statusCode(), response.body())
+            return json.readTree(response.body())["items"].single { it["product"]["id"].asText() == id }
+        }
+
+        assertFalse(addProduct(wax).hasNonNull("relayRestriction"))
+        assertTrue(read("GET", pointsPath, customer.token).any { it["id"].asText() == site.id })
+        val relayQuote = read("GET", quotePath, customer.token)
+        assertEquals("RELAY", relayQuote["fulfillmentMode"].asText())
+        assertEquals(site.id, relayQuote["relayPointId"].asText())
+        assertEquals(17_500, relayQuote["productTotalCfa"].asInt())
+
+        assertEquals("FOOD_OR_GROCERY", addProduct(grocery)["relayRestriction"].asText())
+        assertTrue(read("GET", pointsPath, customer.token).isEmpty)
+        assertEquals(400, call("GET", quotePath, customer.token).statusCode())
     }
 
     @Test
