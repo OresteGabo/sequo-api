@@ -79,7 +79,7 @@ class EndpointMappingAuditTest @Autowired constructor(
     private companion object {
         val HTTP_METHODS = setOf(RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE)
 
-        // These entry points authenticate a login credential, a payment capability/provider, or serve public catalog data.
+        // These entry points serve public data or authenticate a credential inside the handler.
         val PUBLIC_ROUTES = buildSet {
             for (prefix in listOf("/api/auth", "/api/v1/auth")) {
                 for (suffix in listOf(
@@ -106,6 +106,7 @@ class EndpointMappingAuditTest @Autowired constructor(
                 "/api/admin-auth/development-access", "/api/admin-auth/development-session",
                 "/api/admin-auth/login-requests", "/api/admin-auth/login-requests/{requestId}/exchange",
                 "/api/admin-auth/email-codes", "/api/admin-auth/email-codes/verify",
+                "/api/delivery-requests/link/view", "/api/delivery-requests/link/reply",
                 "/api/partner-applications", "/api/payments/webhooks/yas_togo", "/api/payments/webhooks/moov_africa",
                 "/api/payments/kkiapay/webhook", "/api/payments/kkiapay/complete", "/api/catalog/products/{productId}/customizations/quote",
             ).forEach { add(RequestMethod.POST to it) }
