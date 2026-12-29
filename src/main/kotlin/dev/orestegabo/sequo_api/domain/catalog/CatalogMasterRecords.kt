@@ -14,6 +14,7 @@ import jakarta.persistence.Table
 import jakarta.persistence.Version
 import java.time.Instant
 import java.time.LocalDate
+import org.hibernate.annotations.ColumnDefault
 
 enum class CatalogProductStatus {
     ACTIVE,
@@ -130,6 +131,7 @@ class ProductRecord(
     var estimatedRestockDate: LocalDate? = null,
 
     @Column(name = "merchant_paused", nullable = false)
+    @ColumnDefault("false")
     var merchantPaused: Boolean = false,
 
     @Enumerated(EnumType.STRING)

@@ -1647,7 +1647,10 @@ class CommerceService(
         deviceId: String,
         expectedRevision: Long? = null,
     ): CatalogProductDto {
-        return uploadProductCameraPhoto(lockMerchantProduct(merchantId, productId), file, capturedAt, deviceId, expectedRevision)
+        return uploadProductCameraPhoto(
+            lockMerchantProduct(merchantId, productId), file, capturedAt, deviceId, expectedRevision,
+            includeMerchantAvailability = true,
+        )
     }
 
     @Transactional
@@ -1675,7 +1678,7 @@ class CommerceService(
             product.updatedAt = Instant.now()
             products.flush()
         }
-        return catalogDtos(listOf(product), true).single()
+        return catalogDtos(listOf(product), true, includeMerchantAvailability = true).single()
     }
 
     @Transactional
@@ -1691,6 +1694,7 @@ class CommerceService(
         capturedAt: Instant,
         deviceId: String,
         expectedRevision: Long? = null,
+        includeMerchantAvailability: Boolean = false,
     ): CatalogProductDto {
         product.requireShopManagedPhotos()
         validateCameraUpload(file, capturedAt, expectedRevision)
@@ -1703,14 +1707,14 @@ class CommerceService(
         ) {
             if (expectedRevision != null && expectedRevision != product.version) throw CatalogCameraConflict()
         }
-        if (!write.changed) return catalogDtos(listOf(product), true).single()
+        if (!write.changed) return catalogDtos(listOf(product), true, includeMerchantAvailability = includeMerchantAvailability).single()
         product.imageUrl = requireNotNull(write.snapshot.publicUrl)
         product.cameraVerified = true
         product.capturedAtLabel = capturedAt.toString()
         catalogGallery.primaryReplaced(product)
         product.updatedAt = Instant.now()
         products.flush()
-        return catalogDtos(listOf(product), true).single()
+        return catalogDtos(listOf(product), true, includeMerchantAvailability = includeMerchantAvailability).single()
     }
 
     private fun validateCameraUpload(file: MultipartFile, capturedAt: Instant, expectedRevision: Long?) {
