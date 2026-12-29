@@ -8,6 +8,8 @@ import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.auth.UserSession
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
+import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRecord
+import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRepository
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMission
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordDestination
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRecordMode
@@ -66,6 +68,7 @@ class AdminOrderQueueHttpTest @Autowired constructor(
     private val users: UserRepository,
     private val jwt: JwtService,
     private val merchants: CommerceMerchantRepository,
+    private val storefronts: MerchantStorefrontRepository,
     private val orders: CustomerOrderRecordRepository,
     private val checkouts: PendingPaymentCheckoutRepository,
     private val parts: MerchantSubOrderRepository,
@@ -91,12 +94,17 @@ class AdminOrderQueueHttpTest @Autowired constructor(
         val older = at.minusSeconds(604800)
         val futureDue = at.plusSeconds(600)
         merchants.save(MerchantRecord(id = "queue-shop", name = "Fixture shop"))
+        merchants.save(MerchantRecord(id = "queue-other-shop", name = "Other shop"))
+        storefronts.save(MerchantStorefrontRecord(merchantId = "queue-shop", contactPhone = "+99912345678"))
+        storefronts.save(MerchantStorefrontRecord(merchantId = "queue-other-shop", contactPhone = "+99987654321"))
+        val merchantReference = references.reference(PublicReferenceKind.MERCHANT, "queue-shop")
 
         order("unanswered", customerId, older)
         part("unanswered", MerchantSubOrderStatus.MERCHANT_PENDING, older, response = at)
         order("packing", customerId, older.plusSeconds(1))
         part("packing", MerchantSubOrderStatus.PREPARING, older, packing = at.minusSeconds(4))
-        part("packing", MerchantSubOrderStatus.ACCEPTED, older.plusSeconds(1), packing = futureDue.plusSeconds(1))
+        part("packing", MerchantSubOrderStatus.ACCEPTED, older.plusSeconds(1),
+            packing = Instant.now().plusSeconds(86_400), merchantId = "queue-other-shop")
 
         order("future", customerId, at.minusSeconds(1200))
         part("future", MerchantSubOrderStatus.MERCHANT_PENDING, at.minusSeconds(1200), sellerSla = at.minusSeconds(10), response = futureDue)
@@ -159,6 +167,15 @@ class AdminOrderQueueHttpTest @Autowired constructor(
         assertEquals(at.minusSeconds(4), signals["packing"]?.dueAt)
         assertEquals(at, signals["rider"]?.since)
         assertEquals(at.minusSeconds(30), signals["relay"]?.since)
+        assertTrue(signals.values.all { it.merchantContacts.isEmpty() })
+        val withContacts = service.page(AdminOrderQueueView.ATTENTION, 0, null, at, includeMerchantContacts = true)
+        val affectedContacts = withContacts.rows.associate { it.order.id to it.queueSignals.single().merchantContacts }
+        val expectedContact = AdminOrderQueueMerchantContact("Fixture shop", merchantReference, "+99912345678")
+        listOf("unanswered", "packing", "response-review", "cancellation").forEach { orderId ->
+            assertEquals(listOf(expectedContact), affectedContacts[orderId])
+        }
+        assertEquals(emptyList(), affectedContacts["rider"])
+        assertEquals(emptyList(), affectedContacts["relay"])
         val pending = service.page(AdminOrderQueueView.PENDING, 0, null, at)
         assertEquals(listOf("untimed", "future"), pending.rows.map { it.order.id })
         assertNull(pending.rows.first().queueSignals.single().dueAt)
@@ -183,7 +200,24 @@ class AdminOrderQueueHttpTest @Autowired constructor(
         assertFalse(response.body().contains("private-payment-reference"))
         assertFalse(response.body().contains("private rider notes"))
         assertFalse(response.body().contains("private custody metadata"))
+        assertFalse(response.body().contains("merchantContacts"))
+        val contactsResponse = get("?view=attention&includeMerchantContacts=true", operator)
+        assertEquals(200, contactsResponse.statusCode())
+        val packingWire = json.readTree(contactsResponse.body())["rows"].first { it["id"].asText() == "packing" }
+        val packingContacts = packingWire["queueSignals"].single()["merchantContacts"]
+        assertEquals("+99912345678", packingContacts.single()["phoneNumber"].asText())
+        assertFalse(get("?view=all&page=1&includeMerchantContacts=true", operator).body().contains("merchantContacts"))
+        assertEquals(403, get("?view=attention&includeMerchantContacts=true", support).statusCode())
         assertNull(references.findReference(PublicReferenceKind.ORDER, "unanswered"))
+
+        assertEquals(403, get("", customer, "attention-count").statusCode())
+        val countResponse = get("", operator, "attention-count")
+        assertEquals(200, countResponse.statusCode())
+        assertEquals("no-store", countResponse.headers().firstValue("Cache-Control").orElseThrow())
+        val count = json.readTree(countResponse.body())
+        assertEquals(7L, count["attentionCount"].asLong())
+        assertTrue(count["nextDeadlineAt"].isTextual)
+        assertFalse(count.has("rows"))
 
         val reference = references.reference(PublicReferenceKind.ORDER, "unanswered")
         val normalized = reference.lowercase().replace("-", "")
@@ -231,14 +265,15 @@ class AdminOrderQueueHttpTest @Autowired constructor(
 
     private fun part(orderId: String, status: MerchantSubOrderStatus, createdAt: Instant, response: Instant? = null,
         sellerSla: Instant? = null, packing: Instant? = null, disposition: String? = null,
+        merchantId: String = "queue-shop",
     ): MerchantSubOrder = parts.save(MerchantSubOrder(
-        subOrderCode = "$orderId-${status.name}", orderId = orderId, merchantId = "queue-shop", status = status,
+        subOrderCode = "$orderId-${status.name}", orderId = orderId, merchantId = merchantId, status = status,
         sellerResponseDueAt = sellerSla, responseDeadlineAt = response, packingDueAt = packing,
         responseDisposition = disposition, createdAt = createdAt, updatedAt = createdAt,
     ))
 
-    private fun get(query: String, user: User?): HttpResponse<String> {
-        val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/admin/web/orders/queue$query"))
+    private fun get(query: String, user: User?, resource: String = "queue"): HttpResponse<String> {
+        val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/admin/web/orders/$resource$query"))
         if (user != null) {
             val token = jwt.generateAccessToken(UserSession(requireNotNull(user.id), user.email, user.provider, user.roles))
             request.header("Authorization", "Bearer $token")

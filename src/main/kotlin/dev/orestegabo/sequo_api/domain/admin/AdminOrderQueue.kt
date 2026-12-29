@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonUnwrapped
 import dev.orestegabo.sequo.reference.HumanReference
 import dev.orestegabo.sequo.reference.PublicReferenceKind
@@ -28,7 +29,15 @@ enum class AdminOrderQueueView { ALL, PENDING, ATTENTION }
 
 enum class AdminOrderQueueReason { MERCHANT_RESPONSE, PREPARATION, MERCHANT_REVIEW, DELIVERY_PROBLEM, RELAY_PROBLEM }
 
-data class AdminOrderQueueSignal(val reason: AdminOrderQueueReason, val since: Instant, val dueAt: Instant? = null)
+data class AdminOrderQueueSignal(
+    val reason: AdminOrderQueueReason,
+    val since: Instant,
+    val dueAt: Instant? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val merchantContacts: List<AdminOrderQueueMerchantContact> = emptyList(),
+)
+
+data class AdminOrderQueueMerchantContact(val name: String, val publicReference: String?, val phoneNumber: String?)
 
 data class AdminOrderQueueRow(
     @get:JsonUnwrapped val order: AdminOrderDto,
@@ -48,7 +57,11 @@ data class AdminOrderQueuePage(
     val nextDeadlineAt: Instant?,
 )
 
+data class AdminOrderAttentionCount(val attentionCount: Long, val evaluatedAt: Instant, val nextDeadlineAt: Instant?)
+
 data class AdminOrderQueueIncident(val orderId: String, val since: Instant)
+private data class MerchantReviewIncident(val orderId: String, val merchantId: String, val since: Instant)
+private data class MerchantContactRecord(val id: String, val name: String, val phoneNumber: String?)
 
 private const val PAGE_SIZE = 50
 private const val MAX_PAGE = (Int.MAX_VALUE / PAGE_SIZE) - 1
@@ -78,6 +91,8 @@ private const val NEEDS_ATTENTION = """
         select 1 from RelayParcelRecord parcel where parcel.orderId = o.id and $RELAY_PROBLEM
     )
 """
+private const val OPEN_ORDER_NEEDS_ATTENTION = "$OPEN_ORDER and ($NEEDS_ATTENTION)"
+private val businessPhonePattern = Regex("^\\+[1-9][0-9]{7,14}$")
 private const val SEARCH_ORDERS = "lower(o.id) = :term or lower(o.customerId) = :term or o.id = :orderId or o.customerId = :customerId"
 private const val SEARCH_PUBLIC_REFERENCES = """
     exists (
@@ -93,13 +108,19 @@ class AdminOrderQueueService(
     private val references: PublicReferenceRegistry,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    fun page(view: AdminOrderQueueView, page: Int, search: String?, evaluatedAt: Instant = Instant.now()): AdminOrderQueuePage {
+    fun page(
+        view: AdminOrderQueueView,
+        page: Int,
+        search: String?,
+        evaluatedAt: Instant = Instant.now(),
+        includeMerchantContacts: Boolean = false,
+    ): AdminOrderQueuePage {
         requireApiInput(page in 0..MAX_PAGE) { "page is outside the supported range." }
         val term = ApiInputPolicy.optionalShortText(search, "q", 160)
         val filters = when (view) {
             AdminOrderQueueView.ALL -> "1 = 1"
             AdminOrderQueueView.PENDING -> "$OPEN_ORDER and not ($NEEDS_ATTENTION)"
-            AdminOrderQueueView.ATTENTION -> "$OPEN_ORDER and ($NEEDS_ATTENTION)"
+            AdminOrderQueueView.ATTENTION -> OPEN_ORDER_NEEDS_ATTENTION
         }
         val partial = term?.takeIf { HumanReference.kind(it) == null }
             ?.filterNot { it == ' ' || it == '-' }?.takeIf { it.length in 1..HumanReference.SYMBOL_COUNT }
@@ -124,7 +145,7 @@ class AdminOrderQueueService(
         val rows = query("select o from CustomerOrderRecord o where $where order by $sort", CustomerOrderRecord::class.java, parameters)
             .setFirstResult(page * PAGE_SIZE).setMaxResults(PAGE_SIZE).resultList
         val openCount = count(OPEN_ORDER)
-        val attentionCount = count("$OPEN_ORDER and ($NEEDS_ATTENTION)", mapOf("evaluatedAt" to evaluatedAt))
+        val attentionCount = countAttention(evaluatedAt)
         val pendingCount = openCount - attentionCount
         val total = if (term != null) count(where, parameters) else when (view) {
             AdminOrderQueueView.ALL -> count(where)
@@ -132,13 +153,22 @@ class AdminOrderQueueService(
             AdminOrderQueueView.ATTENTION -> attentionCount
         }
 
-        val signals = signals(rows.filter { it.orderStatus == CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT }.map { it.id })
+        val openOrderIds = rows.filter { it.orderStatus == CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT }.map { it.id }
+        val includeContactsAt = evaluatedAt.takeIf { view == AdminOrderQueueView.ATTENTION && includeMerchantContacts }
+        val signals = signals(openOrderIds, includeContactsAt)
         val orderReferences = referencesFor(PublicReferenceKind.ORDER, rows.map { it.id })
         val customerReferences = referencesFor(PublicReferenceKind.USER, rows.map { it.customerId })
         return AdminOrderQueuePage(rows.map { row ->
             AdminOrderQueueRow(row.toAdminDto(), orderReferences[row.id], customerReferences[row.customerId], signals[row.id].orEmpty())
         }, page, PAGE_SIZE, total, pendingCount, attentionCount, evaluatedAt, nextDeadline(evaluatedAt))
     }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun attentionCount(evaluatedAt: Instant = Instant.now()): AdminOrderAttentionCount =
+        AdminOrderAttentionCount(countAttention(evaluatedAt), evaluatedAt, nextDeadline(evaluatedAt))
+
+    private fun countAttention(evaluatedAt: Instant): Long =
+        count(OPEN_ORDER_NEEDS_ATTENTION, mapOf("evaluatedAt" to evaluatedAt))
 
     private fun count(where: String, parameters: Map<String, Any?> = emptyMap()): Long =
         query("select count(o) from CustomerOrderRecord o where $where", Long::class.javaObjectType, parameters).singleResult
@@ -154,41 +184,83 @@ class AdminOrderQueueService(
             where $OPEN_ORDER and $pending and $field > :at
         """.trimIndent(), Instant::class.java, mapOf("at" to at)).singleResult
 
-    private fun signals(orderIds: List<String>): Map<String, List<AdminOrderQueueSignal>> {
+    private fun signals(orderIds: List<String>, includeContactsAt: Instant?): Map<String, List<AdminOrderQueueSignal>> {
         if (orderIds.isEmpty()) return emptyMap()
         val byOrder = mutableMapOf<String, MutableList<AdminOrderQueueSignal>>()
+        val responsibleMerchants = mutableMapOf<Pair<String, AdminOrderQueueReason>, MutableSet<String>>()
+        fun recordSignal(orderId: String, signal: AdminOrderQueueSignal, merchantId: String? = null) {
+            byOrder.getOrPut(orderId, ::mutableListOf).add(signal)
+            if (includeContactsAt == null || merchantId == null) return
+            if (signal.reason == AdminOrderQueueReason.MERCHANT_REVIEW || signal.dueAt?.let { it <= includeContactsAt } == true) {
+                responsibleMerchants.getOrPut(orderId to signal.reason, ::linkedSetOf).add(merchantId)
+            }
+        }
         val parameters = mapOf("orderIds" to orderIds)
         val merchantParts = query("""
             select part from MerchantSubOrder part where part.orderId in :orderIds
             and ($RESPONSE_PENDING or $PACKING_PENDING or $RESPONSE_REVIEW)
         """.trimIndent(), MerchantSubOrder::class.java, parameters).resultList
         merchantParts.forEach { part ->
-            val signals = byOrder.getOrPut(part.orderId, ::mutableListOf)
             when (part.status) {
-                MerchantSubOrderStatus.MERCHANT_PENDING -> signals.add(
+                MerchantSubOrderStatus.MERCHANT_PENDING -> recordSignal(part.orderId,
                     AdminOrderQueueSignal(AdminOrderQueueReason.MERCHANT_RESPONSE, part.createdAt, part.responseDeadlineAt ?: part.sellerResponseDueAt),
+                    part.merchantId,
                 )
-                MerchantSubOrderStatus.ACCEPTED, MerchantSubOrderStatus.PREPARING -> signals.add(
+                MerchantSubOrderStatus.ACCEPTED, MerchantSubOrderStatus.PREPARING -> recordSignal(part.orderId,
                     AdminOrderQueueSignal(AdminOrderQueueReason.PREPARATION, part.preparingAt ?: part.acceptedAt ?: part.createdAt, part.packingDueAt),
+                    part.merchantId,
                 )
                 else -> Unit
             }
             if (part.responseDisposition == MerchantResponseDeadlineService.OPERATIONS_REVIEW_REQUIRED) {
-                signals.add(AdminOrderQueueSignal(AdminOrderQueueReason.MERCHANT_REVIEW, part.responseExpiredAt ?: part.updatedAt))
+                recordSignal(part.orderId, AdminOrderQueueSignal(AdminOrderQueueReason.MERCHANT_REVIEW, part.responseExpiredAt ?: part.updatedAt), part.merchantId)
             }
         }
-        incidents("MerchantCancellationRecord", "cancellation", "createdAt", CANCELLATION_REVIEW, parameters)
-            .forEach { byOrder.getOrPut(it.orderId, ::mutableListOf).add(AdminOrderQueueSignal(AdminOrderQueueReason.MERCHANT_REVIEW, it.since)) }
+        if (includeContactsAt == null) {
+            incidents("MerchantCancellationRecord", "cancellation", "createdAt", CANCELLATION_REVIEW, parameters)
+                .forEach { recordSignal(it.orderId, AdminOrderQueueSignal(AdminOrderQueueReason.MERCHANT_REVIEW, it.since)) }
+        } else {
+            merchantReviewIncidents(parameters)
+                .forEach { recordSignal(it.orderId, AdminOrderQueueSignal(AdminOrderQueueReason.MERCHANT_REVIEW, it.since), it.merchantId) }
+        }
         incidents("DeliveryMission", "mission", "updatedAt", DELIVERY_PROBLEM, parameters)
-            .forEach { byOrder.getOrPut(it.orderId, ::mutableListOf).add(AdminOrderQueueSignal(AdminOrderQueueReason.DELIVERY_PROBLEM, it.since)) }
+            .forEach { recordSignal(it.orderId, AdminOrderQueueSignal(AdminOrderQueueReason.DELIVERY_PROBLEM, it.since)) }
         relayIncidents(parameters)
-            .forEach { byOrder.getOrPut(it.orderId, ::mutableListOf).add(AdminOrderQueueSignal(AdminOrderQueueReason.RELAY_PROBLEM, it.since)) }
+            .forEach { recordSignal(it.orderId, AdminOrderQueueSignal(AdminOrderQueueReason.RELAY_PROBLEM, it.since)) }
 
         // A multi-merchant order is a single work item. Keep the earliest deadline for each stage.
-        return byOrder.mapValues { (_, signals) ->
-            signals.groupBy(AdminOrderQueueSignal::reason).values.map { reasonSignals ->
-                reasonSignals.minWith(compareBy({ it.dueAt ?: Instant.MAX }, { it.since }))
+        val contacts = merchantContacts(responsibleMerchants.values.flatten().distinct())
+        return byOrder.mapValues { (orderId, signals) ->
+            signals.groupBy(AdminOrderQueueSignal::reason).map { (reason, reasonSignals) ->
+                val signal = reasonSignals.minWith(compareBy({ it.dueAt ?: Instant.MAX }, { it.since }))
+                val affectedContacts = responsibleMerchants[orderId to reason].orEmpty().mapNotNull(contacts::get)
+                    .sortedWith(compareBy({ it.name }, { it.publicReference }))
+                signal.copy(merchantContacts = affectedContacts)
             }
+        }
+    }
+
+    private fun merchantReviewIncidents(parameters: Map<String, Any?>) =
+        query("""
+            select cancellation.orderId, cancellation.merchantId, min(cancellation.createdAt)
+            from MerchantCancellationRecord cancellation
+            where cancellation.orderId in :orderIds and ($CANCELLATION_REVIEW)
+            group by cancellation.orderId, cancellation.merchantId
+        """.trimIndent(), MerchantReviewIncident::class.java, parameters).resultList
+
+    private fun merchantContacts(merchantIds: List<String>): Map<String, AdminOrderQueueMerchantContact> {
+        if (merchantIds.isEmpty()) return emptyMap()
+        val references = referencesFor(PublicReferenceKind.MERCHANT, merchantIds)
+        return query("""
+            select merchant.id, merchant.name, storefront.contactPhone
+            from MerchantRecord merchant
+            left join MerchantStorefrontRecord storefront on storefront.merchantId = merchant.id
+            where merchant.id in :merchantIds
+        """.trimIndent(), MerchantContactRecord::class.java, mapOf("merchantIds" to merchantIds)).resultList.associate { merchant ->
+            merchant.id to AdminOrderQueueMerchantContact(
+                merchant.name, references[merchant.id],
+                merchant.phoneNumber?.trim()?.takeIf(businessPhonePattern::matches),
+            )
         }
     }
 
@@ -232,6 +304,7 @@ class AdminOrderQueueController(private val service: AdminOrderQueueService) {
         @RequestParam(defaultValue = "all") view: String,
         @RequestParam(defaultValue = "0") page: Int,
         @RequestParam(required = false) q: String?,
+        @RequestParam(defaultValue = "false") includeMerchantContacts: Boolean,
     ): ResponseEntity<Any> = adminControlRead(authentication) {
         val queue = when (view.lowercase()) {
             "all" -> AdminOrderQueueView.ALL
@@ -240,6 +313,12 @@ class AdminOrderQueueController(private val service: AdminOrderQueueService) {
             else -> null
         }
         requireApiInput(queue != null) { "view must be all, pending or attention." }
-        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.page(requireNotNull(queue), page, q))
+        ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(service.page(requireNotNull(queue), page, q, includeMerchantContacts = includeMerchantContacts))
+    }
+
+    @GetMapping("/api/admin/web/orders/attention-count")
+    fun attentionCount(authentication: Authentication?): ResponseEntity<Any> = adminControlRead(authentication) {
+        ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.attentionCount())
     }
 }
