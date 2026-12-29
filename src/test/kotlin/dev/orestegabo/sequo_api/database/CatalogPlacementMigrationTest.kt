@@ -90,5 +90,12 @@ class CatalogPlacementMigrationTest {
         assertEquals("Shoes", suggestedSubtype("ref-sandals"))
         assertEquals("Audio", suggestedSubtype("ref-headphones"))
         assertNull(suggestedSubtype("ref-custom-fixture-same-name"))
+        val existingAvailability = jdbc.queryForMap(
+            "select merchant_paused, estimated_restock_date, pause_reason from products where id = ?",
+            "existing-shirt-offer",
+        )
+        assertEquals(false, existingAvailability["merchant_paused"])
+        assertNull(existingAvailability["estimated_restock_date"])
+        assertNull(existingAvailability["pause_reason"])
     }
 }

@@ -20,7 +20,9 @@ import dev.orestegabo.sequo_api.domain.catalog.CatalogGallery
 import dev.orestegabo.sequo_api.domain.catalog.CatalogGalleryError
 import dev.orestegabo.sequo_api.domain.catalog.MerchantCatalogGalleryDto
 import dev.orestegabo.sequo_api.domain.catalog.SaveCatalogGalleryRequest
+import dev.orestegabo.sequo_api.domain.catalog.CatalogProductAvailability
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
+import dev.orestegabo.sequo_api.domain.catalog.CatalogProductPauseReason
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
 import dev.orestegabo.sequo_api.domain.catalog.CatalogUnavailabilityCode
@@ -111,6 +113,8 @@ import org.springframework.web.multipart.MultipartFile
 import tools.jackson.databind.annotation.JsonDeserialize
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.time.format.DateTimeParseException
 import java.util.UUID
 
@@ -465,6 +469,12 @@ data class CatalogProductDto(
     val productLibraryItemId: String? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val productLibraryItem: ProductLibraryItemDto? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val estimatedRestockDate: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val availability: CatalogProductAvailability? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val pauseReason: CatalogProductPauseReason? = null,
 )
 
 data class CatalogPromotionDto(
@@ -571,6 +581,23 @@ data class PatchCatalogProductRequest(
     val packageVolumeMl: Int? = null,
     val productLibraryItemId: String? = null,
 )
+
+data class MerchantProductAvailabilityRequest(
+    val availability: CatalogProductAvailability,
+    @param:JsonDeserialize(using = CatalogRevisionDeserializer::class)
+    val expectedRevision: Long? = null,
+    val estimatedRestockDate: String? = null,
+    val pauseReason: CatalogProductPauseReason? = null,
+)
+
+private data class MerchantAvailabilityDetails(
+    val paused: Boolean,
+    val estimatedRestockDate: LocalDate?,
+    val pauseReason: CatalogProductPauseReason?,
+) {
+    fun matches(product: ProductRecord) =
+        paused == product.merchantPaused && estimatedRestockDate == product.estimatedRestockDate && pauseReason == product.pauseReason
+}
 
 data class MerchantProductPhotoRequest(
     val merchantId: String? = null,
@@ -909,6 +936,7 @@ class CommerceService(
                     outOfStock = product.outOfStock,
                     canAcceptOrders = product.canAcceptOrders == true,
                     orderingMode = product.orderingMode,
+                    estimatedRestockDate = product.estimatedRestockDate,
                 )
             }
         return PackagedItemOffersDto(item, offers, page, limit, matches.hasNext())
@@ -1001,6 +1029,7 @@ class CommerceService(
     fun listMerchantProducts(merchantId: String): List<CatalogProductDto> = catalogDtos(
         products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(merchantId),
         showConfiguredBargaining = true,
+        includeMerchantAvailability = true,
     )
 
     @Transactional(readOnly = true)
@@ -1020,12 +1049,14 @@ class CommerceService(
         records: List<ProductRecord>,
         showConfiguredBargaining: Boolean,
         issueReferences: Boolean = true,
+        includeMerchantAvailability: Boolean = false,
     ): List<CatalogProductDto> {
         val sharedReferences = productReferences?.byIds(records.mapNotNull { it.productReferenceId }).orEmpty()
         val productIds = records.map { it.id }
         val libraryItems = productLibrary.byIds(records.mapNotNull { it.productLibraryItemId })
         val galleries = catalogGallery.galleries(records, libraryItems)
         val menus = platformCommerce.customizationsByProduct(productIds, galleries)
+        val today = LocalDate.now(ZoneOffset.UTC)
         return records.map { record ->
             val groups = menus[record.id].orEmpty()
             val gallery = galleries.getValue(record.id)
@@ -1037,6 +1068,7 @@ class CommerceService(
             val managed = record.usesLibraryManagedListing
             // Reviewed links add customer comparison while sellers keep their existing editor and gallery.
             val showAssociation = managed || !showConfiguredBargaining
+            val availability = record.merchantAvailability().takeIf { includeMerchantAvailability }
             record.toDto(showConfiguredBargaining, sharedReferences[record.productReferenceId], issueReferences).copy(
                 customizations = if (showConfiguredBargaining) groups else groups.filter { it.active },
                 imageUrl = coverUrl,
@@ -1050,6 +1082,12 @@ class CommerceService(
                 detail = if (managed && packagedItem != null) packagedItem.description else record.detail,
                 productLibraryItemId = record.productLibraryItemId.takeIf { showAssociation },
                 productLibraryItem = packagedItem.takeIf { showAssociation },
+                estimatedRestockDate = record.estimatedRestockDate?.takeIf {
+                    record.status == CatalogProductStatus.ACTIVE && record.outOfStock &&
+                        (includeMerchantAvailability || !it.isBefore(today))
+                }?.toString(),
+                availability = availability,
+                pauseReason = record.pauseReason.takeIf { availability == CatalogProductAvailability.PAUSED },
             )
         }
     }
@@ -1112,7 +1150,7 @@ class CommerceService(
         val existing = products.findById(productId).orElse(null)
         if (existing?.merchantCreateFingerprint != null) {
             if (existing.merchantCreateFingerprint != fingerprint) throw MerchantCatalogCreateConflict()
-            return catalogDtos(listOf(existing), true).single()
+            return catalogDtos(listOf(existing), true, includeMerchantAvailability = merchantWrite).single()
         }
 
         val libraryItem = libraryItemId?.let { productLibrary.requireSelectable(it) }
@@ -1182,15 +1220,20 @@ class CommerceService(
             ) {
                 throw MerchantCatalogCreateConflict()
             }
-            return catalogDtos(listOf(existing), true).single()
+            return catalogDtos(listOf(existing), true, includeMerchantAvailability = merchantWrite).single()
         }
-        if (libraryItem != null) return catalogDtos(listOf(products.saveAndFlush(candidate)), true).single()
-        if (initialOptions.isEmpty()) return products.save(candidate).toDto()
+        if (libraryItem != null) {
+            return catalogDtos(listOf(products.saveAndFlush(candidate)), true, includeMerchantAvailability = merchantWrite).single()
+        }
+        if (initialOptions.isEmpty()) {
+            val saved = products.save(candidate)
+            return saved.toDto().copy(availability = saved.merchantAvailability().takeIf { merchantWrite })
+        }
 
         // Creating the offer and its options in the same transaction keeps the listing private until both are valid.
         val saved = products.saveAndFlush(candidate)
         platformCommerce.replaceMerchantCustomizations(saved.id, ReplaceProductCustomizationsRequest(initialOptions), requireNotNull(merchantId))
-        return catalogDtos(listOf(saved), true).single()
+        return catalogDtos(listOf(saved), true, includeMerchantAvailability = merchantWrite).single()
     }
 
     @Transactional
@@ -1205,6 +1248,7 @@ class CommerceService(
 
     private fun applyProductUpdate(
         product: ProductRecord, request: PatchCatalogProductRequest, merchantWrite: Boolean = false,
+        availabilityDetails: MerchantAvailabilityDetails? = null,
     ): CatalogProductDto {
         requireApiInput(request.productLibraryItemId == null || request.productLibraryItemId == product.productLibraryItemId) {
             "Choose the library item when creating a new offer."
@@ -1306,11 +1350,25 @@ class CommerceService(
         if ("unitDeliveryWeightGrams" in clearing) product.unitDeliveryWeightGrams = null
         request.bulky?.let { product.bulky = it }
         request.outOfStock?.let { product.outOfStock = it }
+        if (availabilityDetails != null) {
+            product.merchantPaused = availabilityDetails.paused
+            product.estimatedRestockDate = availabilityDetails.estimatedRestockDate
+            product.pauseReason = availabilityDetails.pauseReason
+        } else if (request.status != null || request.outOfStock != null) {
+            // Older clients still change publication and stock independently.
+            if (product.status != CatalogProductStatus.INACTIVE) {
+                product.merchantPaused = false
+                product.pauseReason = null
+            }
+            if (product.status != CatalogProductStatus.ACTIVE || !product.outOfStock) {
+                product.estimatedRestockDate = null
+            }
+        }
         // Capture verification is written only by the validated upload path, never client metadata.
         request.sortOrder?.let { product.sortOrder = it }
         product.updatedAt = Instant.now()
         products.flush()
-        return catalogDtos(listOf(product), true).single()
+        return catalogDtos(listOf(product), true, includeMerchantAvailability = merchantWrite).single()
     }
 
     private fun verifyUniqueLibraryOffer(merchantId: String, itemId: String) {
@@ -1396,13 +1454,58 @@ class CommerceService(
     }
 
     @Transactional
-    fun updateMerchantProduct(merchantId: String, productId: String, request: PatchCatalogProductRequest): CatalogProductDto {
+    fun updateMerchantProduct(merchantId: String, productId: String, request: PatchCatalogProductRequest): CatalogProductDto =
+        updateMerchantProductState(merchantId, productId, request)
+
+    @Transactional
+    fun updateMerchantProductAvailability(
+        merchantId: String, productId: String, request: MerchantProductAvailabilityRequest,
+    ): CatalogProductDto {
+        val selection = request.availability
+        requireApiInput(request.estimatedRestockDate == null || selection == CatalogProductAvailability.OUT_OF_STOCK) {
+            "Enter a restock date only for an out-of-stock item."
+        }
+        requireApiInput(request.pauseReason == null || selection == CatalogProductAvailability.PAUSED) {
+            "Choose a pause reason only for a paused item."
+        }
+        val restockDate = request.estimatedRestockDate?.let { raw ->
+            val date = try { LocalDate.parse(raw) } catch (_: DateTimeParseException) { null }
+            requireApiInput(date != null && date.toString() == raw && raw.length == 10) {
+                "Enter a restock date in YYYY-MM-DD format."
+            }
+            date
+        }
+        val status = when (selection) {
+            CatalogProductAvailability.IN_STOCK, CatalogProductAvailability.OUT_OF_STOCK -> CatalogProductStatus.ACTIVE
+            CatalogProductAvailability.PAUSED -> CatalogProductStatus.INACTIVE
+            CatalogProductAvailability.ARCHIVED -> CatalogProductStatus.ARCHIVED
+        }
+        val expected = requireNotNull(request.expectedRevision) { "expectedRevision is required." }
+        val patch = PatchCatalogProductRequest(
+            status = status, outOfStock = selection == CatalogProductAvailability.OUT_OF_STOCK, expectedRevision = expected,
+        )
+        val details = MerchantAvailabilityDetails(selection == CatalogProductAvailability.PAUSED, restockDate, request.pauseReason)
+        return updateMerchantProductState(merchantId, productId, patch, details)
+    }
+
+    private fun updateMerchantProductState(
+        merchantId: String, productId: String, request: PatchCatalogProductRequest,
+        availabilityDetails: MerchantAvailabilityDetails? = null,
+    ): CatalogProductDto {
         val shop = if (request.status == CatalogProductStatus.ACTIVE) merchants.lockForCatalogCreate(merchantId) else null
         val product = lockMerchantProduct(merchantId, productId)
         val expected = request.expectedRevision
         require(expected == null || expected >= 0) { "expectedRevision must be non-negative." }
-        if (request.alreadyAppliedAvailability(product)) return catalogDtos(listOf(product), true).single()
+        if (request.alreadyAppliedAvailability(product) && availabilityDetails?.matches(product) != false) {
+            return catalogDtos(listOf(product), true, includeMerchantAvailability = true).single()
+        }
         if (expected != null && product.version != expected) throw MerchantCatalogStaleProduct()
+        requireApiInput(availabilityDetails?.paused != true || product.status != CatalogProductStatus.ARCHIVED) {
+            "Restore this archived listing before placing it on pause."
+        }
+        requireApiInput(availabilityDetails?.estimatedRestockDate?.isBefore(LocalDate.now(ZoneOffset.UTC)) != true) {
+            "The estimated restock date must be today or later."
+        }
         if (request.status == CatalogProductStatus.ACTIVE && product.status != CatalogProductStatus.ACTIVE) {
             requireApiInput(shop?.hasActiveModerationSuspension(Instant.now()) != true) {
                 "This shop is temporarily suspended. Review the decision in Shop notices before publishing."
@@ -1411,7 +1514,7 @@ class CommerceService(
                 "This shop must be approved and publicly visible before publishing a product."
             }
         }
-        return applyProductUpdate(product, request, merchantWrite = true)
+        return applyProductUpdate(product, request, merchantWrite = true, availabilityDetails = availabilityDetails)
     }
 
     @Transactional
@@ -2082,6 +2185,16 @@ class MerchantCatalogController(private val commerce: CommerceService, private v
             commerce.updateMerchantProduct(merchantId, productId, request)
         }
 
+    @PutMapping("/products/{productId}/availability")
+    fun updateAvailability(
+        authentication: Authentication?,
+        @PathVariable productId: String,
+        @RequestParam(required = false) merchantId: String?,
+        @RequestBody request: MerchantProductAvailabilityRequest,
+    ): ResponseEntity<Any> = merchantCatalogAccess(authentication, merchantId) {
+        commerce.updateMerchantProductAvailability(it, productId, request)
+    }
+
     @PostMapping("/products/{productId}/deactivate")
     fun deactivateProduct(
         authentication: Authentication?,
@@ -2310,6 +2423,12 @@ private fun PatchCatalogProductRequest.alreadyAppliedAvailability(product: Produ
     (status != null || outOfStock != null) && (status == null || status == product.status) &&
         (outOfStock == null || outOfStock == product.outOfStock) && clearFields.isNullOrEmpty() &&
         copy(status = null, outOfStock = null, expectedRevision = null, clearFields = null) == PatchCatalogProductRequest()
+
+private fun ProductRecord.merchantAvailability(): CatalogProductAvailability? = when (status) {
+    CatalogProductStatus.ACTIVE -> if (outOfStock) CatalogProductAvailability.OUT_OF_STOCK else CatalogProductAvailability.IN_STOCK
+    CatalogProductStatus.INACTIVE -> CatalogProductAvailability.PAUSED.takeIf { merchantPaused }
+    CatalogProductStatus.ARCHIVED -> CatalogProductAvailability.ARCHIVED
+}
 
 private fun ProductRecord.hasPurchasablePrice(): Boolean = basePriceCfa?.let { it > 0 } == true
 

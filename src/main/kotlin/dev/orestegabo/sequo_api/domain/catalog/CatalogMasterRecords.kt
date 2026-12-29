@@ -13,12 +13,17 @@ import jakarta.persistence.ManyToOne
 import jakarta.persistence.Table
 import jakarta.persistence.Version
 import java.time.Instant
+import java.time.LocalDate
 
 enum class CatalogProductStatus {
     ACTIVE,
     INACTIVE,
     ARCHIVED,
 }
+
+enum class CatalogProductAvailability { IN_STOCK, OUT_OF_STOCK, PAUSED, ARCHIVED }
+
+enum class CatalogProductPauseReason { SHOP_PAUSE, LOGISTICS, SUPPLIER_DELAY, SEASONAL, OTHER }
 
 @Entity
 @Table(name = "products")
@@ -120,6 +125,16 @@ class ProductRecord(
 
     @Column(name = "reviewed_product_library_link_id", length = 64)
     var reviewedProductLibraryLinkId: String? = null,
+
+    @Column(name = "estimated_restock_date")
+    var estimatedRestockDate: LocalDate? = null,
+
+    @Column(name = "merchant_paused", nullable = false)
+    var merchantPaused: Boolean = false,
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "pause_reason", length = 32)
+    var pauseReason: CatalogProductPauseReason? = null,
 )
 
 internal val ProductRecord.usesLibraryManagedListing: Boolean

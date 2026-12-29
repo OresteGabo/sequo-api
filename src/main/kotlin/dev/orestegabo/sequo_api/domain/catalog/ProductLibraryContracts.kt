@@ -34,6 +34,8 @@ data class PackagedItemOfferDto(
     val outOfStock: Boolean,
     val canAcceptOrders: Boolean,
     val orderingMode: ProductOrderingMode?,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val estimatedRestockDate: String? = null,
 )
 
 data class ProductLibraryItemDto(

@@ -85,6 +85,7 @@ class SecurityConfig(
             paths.matcher(HttpMethod.GET, "/api/merchant/catalog/products/{productId}/gallery/{imageId}/image"),
             paths.matcher(HttpMethod.PUT, "/api/merchant/catalog/products/{productId}/gallery"),
             paths.matcher(HttpMethod.PUT, "/api/merchant/catalog/products/{productId}/customizations"),
+            paths.matcher(HttpMethod.PUT, "/api/merchant/catalog/products/{productId}/availability"),
             paths.matcher(HttpMethod.POST, "/api/merchant/catalog/products/{productId}/activate"),
             paths.matcher(HttpMethod.POST, "/api/merchant/catalog/products/{productId}/deactivate"),
             paths.matcher(HttpMethod.POST, "/api/merchant/catalog/products"),
