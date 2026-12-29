@@ -3,11 +3,23 @@ package dev.orestegabo.sequo_api.domain.admin
 import dev.orestegabo.sequo_api.domain.auth.AdminAuthAuditEventType
 import dev.orestegabo.sequo_api.domain.auth.AdminAuthAuditEventType.*
 import jakarta.persistence.criteria.CriteriaBuilder
+import jakarta.persistence.criteria.CriteriaQuery
 import jakarta.persistence.criteria.Expression
+import jakarta.persistence.criteria.Predicate
+import jakarta.persistence.criteria.Root
 import org.springframework.data.jpa.domain.Specification
 import java.time.Instant
 
 private const val AuthEvent = "AUTH_EVENT"
+private val AccountMutationActions = listOf(
+    "POST /api/admin/web/directory/accounts",
+    ACCOUNT_PROFILE_ACTIVITY,
+    "PUT /api/admin/web/users/{userId}/access",
+    "PUT /api/admin/web/users/{userId}/roles/{roleCode}",
+    "DELETE /api/admin/web/users/{userId}/roles/{roleCode}",
+    "PUT /api/admin/web/merchant-memberships/{merchantId}/{userId}/{roleCode}",
+    "POST /api/admin/web/account-deletion-requests/{id}/review",
+)
 
 private val PhoneSignInStages = mapOf(
     LOGIN_REQUEST_CREATED to 1,
@@ -38,11 +50,36 @@ private val SignInTransportActions = listOf(
 )
 
 private fun authAction(type: AdminAuthAuditEventType) = "ADMIN_AUTH $type"
+private val AdminAuthActions = AdminAuthAuditEventType.entries.map(::authAction)
 
 private fun CriteriaBuilder.signInStage(action: Expression<String>): Expression<Int> =
     selectCase<Int>().apply {
         StagesByRank.forEach { (rank, actions) -> `when`(action.`in`(actions), rank) }
     }.otherwise(0)
+
+private fun CriteriaBuilder.hasTransportCompletion(row: Root<ActivityJournalRecord>, query: CriteriaQuery<*>): Predicate {
+    val transportCompletion = query.subquery(Int::class.javaObjectType)
+    val completion = transportCompletion.from(ActivityJournalRecord::class.java)
+    transportCompletion.select(literal(1)).where(
+        equal(completion.get<String>("operationId"), row.get<String>("operationId")),
+        equal(completion.get<String>("action"), row.get<String>("action")),
+        completion.get<String>("phase").`in`("HTTP_SUCCEEDED", "HTTP_FAILED"),
+    )
+    return exists(transportCompletion)
+}
+
+internal fun accountActivity(): Specification<ActivityJournalRecord> = Specification { row, query, builder ->
+    val action = row.get<String>("action")
+    val phase = row.get<String>("phase")
+    val accountMutation = builder.and(
+        action.`in`(AccountMutationActions),
+        builder.or(
+            phase.`in`("HTTP_SUCCEEDED", "HTTP_FAILED"),
+            builder.and(builder.equal(phase, "STARTED"), builder.not(builder.hasTransportCompletion(row, requireNotNull(query)))),
+        ),
+    )
+    builder.or(accountMutation, builder.and(builder.equal(phase, AuthEvent), action.`in`(AdminAuthActions)))
+}
 
 /** Choose the operational row in the database, before date, actor and pagination constraints. */
 internal fun operationalActivity(): Specification<ActivityJournalRecord> = Specification { row, query, builder ->
@@ -80,19 +117,12 @@ internal fun operationalActivity(): Specification<ActivityJournalRecord> = Speci
         builder.or(builder.greaterThan(milestoneRank, rank), newerAtSameStage),
     )
 
-    val transportCompletion = activityQuery.subquery(Int::class.javaObjectType)
-    val completion = transportCompletion.from(ActivityJournalRecord::class.java)
-    transportCompletion.select(builder.literal(1)).where(
-        builder.equal(completion.get<String>("operationId"), operationId),
-        builder.equal(completion.get<String>("action"), action),
-        completion.get<String>("phase").`in`("HTTP_SUCCEEDED", "HTTP_FAILED"),
-    )
     // Transport operation IDs belong to individual calls. They cannot identify the sign-in flow.
     val routineTransport = builder.and(
         action.`in`(SignInTransportActions),
         builder.or(
             builder.equal(phase, "HTTP_SUCCEEDED"),
-            builder.and(builder.equal(phase, "STARTED"), builder.exists(transportCompletion)),
+            builder.and(builder.equal(phase, "STARTED"), builder.hasTransportCompletion(row, activityQuery)),
         ),
     )
 

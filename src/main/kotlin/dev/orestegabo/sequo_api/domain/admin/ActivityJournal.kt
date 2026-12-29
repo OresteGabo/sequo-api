@@ -1,9 +1,11 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.RoleGroups
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
+import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import jakarta.persistence.*
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -27,6 +29,18 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer
 import java.time.Instant
 import java.util.UUID
+
+internal const val ACCOUNT_PROFILE_ACTIVITY = "PATCH /api/admin/web/directory/accounts/{id}"
+
+data class AccountActivitySummary(
+    val id: String,
+    val action: String,
+    val phase: String,
+    val actorReference: String?,
+    val actorRoles: String,
+    val actorRecorded: Boolean,
+    val createdAt: Instant,
+)
 
 /** Append-only request evidence. Business before/after values remain in domain audit tables. */
 @Entity
@@ -66,9 +80,13 @@ class ActivityJournalConfiguration(private val writer: ActivityJournalWriter) : 
                 // Only opaque resource identifiers. Never capture bodies, queries, headers, codes or tokens.
                 val target = variables.entries.filter { it.key.endsWith("Id") && it.key !in setOf("sessionId", "requestId", "credentialId", "tokenId") }
                     .sortedBy { it.key }.joinToString("; ") { "${it.key}=${it.value.take(128)}" }.take(1000)
+                // Disambiguate account edits from other resources using the shared directory handler.
+                val action = if (request.method == "PATCH" && route == "/api/admin/web/directory/{kind}/{id}" && variables["kind"] == "accounts") {
+                    ACCOUNT_PROFILE_ACTIVITY
+                } else "${request.method} $route".take(250)
                 val start = ActivityJournalRecord(operationId = UUID.randomUUID().toString(), phase = "STARTED",
                     actorUserId = authentication.name, actorRoles = authentication.authorities.mapNotNull { it.authority }.sorted().joinToString(",").take(500),
-                    action = "${request.method} $route".take(250), targetReference = target)
+                    action = action, targetReference = target)
                 writer.append(start) // Fail closed: do not run a mutation without its initial audit record.
                 request.setAttribute("sequo.activity.start", start)
                 return true
@@ -87,13 +105,17 @@ class ActivityJournalConfiguration(private val writer: ActivityJournalWriter) : 
 
 @RestController
 @RequestMapping("/api/admin/web/activity")
-class ActivityJournalController(private val records: ActivityJournalRepository) {
+class ActivityJournalController(
+    private val records: ActivityJournalRepository,
+    private val references: PublicReferenceRegistry,
+) {
     @GetMapping
     fun history(authentication: Authentication?, @RequestParam(required = false) actorUserId: String?,
                 @RequestParam(required = false) targetReference: String?, @RequestParam(required = false) operationId: String?,
                 @RequestParam(required = false) since: Instant?, @RequestParam(required = false) until: Instant?,
                 @RequestParam(defaultValue = "0") page: Int, @RequestParam(defaultValue = "50") limit: Int,
-                @RequestParam(defaultValue = "false") operationalOnly: Boolean): ResponseEntity<Any> {
+                @RequestParam(defaultValue = "false") operationalOnly: Boolean,
+                @RequestParam(defaultValue = "false") accountOnly: Boolean): ResponseEntity<Any> {
         if (authentication == null) return ResponseEntity.status(401).build()
         if (!authentication.hasAnyRole(RoleGroups.AdminOnly)) return ResponseEntity.status(403).build()
         requireApiInput(page in 0..100_000) { "page must be between 0 and 100000." }
@@ -112,8 +134,17 @@ class ActivityJournalController(private val records: ActivityJournalRepository) 
             until?.let { predicates += builder.lessThan(root.get<Instant>("createdAt"), it) }
             builder.and(*predicates.toTypedArray())
         }
-        val history = if (operationalOnly) filters.and(operationalActivity()) else filters
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(records.findAll(history,
-            PageRequest.of(page, limit, Sort.by(Sort.Direction.DESC, "createdAt", "id"))).content)
+        val operationalHistory = if (operationalOnly) filters.and(operationalActivity()) else filters
+        val history = if (accountOnly) operationalHistory.and(accountActivity()) else operationalHistory
+        val rows = records.findAll(history, PageRequest.of(page, limit, Sort.by(Sort.Direction.DESC, "createdAt", "id"))).content
+        if (!accountOnly) return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(rows)
+
+        val actors = rows.mapNotNull { it.actorUserId }.distinct()
+            .associateWith { references.findReference(PublicReferenceKind.USER, it) }
+        val summaries = rows.map { row ->
+            AccountActivitySummary(row.id, row.action, row.phase, actors[row.actorUserId], row.actorRoles,
+                !row.actorUserId.isNullOrBlank(), row.createdAt)
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(summaries)
     }
 }

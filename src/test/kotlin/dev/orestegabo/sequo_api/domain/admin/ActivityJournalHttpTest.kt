@@ -177,6 +177,65 @@ class ActivityJournalHttpTest @Autowired constructor(
         ), rows.associate { it.path("operationId").asText() to it.path("action").asText() })
     }
 
+    @Test fun accountHistoryFiltersAndDeduplicatesBeforePaginationWithoutInternalIdentifiers() {
+        val actor = user(RoleCode.ADMIN)
+        val actorId = assertNotNull(actor.id)
+        val actorReference = references.reference(PublicReferenceKind.USER, actorId)
+        val token = token(actor)
+        val now = Instant.parse("2030-01-04T10:00:00Z")
+        val create = "POST /api/admin/web/directory/accounts"
+        val access = "PUT /api/admin/web/users/{userId}/access"
+        val membership = "PUT /api/admin/web/merchant-memberships/{merchantId}/{userId}/{roleCode}"
+        val deletion = "POST /api/admin/web/account-deletion-requests/{id}/review"
+        recordTransport(create, actorId, now, 200)
+        recordTransport(access, actorId, now.plusSeconds(1), 403)
+        recordTransport(membership, actorId, now.plusSeconds(2), null)
+        recordTransport(deletion, actorId, now.plusSeconds(3), 200)
+
+        val signIn = UUID.randomUUID().toString()
+        recordAuth(LOGIN_REQUEST_CREATED, signIn, now.plusSeconds(4), actorId)
+        recordAuth(LOGIN_REQUEST_EXCHANGED, signIn, now.plusSeconds(5), actorId)
+        recordTransport("PATCH /api/admin/web/directory/{kind}/{id}", actorId, now.plusSeconds(6), 200)
+        recordTransport("POST /api/references/resolve", actorId, now.plusSeconds(7), 200)
+
+        val filter = "actorUserId=$actorId&since=$now&until=${now.plusSeconds(8)}"
+        val account = "$filter&accountOnly=true&operationalOnly=true&limit=1"
+        val rows = (0..4).map { activity("$account&page=$it", token).single() }
+        assertEquals(listOf(
+            "ADMIN_AUTH LOGIN_REQUEST_EXCHANGED" to "AUTH_EVENT",
+            deletion to "HTTP_SUCCEEDED",
+            membership to "STARTED",
+            access to "HTTP_FAILED",
+            create to "HTTP_SUCCEEDED",
+        ), rows.map { it.path("action").asText() to it.path("phase").asText() })
+        assertTrue(activity("$account&page=5", token).isEmpty)
+        rows.forEach { row ->
+            assertEquals(actorReference, row.path("actorReference").asText())
+            assertTrue(row.path("actorRecorded").asBoolean())
+            assertFalse(row.has("actorUserId"))
+            assertFalse(row.has("targetReference"))
+            assertFalse(row.has("operationId"))
+        }
+        assertEquals(13, activity(filter, token).size())
+        assertEquals(403, call("/api/admin/web/activity?$account", token(user(RoleCode.CUSTOMER))).statusCode())
+    }
+
+    @Test fun accountProfileEditsHaveAnExactActivityType() {
+        val owner = user(RoleCode.SUPER_ADMIN)
+        val account = user(RoleCode.CUSTOMER)
+        val token = token(owner)
+        val input = """
+            {"name":"Fixture account renamed","expectedUpdatedAt":"${account.updatedAt}","reason":"Fixture profile edit",
+             "idempotencyKey":"${UUID.randomUUID()}"}
+        """.trimIndent()
+        val response = call("/api/admin/web/directory/accounts/${account.id}", token, "PATCH", input)
+        assertEquals(200, response.statusCode(), response.body())
+        val row = activity("actorUserId=${owner.id}&accountOnly=true", token).single()
+        assertEquals(ACCOUNT_PROFILE_ACTIVITY, row.path("action").asText())
+        assertEquals("HTTP_SUCCEEDED", row.path("phase").asText())
+        assertFalse(row.toString().contains("Fixture account renamed"))
+    }
+
     @Test fun auditSurvivesBusinessRollbackAndAuthEventsArePersisted() {
         val operation = UUID.randomUUID().toString()
         assertFailsWith<IllegalStateException> {
