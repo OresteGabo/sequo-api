@@ -1,0 +1,479 @@
+<div id="sequo-style-review" class="viz-carousel" aria-label="Five Sequo Admin desktop styles">
+  <section data-variant="Order ledger" aria-label="Order ledger mockup" data-style="ledger"></section>
+  <section data-variant="Dispatch desk" aria-label="Dispatch desk mockup" data-style="dispatch" hidden></section>
+  <section data-variant="Monitoring wall" aria-label="Monitoring wall mockup" data-style="monitor" hidden></section>
+  <section data-variant="Department menu" aria-label="Department menu mockup" data-style="department" hidden></section>
+  <section data-variant="Daily briefing" aria-label="Daily briefing mockup" data-style="briefing" hidden></section>
+</div>
+<template id="sequo-overview-template">
+  <div class="sq-shell">
+    <div class="sq-brand"><strong>SEQUO</strong><span>Management workspace</span></div>
+    <header class="sq-top">
+      <div class="sq-breadcrumb"><span>Workspace</span><span aria-hidden="true">/</span><strong>Overview</strong></div>
+      <div class="sq-top-actions">
+        <button class="sq-search" data-action="search"><i data-lucide="search" aria-hidden="true"></i> Search workspace <kbd>⌘ K</kbd></button>
+        <button class="sq-icon" data-target="Notifications" aria-label="Open notifications"><i data-lucide="bell" aria-hidden="true"></i></button>
+        <span class="sq-avatar" aria-label="Demo Owner">DO</span>
+      </div>
+    </header>
+    <nav class="sq-navigation" aria-label="Admin sections"></nav>
+    <div class="sq-account">
+      <div class="sq-profile"><span class="sq-avatar" aria-hidden="true">DO</span><span><strong>Demo Owner</strong><small>Owner</small></span></div>
+      <button class="sq-account-button" data-target="Link Apple">Link Apple</button>
+      <button class="sq-account-button" data-target="Sign out">Sign out</button>
+    </div>
+    <main class="sq-workspace">
+      <div class="sq-heading">
+        <div><h1>Operations overview</h1><p>Monitor orders, deliveries, and operational priorities.</p></div>
+        <div class="sq-actions">
+          <button data-action="auto" aria-pressed="true"><span class="sq-refresh-dot"></span><span>Auto-refresh on</span></button>
+          <button data-action="export"><i data-lucide="download" aria-hidden="true"></i>Export</button>
+          <button data-action="refresh"><i data-lucide="refresh-cw" aria-hidden="true"></i>Refresh</button>
+        </div>
+      </div>
+      <div class="sq-date"><time datetime="2026-12-13">13 December 2026</time><small class="sq-synced" aria-live="polite">Last synced 09:42</small></div>
+      <div class="sq-content">
+        <section class="sq-kpis" aria-label="Key metrics">
+          <div class="sq-kpi"><span>Total orders</span><strong>1,284</strong><small>Total orders visible to the admin team</small></div>
+          <div class="sq-kpi"><span>Active deliveries</span><strong>32</strong><small>Created, offered, accepted, pickup, relay, or problem states</small></div>
+          <div class="sq-kpi"><span>Merchant packages waiting</span><strong>18</strong><small>11 ready for pickup</small></div>
+          <div class="sq-kpi"><span>Returns awaiting handoff</span><strong>7</strong><small>Awaiting customer drop-off, Sequo collection, or physical receipt</small></div>
+        </section>
+        <section class="sq-activity" aria-label="Order activity">
+          <header class="sq-section-heading"><div><h2>Order activity</h2><p>Loaded server records</p></div><span class="sq-period">Last 7 days</span></header>
+          <div class="sq-chart-total"><strong>316</strong> <span>orders in this period</span></div>
+          <div class="sq-chart" role="img" aria-label="Orders over seven days: Monday 29, Tuesday 38, Wednesday 34, Thursday 54, Friday 46, Saturday 63, Sunday 52"></div>
+        </section>
+        <section class="sq-attention" aria-label="Needs attention">
+          <header class="sq-section-heading"><div><h2>Needs attention</h2></div></header>
+          <div class="sq-queue">
+            <button data-target="Deliveries"><span><strong>Packages to collect</strong><small>Coordinate merchant pickup</small></span><b>18</b><span aria-hidden="true">→</span></button>
+            <button data-target="Returns"><span><strong>Returns to review</strong><small>Received packages awaiting an inspection decision</small></span><b>4</b><span aria-hidden="true">→</span></button>
+            <button data-target="Payments"><span><strong>Merchant payouts</strong><small>Accrued, eligible, or failed merchant payout records</small></span><b>6</b><span aria-hidden="true">→</span></button>
+          </div>
+          <small class="sq-verification">Actions are verified by the server.</small>
+        </section>
+        <section class="sq-orders" aria-label="Recent orders">
+          <header class="sq-section-heading"><div><h2>Recent orders</h2><p>Latest customer orders</p></div><button class="sq-view-all" data-target="Orders">View all orders <span aria-hidden="true">→</span></button></header>
+          <div class="sq-table-wrap">
+            <table aria-label="Six recent orders">
+              <thead><tr><th scope="col">Order</th><th scope="col">Delivery</th><th scope="col" class="sq-amount">Amount</th><th scope="col">Payment</th><th scope="col">Status</th><th scope="col"><span class="sq-sr">Open order</span></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+      <footer class="sq-footer"><span>Overview refreshes every 30 seconds while visible</span><small>Demo data</small></footer>
+    </main>
+    <dialog class="sq-dialog">
+      <div class="sq-dialog-content">
+        <button type="button" aria-label="Close preview" class="sq-close" data-action="close">×</button>
+        <h2></h2>
+        <p>This style preview shows the Overview. This action is available in Sequo Admin.</p>
+        <input type="search" placeholder="Search pages" aria-label="Search pages" hidden>
+        <div class="sq-search-results" hidden></div>
+      </div>
+    </dialog>
+  </div>
+</template>
+<style>
+  #sequo-style-review { container-type:inline-size }
+  #sequo-style-review > [data-style] { min-width:0 }
+  @container (min-width:851px) {
+    #sequo-style-review > [data-style] { min-height:1080px }
+  }
+  #sequo-style-review .sq-shell {
+    --base:#fff; --sub:#f5f7fa; --ink:#192231; --quiet:#4e5e70; --rule:#d8e0e8;
+    --accent:#235b55; --active:#e7f2ef; --nav:#172934; --nav-ink:#eff5f5;
+    --nav-muted:#b2c5ca; --nav-rule:#3c5159; --nav-selected:#2e4851;
+    --chart:#3c7872; --warn:#9b4e17; --success:#22614c; --pad:30px;
+    --font:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    display:grid; grid-template-columns:198px minmax(0,1fr);
+    grid-template-rows:58px 1fr auto; grid-template-areas:"brand top" "nav main" "account main";
+    min-height:880px; min-width:0; color:var(--ink); background:var(--base);
+    border:1px solid var(--rule); font:14px/1.4 var(--font); text-align:left;
+  }
+  #sequo-style-review .sq-shell *, #sequo-style-review .sq-shell *::before { box-sizing:border-box }
+  #sequo-style-review [hidden] { display:none !important }
+  #sequo-style-review h1, #sequo-style-review h2, #sequo-style-review p { margin:0 }
+  #sequo-style-review .sq-shell button, #sequo-style-review .sq-shell input {
+    font:inherit; border:0; background:none; color:inherit; margin:0;
+  }
+  #sequo-style-review .sq-shell button { cursor:pointer; padding:0; text-align:left }
+  #sequo-style-review .sq-shell button:focus-visible, #sequo-style-review input:focus-visible, #sequo-style-review summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+  #sequo-style-review .sq-shell i, #sequo-style-review .sq-shell svg { width:16px; height:16px; flex:none }
+  #sequo-style-review .sq-shell small { font-size:11px; color:var(--quiet) }
+  #sequo-style-review .sq-brand, #sequo-style-review .sq-navigation, #sequo-style-review .sq-account { background:var(--nav); color:var(--nav-ink) }
+  #sequo-style-review .sq-brand { grid-area:brand; display:flex; flex-direction:column; justify-content:center; padding:0 16px; border-bottom:1px solid var(--nav-rule) }
+  #sequo-style-review .sq-brand strong { font-size:21px; font-weight:750; letter-spacing:.12em; line-height:1 }
+  #sequo-style-review .sq-brand > span { color:var(--nav-muted); font-size:10px; margin-top:5px }
+  #sequo-style-review .sq-top { grid-area:top; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0 var(--pad); border-bottom:1px solid var(--rule); min-width:0 }
+  #sequo-style-review .sq-breadcrumb, #sequo-style-review .sq-top-actions, #sequo-style-review .sq-search { display:flex; align-items:center; gap:10px }
+  #sequo-style-review .sq-breadcrumb { font-size:12px; color:var(--quiet) }
+  #sequo-style-review .sq-breadcrumb strong { color:var(--ink) }
+  #sequo-style-review .sq-top .sq-search { border:1px solid var(--rule); border-radius:4px; padding:7px 9px; font-size:12px; white-space:nowrap; color:var(--quiet) }
+  #sequo-style-review .sq-top .sq-icon { display:grid; place-items:center; min-width:30px; min-height:32px }
+  #sequo-style-review kbd { font-family:inherit; font-size:10px; color:var(--quiet); margin-left:12px }
+  #sequo-style-review .sq-avatar { display:grid; place-items:center; inline-size:30px; block-size:30px; background:var(--active); color:var(--accent); border-radius:50%; font-size:10px; font-weight:700; flex:none }
+  #sequo-style-review .sq-navigation { grid-area:nav; padding:14px 9px }
+  #sequo-style-review .sq-nav-group + .sq-nav-group { margin-top:12px }
+  #sequo-style-review .sq-nav-label { margin:0 0 3px; padding:0 8px; color:var(--nav-muted); font-size:10px; font-weight:700; letter-spacing:.035em }
+  #sequo-style-review .sq-nav-item {
+    display:flex; gap:7px; align-items:center; width:100%; min-height:28px; padding:4px 8px;
+    border:0; background:none; color:inherit; font:500 12px/1.3 var(--font); white-space:nowrap; text-decoration:none; text-align:left; border-radius:3px;
+  }
+  #sequo-style-review .sq-nav-item[aria-current], #sequo-style-review .sq-nav-item:hover { background:var(--nav-selected); color:var(--nav-ink) }
+  #sequo-style-review .sq-nav-count { margin-left:auto; color:var(--nav-muted); font:11px var(--font) }
+  #sequo-style-review .sq-account { grid-area:account; display:flex; align-items:center; flex-wrap:wrap; gap:4px 11px; padding:12px 15px; border-top:1px solid var(--nav-rule) }
+  #sequo-style-review .sq-profile { display:flex; align-items:center; width:100%; gap:8px; font-size:12px }
+  #sequo-style-review .sq-profile small { display:block; color:var(--nav-muted) }
+  #sequo-style-review .sq-account .sq-account-button { min-height:25px; padding:2px 0; color:var(--nav-muted); font-size:11px; text-decoration:underline; text-underline-offset:2px }
+  #sequo-style-review .sq-workspace { grid-area:main; min-width:0; padding:24px var(--pad) 14px; display:flex; flex-direction:column }
+  #sequo-style-review .sq-heading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:13px }
+  #sequo-style-review .sq-heading h1 { font-size:29px; font-weight:670; letter-spacing:-.032em; line-height:1.13 }
+  #sequo-style-review .sq-heading p { color:var(--quiet); font-size:13px; margin-top:5px }
+  #sequo-style-review .sq-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center }
+  #sequo-style-review .sq-actions button, #sequo-style-review .sq-view-all {
+    display:inline-flex; align-items:center; gap:6px; min-height:32px; border:1px solid var(--rule);
+    border-radius:4px; padding:4px 8px; background:var(--base); white-space:nowrap; font-size:12px;
+  }
+  #sequo-style-review .sq-actions button:hover, #sequo-style-review .sq-view-all:hover { background:var(--active) }
+  #sequo-style-review .sq-refresh-dot { width:7px; height:7px; border-radius:50%; background:var(--success) }
+  #sequo-style-review [aria-pressed=false] .sq-refresh-dot { background:var(--quiet) }
+  #sequo-style-review .sq-date { display:flex; gap:12px; justify-content:space-between; align-items:center; padding-bottom:11px; font-size:12px; border-bottom:1px solid var(--rule) }
+  #sequo-style-review .sq-date time { font-weight:600 }
+  #sequo-style-review .sq-content { display:grid; grid-template-columns:minmax(0,1fr) minmax(250px,.42fr); grid-template-areas:"kpis kpis" "orders attention" "orders activity"; align-items:start; gap:18px 22px; min-width:0 }
+  #sequo-style-review .sq-kpis { grid-area:kpis; display:grid; min-width:0; grid-template-columns:repeat(4,minmax(0,1fr)); padding:12px 0; border-bottom:1px solid var(--rule) }
+  #sequo-style-review .sq-kpi { min-width:0; padding:0 12px; border-left:1px solid var(--rule); display:grid; align-content:start; gap:3px }
+  #sequo-style-review .sq-kpi:first-child { border-left:0; padding-left:0 }
+  #sequo-style-review .sq-kpi span { font-size:12px; font-weight:620 }
+  #sequo-style-review .sq-kpi strong { font-size:30px; line-height:1.13; font-weight:610; font-variant-numeric:tabular-nums; letter-spacing:-.035em }
+  #sequo-style-review .sq-kpi small { line-height:1.35 }
+  #sequo-style-review .sq-orders, #sequo-style-review .sq-attention, #sequo-style-review .sq-activity { min-width:0 }
+  #sequo-style-review .sq-orders { grid-area:orders }
+  #sequo-style-review .sq-attention { grid-area:attention }
+  #sequo-style-review .sq-activity { grid-area:activity }
+  #sequo-style-review .sq-section-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:6px; margin-bottom:10px }
+  #sequo-style-review .sq-section-heading h2, #sequo-style-review .sq-dialog h2 { font-size:17px; font-weight:660; letter-spacing:-.019em; line-height:1.2 }
+  #sequo-style-review .sq-section-heading p { font-size:11px; color:var(--quiet); margin-top:3px }
+  #sequo-style-review .sq-period { flex:none; color:var(--quiet); font-size:11px }
+  #sequo-style-review .sq-queue { display:grid; }
+  #sequo-style-review .sq-queue button {
+    border-top:1px solid var(--rule); display:grid; grid-template-columns:minmax(0,1fr) auto auto;
+    gap:7px; align-items:center; padding:9px 0; min-height:44px; width:100%; color:var(--ink);
+  }
+  #sequo-style-review .sq-queue button:hover { color:var(--accent) }
+  #sequo-style-review .sq-queue button strong { display:block; font-size:12px; font-weight:640 }
+  #sequo-style-review .sq-queue button small { display:block; margin-top:2px }
+  #sequo-style-review .sq-queue button b { font-size:19px; line-height:1; font-weight:650; font-variant-numeric:tabular-nums }
+  #sequo-style-review .sq-queue button > span:last-child, #sequo-style-review .sq-open { color:var(--accent) }
+  #sequo-style-review .sq-verification { display:block; border-top:1px solid var(--rule); padding-top:7px }
+  #sequo-style-review .sq-chart-total { display:flex; align-items:baseline; gap:7px; margin-bottom:4px; font-size:11px; color:var(--quiet) }
+  #sequo-style-review .sq-chart-total strong { color:var(--ink); font-size:24px; font-weight:650; line-height:1 }
+  #sequo-style-review .sq-chart { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; --chart-height:100px }
+  #sequo-style-review .sq-chart-day { text-align:center; font-size:11px; color:var(--quiet) }
+  #sequo-style-review .sq-plot { height:var(--chart-height); display:flex; justify-content:center; align-items:end; position:relative; border-bottom:1px solid var(--rule) }
+  #sequo-style-review .sq-plot strong { position:absolute; bottom:calc(var(--value) + 1px); font-size:10px; font-weight:600; color:var(--ink) }
+  #sequo-style-review .sq-bar { width:min(45%,42px); min-width:5px; height:var(--value); background:var(--chart); display:block }
+  #sequo-style-review .sq-day { display:block; margin-top:4px }
+  #sequo-style-review .sq-table-wrap { overflow:auto }
+  #sequo-style-review table { width:100%; border-collapse:collapse; text-align:left; font-size:12px; }
+  #sequo-style-review th { border-top:1px solid var(--rule); border-bottom:1px solid var(--rule); padding:7px 7px; background:var(--sub); font-weight:650; white-space:nowrap; color:var(--quiet) }
+  #sequo-style-review td { border-bottom:1px solid var(--rule); padding:8px 7px; min-height:38px; vertical-align:middle }
+  #sequo-style-review td small { display:block; margin-top:2px; white-space:nowrap }
+  #sequo-style-review .sq-amount { white-space:nowrap; text-align:right; font-variant-numeric:tabular-nums }
+  #sequo-style-review .sq-ref { font-weight:650; white-space:nowrap }
+  #sequo-style-review .sq-state { display:inline-flex; align-items:center; gap:5px }
+  #sequo-style-review .sq-state::before { content:""; width:5px; height:5px; border-radius:50%; background:currentColor; flex:none }
+  #sequo-style-review .sq-state.ok { color:var(--success) }
+  #sequo-style-review .sq-state.wait { color:var(--warn) }
+  #sequo-style-review .sq-shell .sq-open { min-width:25px; min-height:28px; text-align:center; font-size:16px }
+  #sequo-style-review .sq-footer { margin-top:auto; padding-top:19px; display:flex; justify-content:space-between; gap:10px; font-size:11px; color:var(--quiet) }
+  #sequo-style-review .sq-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+  #sequo-style-review .sq-dialog { border:1px solid var(--rule); border-radius:7px; padding:0; color:var(--ink); background:var(--base); width:min(450px,calc(100% - 32px)); }
+  #sequo-style-review .sq-dialog::backdrop { background:#151d2877 }
+  #sequo-style-review .sq-dialog-content { padding:20px; position:relative }
+  #sequo-style-review .sq-dialog-content p { margin-top:7px; color:var(--quiet); font-size:13px }
+  #sequo-style-review .sq-dialog .sq-close { position:absolute; right:12px; top:6px; font-size:22px; min-width:28px; text-align:center }
+  #sequo-style-review .sq-dialog input { padding:7px 9px; border:1px solid var(--rule); width:100%; margin-top:14px; border-radius:3px }
+  #sequo-style-review .sq-search-results { display:grid; grid-template-columns:repeat(auto-fit,minmax(105px,1fr)); padding-top:6px; gap:4px }
+  #sequo-style-review .sq-search-results button { padding:5px 7px; font-size:12px; background:var(--sub) }
+
+  #sequo-style-review [data-style=dispatch] .sq-shell {
+    --base:#fffdf9; --sub:#f2efe8; --rule:#dcd6c7; --ink:#252722; --quiet:#5f5c50;
+    --accent:#795017; --active:#f2e7d3; --nav:#f3f0e9; --nav-ink:#282720;
+    --nav-muted:#575449; --nav-rule:#dcd6c7; --nav-selected:#e5ddcb;
+    --chart:#89734c; --success:#28614a; --pad:26px;
+    grid-template-columns:180px minmax(0,1fr);
+  }
+  #sequo-style-review [data-style=dispatch] .sq-top, #sequo-style-review [data-style=dispatch] .sq-brand { background:#26261f; color:#f8f6ed; border-color:#4b4a3f }
+  #sequo-style-review [data-style=dispatch] .sq-top :is(span,strong,kbd,button), #sequo-style-review [data-style=dispatch] .sq-brand > span { color:#f0ede2 }
+  #sequo-style-review [data-style=dispatch] .sq-top .sq-search { border-color:#605d50 }
+  #sequo-style-review [data-style=dispatch] .sq-top .sq-avatar { background:#575247 }
+  #sequo-style-review [data-style=dispatch] .sq-content {
+    grid-template-columns:minmax(245px,.48fr) minmax(0,1fr);
+    grid-template-areas:"attention kpis" "attention orders" "activity activity";
+    gap:16px 21px; margin-top:14px;
+  }
+  #sequo-style-review [data-style=dispatch] .sq-attention {
+    align-self:stretch; background:#f6edde; border-top:3px solid #9a6b27;
+    padding:13px 15px; display:flex; flex-direction:column;
+  }
+  #sequo-style-review [data-style=dispatch] .sq-queue button { grid-template-columns:43px minmax(0,1fr) auto; gap:8px; padding:15px 0 }
+  #sequo-style-review [data-style=dispatch] .sq-queue b { grid-column:1; grid-row:1; color:#795017; font-size:28px }
+  #sequo-style-review [data-style=dispatch] .sq-queue button > span:first-child { grid-column:2; grid-row:1 }
+  #sequo-style-review [data-style=dispatch] .sq-verification { margin-top:auto }
+  #sequo-style-review [data-style=dispatch] .sq-kpis { padding:0 0 9px; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 15px }
+  #sequo-style-review [data-style=dispatch] .sq-kpi { grid-template-columns:auto minmax(0,1fr); align-items:baseline; gap:1px 9px; border:0; padding:0 }
+  #sequo-style-review [data-style=dispatch] .sq-kpi strong { grid-column:1; grid-row:1 / 3; font-size:23px }
+  #sequo-style-review [data-style=dispatch] .sq-kpi small { grid-column:2 }
+  #sequo-style-review [data-style=dispatch] .sq-activity { border-top:1px solid var(--rule); padding-top:10px }
+  #sequo-style-review [data-style=dispatch] .sq-chart { --chart-height:63px }
+  #sequo-style-review [data-style=dispatch] .sq-orders td { padding-top:5px; padding-bottom:5px }
+
+  #sequo-style-review [data-style=monitor] .sq-shell {
+    --base:#1a2226; --sub:#253036; --ink:#e7efef; --quiet:#afc0c1; --rule:#424f54;
+    --accent:#8bd5bd; --active:#29493f; --nav:#121b1f; --nav-ink:#e9f2f1;
+    --nav-muted:#a4babc; --nav-rule:#35464b; --nav-selected:#2a403e;
+    --chart:#67a995; --warn:#f0bd85; --success:#9cdbbc; --pad:26px;
+    grid-template-columns:166px minmax(0,1fr); color-scheme:dark;
+  }
+  #sequo-style-review [data-style=monitor] .sq-top { background:#151d21 }
+  #sequo-style-review [data-style=monitor] .sq-content { grid-template-columns:minmax(148px,.32fr) minmax(0,1fr); grid-template-areas:"kpis activity" "attention attention" "orders orders"; gap:12px 14px; margin-top:14px }
+  #sequo-style-review [data-style=monitor] .sq-kpis { grid-template-columns:1fr; padding:0; border:1px solid var(--rule) }
+  #sequo-style-review [data-style=monitor] .sq-kpi { grid-template-columns:minmax(0,1fr) auto; border:0; padding:7px 10px; align-items:baseline }
+  #sequo-style-review [data-style=monitor] .sq-kpi:not(:last-child) { border-bottom:1px solid var(--rule) }
+  #sequo-style-review [data-style=monitor] .sq-kpi strong { font:600 19px/1 ui-monospace,SFMono-Regular,monospace }
+  #sequo-style-review [data-style=monitor] .sq-kpi small { grid-column:1/-1 }
+  #sequo-style-review [data-style=monitor] .sq-activity { align-self:stretch; border:1px solid var(--rule); background:#202b30; padding:10px 14px }
+  #sequo-style-review [data-style=monitor] .sq-chart { --chart-height:118px }
+  #sequo-style-review [data-style=monitor] .sq-plot { background:repeating-linear-gradient(to top,transparent 0 calc(25% - 1px),var(--rule) calc(25% - 1px) 25%) }
+  #sequo-style-review [data-style=monitor] .sq-bar { width:min(60%,52px) }
+  #sequo-style-review [data-style=monitor] .sq-attention { border:1px solid var(--rule); padding:9px 12px 6px }
+  #sequo-style-review [data-style=monitor] .sq-attention .sq-section-heading { margin-bottom:6px }
+  #sequo-style-review [data-style=monitor] .sq-queue { grid-template-columns:repeat(3,minmax(0,1fr)); border-top:1px solid var(--rule) }
+  #sequo-style-review [data-style=monitor] .sq-queue button { border-top:0; padding:7px 9px; }
+  #sequo-style-review [data-style=monitor] .sq-queue button + button { border-left:1px solid var(--rule) }
+  #sequo-style-review [data-style=monitor] .sq-queue b { color:#f0bd85; font-family:ui-monospace,SFMono-Regular,monospace }
+  #sequo-style-review [data-style=monitor] .sq-orders td { padding-top:4px; padding-bottom:4px }
+  #sequo-style-review [data-style=monitor] :is(.sq-ref,.sq-amount) { font-family:ui-monospace,SFMono-Regular,monospace }
+
+  #sequo-style-review [data-style=department] .sq-shell {
+    --base:#f3f6f7; --sub:#edf3f4; --ink:#1d2b37; --quiet:#435c67; --rule:#cad9dd;
+    --accent:#105d64; --active:#dfedef; --nav:#fff; --nav-ink:#1d2b37;
+    --nav-muted:#435c67; --nav-rule:#cad9dd; --nav-selected:#e3eff0;
+    --chart:#277681; --pad:29px;
+    grid-template-columns:170px minmax(0,1fr) auto; grid-template-rows:55px auto 1fr;
+    grid-template-areas:"brand top account" "nav nav nav" "main main main";
+  }
+  #sequo-style-review [data-style=department] :is(.sq-top,.sq-brand) { background:#fff }
+  #sequo-style-review [data-style=department] .sq-brand { padding-left:var(--pad) }
+  #sequo-style-review [data-style=department] .sq-navigation { padding:0; border-bottom:1px solid var(--rule) }
+  #sequo-style-review .sq-departments { display:flex; flex-wrap:wrap; align-items:stretch; gap:0 5px; padding:0 var(--pad); border-bottom:1px solid var(--rule) }
+  #sequo-style-review .sq-departments button { font-size:13px; min-height:40px; padding:7px 11px; border-bottom:2px solid transparent }
+  #sequo-style-review .sq-departments [aria-pressed=true] { border-color:var(--accent); color:var(--accent); font-weight:650 }
+  #sequo-style-review .sq-department-links { background:#edf3f4; display:flex; flex-wrap:wrap; min-height:35px; padding:2px var(--pad); gap:3px }
+  #sequo-style-review .sq-department-links a { width:auto; padding:4px 11px }
+  #sequo-style-review .sq-department-links a[aria-current] { color:var(--accent); font-weight:700 }
+  #sequo-style-review [data-style=department] .sq-content {
+    grid-template-columns:minmax(0,1.3fr) minmax(245px,.85fr);
+    grid-template-areas:"kpis kpis" "activity attention" "orders orders"; margin-top:0; gap:14px 18px;
+  }
+  #sequo-style-review [data-style=department] .sq-kpi { padding:2px 15px; }
+  #sequo-style-review [data-style=department] :is(.sq-activity,.sq-attention,.sq-orders) { background:#fff; border:1px solid var(--rule); padding:11px 14px }
+  #sequo-style-review [data-style=department] .sq-activity { align-self:stretch }
+  #sequo-style-review [data-style=department] .sq-chart { --chart-height:80px }
+  #sequo-style-review [data-style=department] .sq-orders td { padding:4px 8px }
+  #sequo-style-review [data-style=department] .sq-top .sq-avatar { display:none }
+  #sequo-style-review [data-style=department] .sq-account { justify-content:flex-end; padding:4px 14px; border-top:0; border-left:1px solid var(--rule); border-bottom:1px solid var(--rule) }
+  #sequo-style-review [data-style=department] .sq-profile { width:auto; margin-right:2px }
+
+  #sequo-style-review [data-style=briefing] .sq-shell {
+    --base:#fbf8f0; --sub:#f2eddf; --ink:#292b23; --quiet:#585946; --rule:#d5cdbb;
+    --accent:#375841; --active:#e8ecdf; --nav:#eee9db; --nav-ink:#292b23;
+    --nav-muted:#595747; --nav-rule:#d5cdbb; --nav-selected:#dedecb;
+    --chart:#627856; --warn:#8b4e2a; --success:#36573c; --pad:29px;
+    grid-template-columns:minmax(0,1fr) 174px; grid-template-areas:"top brand" "main nav" "main account";
+  }
+  #sequo-style-review [data-style=briefing] .sq-brand { border-left:1px solid var(--rule) }
+  #sequo-style-review [data-style=briefing] :is(.sq-navigation,.sq-account) { border-left:1px solid var(--rule) }
+  #sequo-style-review [data-style=briefing] h1, #sequo-style-review [data-style=briefing] h2 { font-family:Georgia,"Times New Roman",serif; font-weight:500; letter-spacing:-.026em }
+  #sequo-style-review [data-style=briefing] .sq-heading h1 { font-size:39px }
+  #sequo-style-review [data-style=briefing] .sq-section-heading h2 { font-size:21px }
+  #sequo-style-review [data-style=briefing] .sq-content { grid-template-columns:minmax(0,1fr); grid-template-areas:"activity" "kpis" "attention" "orders"; gap:12px; margin-top:14px }
+  #sequo-style-review [data-style=briefing] .sq-activity { display:grid; grid-template-columns:150px minmax(0,1fr); grid-template-rows:auto 1fr; gap:0 13px; padding:3px 0 8px; align-items:start; border-bottom:1px solid var(--rule) }
+  #sequo-style-review [data-style=briefing] .sq-activity .sq-section-heading { display:block; margin-bottom:7px }
+  #sequo-style-review [data-style=briefing] .sq-activity .sq-period { display:block; margin-top:5px }
+  #sequo-style-review [data-style=briefing] .sq-chart-total { grid-column:1; grid-row:2; flex-wrap:wrap; }
+  #sequo-style-review [data-style=briefing] .sq-chart-total strong { font:37px/1 Georgia,serif }
+  #sequo-style-review [data-style=briefing] .sq-chart { grid-column:2; grid-row:1/3; --chart-height:85px }
+  #sequo-style-review [data-style=briefing] .sq-bar { width:min(35%,28px) }
+  #sequo-style-review [data-style=briefing] .sq-kpis { padding-top:0 }
+  #sequo-style-review [data-style=briefing] .sq-kpi strong { font:29px/1 Georgia,serif }
+  #sequo-style-review [data-style=briefing] .sq-queue { grid-template-columns:repeat(3,minmax(0,1fr)); gap:15px }
+  #sequo-style-review [data-style=briefing] .sq-queue b { color:var(--accent) }
+  #sequo-style-review [data-style=briefing] .sq-orders td { padding-top:4px; padding-bottom:4px }
+
+  @container (max-width:1120px) {
+    #sequo-style-review .sq-shell { --pad:17px; grid-template-columns:151px minmax(0,1fr) }
+    #sequo-style-review [data-style=dispatch] .sq-shell, #sequo-style-review [data-style=monitor] .sq-shell { --pad:15px; grid-template-columns:149px minmax(0,1fr) }
+    #sequo-style-review [data-style=briefing] .sq-shell { --pad:16px; grid-template-columns:minmax(0,1fr) 148px }
+    #sequo-style-review [data-style=department] .sq-shell { --pad:19px; grid-template-columns:151px minmax(0,1fr) auto }
+    #sequo-style-review .sq-content { gap:15px; grid-template-columns:minmax(0,1fr) minmax(191px,.45fr) }
+    #sequo-style-review [data-style=dispatch] .sq-content { grid-template-columns:minmax(170px,.37fr) minmax(0,1fr); gap:13px; }
+    #sequo-style-review [data-style=dispatch] .sq-attention { padding-inline:9px }
+    #sequo-style-review [data-style=dispatch] .sq-queue button { grid-template-columns:25px minmax(0,1fr) auto; gap:5px }
+    #sequo-style-review [data-style=dispatch] .sq-queue b { font-size:21px }
+    #sequo-style-review .sq-table-wrap :is(th,td) { padding-inline:5px }
+    #sequo-style-review .sq-table-wrap td small { white-space:normal }
+  }
+  @container (max-width:850px) {
+    #sequo-style-review [data-style=ledger] .sq-content { grid-template-columns:1fr 1fr; grid-template-areas:"kpis kpis" "orders orders" "attention activity" }
+    #sequo-style-review [data-style=dispatch] .sq-content { grid-template-columns:minmax(0,1fr); grid-template-areas:"attention" "kpis" "orders" "activity" }
+    #sequo-style-review [data-style=dispatch] .sq-queue { grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px }
+    #sequo-style-review [data-style=dispatch] .sq-queue button { grid-template-columns:minmax(0,1fr) auto }
+    #sequo-style-review [data-style=dispatch] .sq-queue b { grid-column:2 }
+    #sequo-style-review [data-style=dispatch] .sq-queue button > span:first-child { grid-column:1 }
+    #sequo-style-review [data-style=dispatch] .sq-queue button > span:last-child { display:none }
+  }
+  @container (max-width:625px) {
+    #sequo-style-review .sq-shell:is(.sq-shell) { --pad:12px; grid-template-columns:minmax(0,1fr); grid-template-areas:"brand" "top" "nav" "main" "account"; grid-template-rows:auto }
+    #sequo-style-review [data-style] .sq-shell { min-height:0 }
+    #sequo-style-review .sq-brand { padding-block:8px }
+    #sequo-style-review .sq-top { padding-block:5px }
+    #sequo-style-review .sq-navigation { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px 9px }
+    #sequo-style-review .sq-navigation.sq-horizontal { display:block }
+    #sequo-style-review .sq-nav-group + .sq-nav-group { margin-top:0 }
+    #sequo-style-review [data-style] .sq-content { grid-template-columns:minmax(0,1fr); grid-template-areas:"kpis" "attention" "activity" "orders" }
+    #sequo-style-review [data-style] .sq-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+    #sequo-style-review [data-style] .sq-queue { grid-template-columns:1fr }
+    #sequo-style-review [data-style] .sq-queue button + button { border-left:0; border-top:1px solid var(--rule) }
+    #sequo-style-review .sq-heading h1 { font-size:25px }
+    #sequo-style-review [data-style=briefing] .sq-heading h1 { font-size:31px }
+    #sequo-style-review .sq-top kbd { display:none }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById("sequo-style-review");
+  const template = document.getElementById("sequo-overview-template");
+  const departments = [
+    ["Operations", [["Overview","layout-dashboard"],["Orders","receipt-text"],["Deliveries","truck"],["Relay points","map-pin"],["Returns","rotate-ccw"]]],
+    ["Network", [["Merchants","store"],["Catalog","package"],["Riders","bike"],["Users","users"],["Cooperatives","building-2"]]],
+    ["Commerce", [["Payments","wallet"],["Commissions","percent"],["Negotiations","handshake"],["Benefits","tag"]]],
+    ["Administration", [["Notifications","bell"],["Activity","activity"],["Settings","settings"]]]
+  ];
+  const pages = departments.flatMap(([, items]) => items.map(([name]) => name));
+  const orders = [
+    ["SQ-01284","09:38","Direct","Express","12,500","Paid","In preparation"],
+    ["SQ-01283","09:24","Relay","Standard","8,200","Paid","Ready for pickup"],
+    ["SQ-01282","09:12","Direct","Standard","31,750","Paid","Out for delivery"],
+    ["SQ-01281","08:57","Relay","Standard","6,400","Pending","Placed"],
+    ["SQ-01280","08:44","Direct","Express","9,950","Paid","Delivered"],
+    ["SQ-01279","08:31","Relay","Standard","17,600","Paid","At relay point"]
+  ];
+  const activity = [["Mon",29],["Tue",38],["Wed",34],["Thu",54],["Fri",46],["Sat",63],["Sun",52]];
+  const icon = (name) => '<i data-lucide="' + name + '" aria-hidden="true"></i>';
+  const navLink = ([name, symbol], withIcon) => {
+    const current = name === "Overview" ? ' aria-current="page"' : "";
+    const count = name === "Returns" ? '<span class="sq-nav-count">4</span>' : "";
+    return '<a class="sq-nav-item" href="#overview" data-target="' + name + '"' + current + '>' +
+      (withIcon ? icon(symbol) : "") + '<span>' + name + "</span>" + count + "</a>";
+  };
+  const renderIcons = () => globalThis.lucide?.createIcons({ attrs: { width: 16, height: 16 } });
+
+  for (const stage of root.querySelectorAll("[data-style]")) {
+    const id = stage.dataset.style;
+    stage.append(template.content.cloneNode(true));
+    const nav = stage.querySelector(".sq-navigation");
+    const dialog = stage.querySelector("dialog");
+    const dialogTitle = dialog.querySelector("h2");
+    const dialogNote = dialog.querySelector("p");
+    const search = dialog.querySelector("input");
+    const results = dialog.querySelector(".sq-search-results");
+    dialogTitle.id = "sq-dialog-title-" + id;
+    dialog.setAttribute("aria-labelledby", dialogTitle.id);
+
+    function showDepartment(index) {
+      nav.querySelectorAll("[data-department]").forEach((button, current) => button.setAttribute("aria-pressed", String(current === index)));
+      const links = nav.querySelector(".sq-department-links");
+      links.innerHTML = departments[index][1].map((item) => navLink(item, false)).join("");
+    }
+
+    if (id === "department") {
+      nav.classList.add("sq-horizontal");
+      nav.innerHTML = '<div class="sq-departments" aria-label="Department">' + departments.map(([label], index) =>
+        '<button type="button" data-department="' + index + '">' + label + "</button>").join("") + '</div><div class="sq-department-links"></div>';
+      showDepartment(0);
+    } else {
+      nav.innerHTML = departments.map(([label, items]) =>
+        '<div class="sq-nav-group"><p class="sq-nav-label">' + label + '</p>' +
+        items.map((item) => navLink(item, id !== "briefing")).join("") + "</div>").join("");
+    }
+
+    stage.querySelector("tbody").innerHTML = orders.map(([ref, time, route, service, amount, paid, status]) =>
+      '<tr><td><span class="sq-ref">' + ref + '</span><small>13 Dec · ' + time + '</small></td>' +
+      '<td>' + route + '<small>' + service + '</small></td><td class="sq-amount">' + amount + ' CFA</td>' +
+      '<td><span class="sq-state ' + (paid === "Paid" ? "ok" : "wait") + '">' + paid + '</span></td>' +
+      '<td><span class="sq-state ' + (status === "Delivered" ? "ok" : "") + '">' + status + '</span></td>' +
+      '<td><button class="sq-open" data-target="' + ref + '" aria-label="Open order ' + ref + '">→</button></td></tr>').join("");
+
+    stage.querySelector(".sq-chart").innerHTML = activity.map(([day, count]) =>
+      '<div class="sq-chart-day" style="--value:' + (count / 74 * 100).toFixed(2) + '%">' +
+      '<div class="sq-plot"><span class="sq-bar"></span><strong>' + count + '</strong></div>' +
+      '<span class="sq-day">' + day + "</span></div>").join("");
+
+    function showDialog(label, isSearch) {
+      dialogTitle.textContent = label;
+      dialogNote.hidden = isSearch;
+      search.hidden = !isSearch;
+      results.hidden = !isSearch;
+      if (!dialog.open) dialog.showModal();
+      if (isSearch) {
+        search.value = "";
+        filterPages();
+        search.focus();
+      }
+    }
+
+    function filterPages() {
+      const query = search.value.trim().toLowerCase();
+      const matches = pages.filter((page) => page.toLowerCase().includes(query));
+      results.innerHTML = matches.map((page) => '<button type="button" data-target="' + page + '">' + page + "</button>").join("") ||
+        "<span>No matching pages</span>";
+    }
+
+    search.addEventListener("input", filterPages);
+    stage.addEventListener("click", (event) => {
+      const control = event.target.closest("button, a");
+      if (!control) return;
+      if (control.dataset.department !== undefined) showDepartment(Number(control.dataset.department));
+      if (control.dataset.target) {
+        event.preventDefault();
+        if (control.dataset.target === "Overview") dialog.close();
+        else showDialog(control.dataset.target, false);
+      }
+      if (control.dataset.action === "search") showDialog("Search workspace", true);
+      if (control.dataset.action === "close") dialog.close();
+      if (control.dataset.action === "export") showDialog("Export", false);
+      if (control.dataset.action === "refresh") stage.querySelector(".sq-synced").textContent = "Last synced just now · Demo data";
+      if (control.dataset.action === "auto") {
+        const enabled = control.getAttribute("aria-pressed") !== "true";
+        control.setAttribute("aria-pressed", String(enabled));
+        control.lastElementChild.textContent = enabled ? "Auto-refresh on" : "Refresh paused";
+        stage.querySelector(".sq-footer > span").textContent = enabled ?
+          "Overview refreshes every 30 seconds while visible" : "Automatic refresh is paused";
+      }
+    });
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+    const active = root.querySelector("[data-style]:not([hidden])");
+    if (!active) return;
+    event.preventDefault();
+    active.querySelector('[data-action="search"]').click();
+  });
+  renderIcons();
+})();
+</script>
