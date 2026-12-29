@@ -23,7 +23,7 @@ class H2V51FlywayCompatibilityTest @Autowired constructor(private val flyway: Fl
     @Test
     fun h2MigrationPreservesOriginalPostgresMetadataAndChecksum() {
         val versions = listOf("51", "64", "65", "66", "67", "70", "71", "72", "73", "74", "75", "76", "77", "78") +
-            (79..101).map(Int::toString)
+            (79..101).map(Int::toString) + "118"
         for (version in versions) {
             val applied = flyway.info().all().single { it.version?.version == version }
             val filename = applied.script.substringAfterLast('/')
@@ -37,6 +37,10 @@ class H2V51FlywayCompatibilityTest @Autowired constructor(private val flyway: Fl
 
     @Test
     fun h2CatalogFixtureRetainsReviewedLinksAndDisabledPaymentProvider() {
+        assertEquals(
+            "Dairy",
+            jdbc.queryForObject("select subcategory from products where id = ?", String::class.java, "lait-frais-1l"),
+        )
         assertEquals(
             "ref-milk",
             jdbc.queryForObject("select product_reference_id from products where id = ?", String::class.java, "lait-frais-1l"),

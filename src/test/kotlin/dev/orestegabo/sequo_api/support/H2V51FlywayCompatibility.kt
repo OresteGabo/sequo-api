@@ -26,12 +26,13 @@ private const val V76 = "V76__customer_loyalty_points.sql"
 private const val V81 = "V81__merchant_storefront_public_profile.sql"
 private const val V82 = "V82__storefront_image_payloads.sql"
 private const val V113 = "V113__product_library.sql"
+private const val V118 = "V118__correct_reviewed_catalog_placements.sql"
 private val h2CompatibilityScripts = setOf(
     V51, "V64__persistent_activity_journal.sql", "V65__owner_directory_operations.sql",
     "V66__partner_applications_and_onboarding.sql", V70, V71, V72, V73, V74, V76, V81, V82,
     "V95__account_deletion_review.sql",
     "V96__merchant_cancellation_review_resolutions.sql",
-    V113,
+    V113, V118,
 )
 
 /** Test classpath only: adapt PostgreSQL syntax while retaining original migration checksums.
@@ -70,6 +71,7 @@ class H2V51FlywayCompatibility {
                     V81 -> adaptH2AddColumns(sql, "merchant_storefronts", expectedSeparators = 4)
                     V82 -> sql.replace("created_at timestamptz not null", "created_at timestamp with time zone not null")
                     V113 -> adaptH2ProductLibrary(sql)
+                    V118 -> adaptH2CatalogPlacements(sql)
                     else -> adaptH2AppendOnlyJournal(filename, sql)
                 }
                 val executable = object : LoadableResource() {
@@ -121,4 +123,17 @@ private fun adaptH2ProductLibrary(sql: String): String {
                 generated always as (case when status <> 'ARCHIVED' then product_library_item_id else null end);
             create unique index uq_products_merchant_library_item on products (merchant_id, current_product_library_item_id);
         """.trimIndent())
+}
+
+private fun adaptH2CatalogPlacements(sql: String): String {
+    check("('lait-frais-1l', 'merchant-ablogame-grocery', 'Lait frais 1L', 'grocery', 'Pantry', 'Dairy')" in sql)
+    // Milk is the only V118 offer seeded by Flyway. The imported offers and the shared
+    // umbrella family update are exercised by CatalogPlacementMigrationTest on PostgreSQL.
+    return """
+        update products
+        set subcategory = 'Dairy', updated_at = current_timestamp, version = version + 1
+        where id = 'lait-frais-1l' and merchant_id = 'merchant-ablogame-grocery'
+          and name = 'Lait frais 1L' and category = 'grocery' and subcategory = 'Pantry'
+          and status = 'ACTIVE' and product_library_item_id is null;
+    """.trimIndent()
 }
