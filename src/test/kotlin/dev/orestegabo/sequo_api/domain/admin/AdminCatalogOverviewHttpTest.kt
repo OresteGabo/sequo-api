@@ -40,6 +40,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
@@ -65,6 +66,47 @@ class AdminCatalogOverviewHttpTest @Autowired constructor(
         @JvmStatic
         @DynamicPropertySource
         fun postgres(registry: DynamicPropertyRegistry) = configureProductLibraryAcceptancePostgres(registry)
+    }
+
+    @Test
+    fun exportsAllListingStatesWithOnlyClassificationFields() {
+        val shop = merchants.saveAndFlush(MerchantRecord("catalog-export-shop", name = "Fixture Shop"))
+        val active = products.saveAndFlush(ProductRecord(
+            id = "catalog-export-active",
+            name = "Café & thé",
+            merchantId = shop.id,
+            category = "grocery",
+            subcategory = "Drinks",
+            detail = "Synthetic product description",
+            basePriceCfa = 1500,
+        ))
+        val inactive = products.saveAndFlush(ProductRecord(
+            id = "catalog-export-inactive",
+            name = "Unassigned blanket",
+            status = CatalogProductStatus.INACTIVE,
+        ))
+        val archived = products.saveAndFlush(ProductRecord(
+            id = "catalog-export-archived",
+            name = "Archived cloth",
+            merchantId = shop.id,
+            category = "fashion",
+            status = CatalogProductStatus.ARCHIVED,
+        ))
+        val activeReference = references.reference(PublicReferenceKind.PRODUCT, active.id)
+        assertNull(references.findReference(PublicReferenceKind.PRODUCT, inactive.id))
+        assertEquals(403, get("/export", token(RoleCode.MERCHANT_OWNER)).statusCode())
+        val rows = get("/export?q=no-match&merchantId=missing", token(RoleCode.ADMIN)).ok()
+        val exported = rows.associateBy { it.path("reference").asText() }
+        val listing = exported.getValue(activeReference)
+        assertEquals(setOf("reference", "name", "category", "subcategory", "status", "shopName"), listing.fieldNames().asSequence().toSet())
+        assertEquals("Café & thé", listing.path("name").asText())
+        assertEquals("Fixture Shop", listing.path("shopName").asText())
+        assertEquals("grocery", listing.path("category").asText())
+        assertEquals("Drinks", listing.path("subcategory").asText())
+        assertEquals("INACTIVE", exported.getValue(inactive.id).path("status").asText())
+        assertTrue(exported.getValue(inactive.id).path("shopName").isNull)
+        assertEquals("ARCHIVED", exported.getValue(archived.id).path("status").asText())
+        assertNull(references.findReference(PublicReferenceKind.PRODUCT, inactive.id))
     }
 
     @Test
