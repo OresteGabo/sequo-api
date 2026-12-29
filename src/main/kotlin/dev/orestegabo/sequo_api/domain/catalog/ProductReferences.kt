@@ -25,11 +25,19 @@ class ProductReferenceRecord(
     @Column(nullable = false, columnDefinition = "text") val aliases: String,
     @Column(nullable = false) val essential: Boolean = false,
     @Column(name = "canonical_reference_id", length = 128) val canonicalReferenceId: String? = null,
+    @Column(name = "suggested_subcategory", length = 128) val suggestedSubcategory: String? = null,
 ) {
-    fun dto() = ProductReferenceDto(id, name, category, aliases.split('|').filter(String::isNotBlank), essential)
+    fun dto() = ProductReferenceDto(id, name, category, aliases.split('|').filter(String::isNotBlank), essential, suggestedSubcategory)
 }
 
-data class ProductReferenceDto(val id: String, val name: String, val category: String, val aliases: List<String>, val essential: Boolean = false)
+data class ProductReferenceDto(
+    val id: String,
+    val name: String,
+    val category: String,
+    val aliases: List<String>,
+    val essential: Boolean = false,
+    val suggestedSubcategory: String? = null,
+)
 interface ProductReferenceRepository : JpaRepository<ProductReferenceRecord, String> {
     fun findByEssentialTrueOrderByCategoryAscNameAsc(): List<ProductReferenceRecord>
     fun findByCanonicalReferenceIdIsNull(): List<ProductReferenceRecord>

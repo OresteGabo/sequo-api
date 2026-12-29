@@ -1131,10 +1131,13 @@ class CommerceService(
         val resolvedReferenceId = if (libraryItem != null) libraryItem.familyId else productReferences?.resolve(
             referenceId, name, requestedCategory, constrainInferredCategory = merchantWrite,
         )
-        val linkedCategory = if (libraryItem == null && merchantWrite && !referenceId.isNullOrBlank()) {
-            productReferences?.get(resolvedReferenceId)?.categoryFor(requestedCategory)
+        val selectedReference = if (libraryItem == null && merchantWrite && !referenceId.isNullOrBlank()) {
+            productReferences?.get(resolvedReferenceId)
         } else null
-        val category = libraryItem?.category ?: linkedCategory ?: requestedCategory
+        val category = libraryItem?.category ?: selectedReference?.categoryFor(requestedCategory) ?: requestedCategory
+        val classifiedSubcategory = if (libraryItem != null) libraryItem.subcategory else {
+            subcategory ?: selectedReference?.suggestedSubcategory?.takeIf { existing == null }
+        }
         val needsShopPhoto = libraryItem == null && photoRequired
         val now = Instant.now()
         val candidate = ProductRecord(
@@ -1149,7 +1152,7 @@ class CommerceService(
             },
             photoRequired = needsShopPhoto,
             category = category,
-            subcategory = if (libraryItem != null) libraryItem.subcategory else subcategory,
+            subcategory = classifiedSubcategory,
             detail = if (libraryItem != null) libraryItem.description?.take(500) else detail,
             basePriceCfa = price,
             optionHint = optionHint,
@@ -1247,8 +1250,12 @@ class CommerceService(
             ) {
                 val reference = productReferences?.get(product.productReferenceId)
                 if (merchantWrite && reference != null && (referenceChanged || categoryChanged || merchantPublishing)) {
-                    val inferCategoryFromRelink = referenceChanged && !request.productReferenceId.isNullOrBlank() && request.category == null
-                    product.category = reference.categoryFor(if (inferCategoryFromRelink) null else product.category)
+                    val explicitRelink = referenceChanged && !request.productReferenceId.isNullOrBlank()
+                    val inferCategory = explicitRelink && request.category == null
+                    product.category = reference.categoryFor(if (inferCategory) null else product.category)
+                    if (explicitRelink && request.subcategory == null) {
+                        reference.suggestedSubcategory?.let { product.subcategory = it }
+                    }
                 }
                 val canonicalId = reference?.id ?: product.productReferenceId
                 product.validatePackageVolume(canonicalId)

@@ -224,6 +224,65 @@ class MerchantCatalogHttpTest @Autowired constructor(
     }
 
     @Test
+    fun reviewedReferenceSuppliesTheSubtypeWhenAMerchantChoosesIt() {
+        val shop = "reference-subtype-shop"
+        merchants.save(MerchantRecord(id = shop, name = "Reference subtype fixture"))
+        sharedReferences.saveAll(listOf(
+            ProductReferenceRecord("ref-shirt", "Chemise", "fashion", "shirt|chemises", suggestedSubcategory = "Clothing"),
+            ProductReferenceRecord("ref-phone", "Téléphone", "electronics", "smartphone", suggestedSubcategory = "Phones"),
+            ProductReferenceRecord("ref-coffee", "Café", "grocery", "coffee"),
+        ))
+        val owner = token(shop)
+        val referencesPath = "/api/catalog/product-references"
+        fun suggestion(query: String, referenceId: String): JsonNode {
+            val response = request("GET", "$referencesPath?q=$query")
+            assertEquals(200, response.statusCode(), response.body())
+            return json.readTree(response.body()).single { it.path("id").asText() == referenceId }
+        }
+        val shirt = suggestion("chemises", "ref-shirt")
+        assertEquals("fashion", shirt.path("category").asText())
+        assertEquals("Clothing", shirt.path("suggestedSubcategory").asText())
+        assertEquals("Phones", suggestion("smartphone", "ref-phone").path("suggestedSubcategory").asText())
+        val unknownSubtype = suggestion("coffee", "ref-coffee").path("suggestedSubcategory")
+        assertTrue(unknownSubtype.isNull || unknownSubtype.isMissingNode)
+
+        val created = request("POST", endpoint, owner, """
+            {"merchantId":"$shop","name":"Chemise de bureau","basePriceCfa":3000,"productReferenceId":"ref-shirt"}
+        """.trimIndent())
+        assertEquals(200, created.statusCode(), created.body())
+        val listing = json.readTree(created.body())
+        assertEquals("Chemise de bureau", listing.path("name").asText())
+        assertEquals("fashion", listing.path("category").asText())
+        assertEquals("Clothing", listing.path("subcategory").asText())
+        assertEquals("Clothing", products.findById(listing.path("id").asText()).orElseThrow().subcategory)
+
+        val legacy = products.saveAndFlush(ProductRecord(
+            id = "unlinked-reference-subtype", merchantId = shop, name = "Démonstration",
+            category = "electronics", subcategory = "Audio", basePriceCfa = 3000,
+            status = CatalogProductStatus.INACTIVE,
+        ))
+        val relinked = request("PATCH", "$endpoint/${legacy.id}?merchantId=$shop", owner, """
+            {"productReferenceId":"ref-shirt","expectedRevision":${legacy.version}}
+        """.trimIndent())
+        assertEquals(200, relinked.statusCode(), relinked.body())
+        assertEquals("Clothing", products.findById(legacy.id).orElseThrow().subcategory)
+
+        val legacyKey = "reference-subtype-legacy-create"
+        val legacyId = UUID.nameUUIDFromBytes("merchant-catalog:$shop\u0000$legacyKey".toByteArray()).toString()
+        products.saveAndFlush(ProductRecord(
+            id = legacyId, merchantId = shop, name = "Chemise existante", category = "fashion",
+            productReferenceId = "ref-shirt", basePriceCfa = 3000, status = CatalogProductStatus.INACTIVE,
+            kind = CatalogProductKind.GenericSealedItem,
+        ))
+        val retried = request("POST", endpoint, owner, """
+            {"merchantId":"$shop","name":"Chemise existante","basePriceCfa":3000,"productReferenceId":"ref-shirt",
+             "kind":"GenericSealedItem","status":"INACTIVE","idempotencyKey":"$legacyKey"}
+        """.trimIndent())
+        assertEquals(200, retried.statusCode(), retried.body())
+        assertNull(products.findById(legacyId).orElseThrow().subcategory)
+    }
+
+    @Test
     fun waterReferenceKeepsItsCategoryAndStoresVolumeSeparatelyFromShippingWeight() {
         val shop = "water-product-classification-shop"
         merchants.save(MerchantRecord(id = shop, name = "Water product classification fixture"))
