@@ -50,7 +50,8 @@ class NotificationRoutingService {
                 addMerchants(recipients, context)
                 if (eventType == NotificationEventType.PAYMENT_CONFIRMED) addOperations(recipients, context)
             }
-            NotificationEventType.BARGAINING_PROPOSAL_CREATED -> addMerchants(recipients, context)
+            NotificationEventType.BARGAINING_PROPOSAL_CREATED,
+            NotificationEventType.MERCHANT_PRODUCT_RECLASSIFIED -> addMerchants(recipients, context)
             NotificationEventType.BARGAINING_COUNTERED,
             NotificationEventType.BARGAINING_ACCEPTED -> {
                 addCustomer(recipients, context)

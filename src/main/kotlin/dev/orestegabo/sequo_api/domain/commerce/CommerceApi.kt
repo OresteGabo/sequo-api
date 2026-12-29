@@ -679,6 +679,7 @@ class CommerceService(
     private val merchantProfiles: MerchantStorefrontProfileService,
     private val deliveryOptions: DeliveryOptionsService,
     private val scheduledPricing: ScheduledDeliveryPricingService,
+    private val merchantCatalogNotifications: dev.orestegabo.sequo_api.domain.notification.MerchantCatalogNotifications,
     private val publicReferences: PublicReferenceRegistry? = null,
     private val productReferences: dev.orestegabo.sequo_api.domain.catalog.ProductReferenceService? = null,
     private val testOrders: dev.orestegabo.sequo_api.domain.testaccess.TestOrderPolicy? = null,
@@ -1188,8 +1189,14 @@ class CommerceService(
     }
 
     @Transactional
-    fun updateProduct(productId: String, request: PatchCatalogProductRequest): CatalogProductDto =
-        applyProductUpdate(lockProduct(productId), request)
+    fun updateProduct(productId: String, request: PatchCatalogProductRequest): CatalogProductDto {
+        val product = lockProduct(productId)
+        val previousCategory = product.category
+        val previousSubcategory = product.subcategory
+        val updated = applyProductUpdate(product, request)
+        merchantCatalogNotifications.enqueueReclassification(updated, previousCategory, previousSubcategory)
+        return updated
+    }
 
     private fun applyProductUpdate(
         product: ProductRecord, request: PatchCatalogProductRequest, merchantWrite: Boolean = false,

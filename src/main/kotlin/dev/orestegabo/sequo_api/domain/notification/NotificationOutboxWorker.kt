@@ -229,6 +229,7 @@ private fun NotificationEventType.defaultTitle(): String =
         NotificationEventType.MERCHANT_REJECTED_ORDER -> "Seller rejected the order"
         NotificationEventType.MERCHANT_CANCELLED_ORDER -> "Commande annulée par le vendeur"
         NotificationEventType.MERCHANT_CANCELLATION_REVIEW_REQUESTED -> "Demande d’annulation en cours d’examen"
+        NotificationEventType.MERCHANT_PRODUCT_RECLASSIFIED -> MerchantCatalogNotifications.ReclassificationTitle
         NotificationEventType.MERCHANT_SLA_WARNING -> "Seller delay warning"
         NotificationEventType.ORDER_PREPARING -> "Order preparation started"
         NotificationEventType.ORDER_READY_FOR_PICKUP -> "Order ready for pickup"
@@ -265,6 +266,7 @@ private fun NotificationEventType.defaultBody(): String =
         NotificationEventType.MERCHANT_REJECTED_ORDER -> "The seller rejected the order and support follow-up may be needed."
         NotificationEventType.MERCHANT_CANCELLED_ORDER -> "Le paiement reste confirmé. Aucun remboursement n’a été effectué."
         NotificationEventType.MERCHANT_CANCELLATION_REVIEW_REQUESTED -> "Sequo examine la demande du vendeur. Aucun remboursement n’a été effectué."
+        NotificationEventType.MERCHANT_PRODUCT_RECLASSIFIED -> "Une catégorie de votre catalogue a été mise à jour."
         NotificationEventType.MERCHANT_SLA_WARNING -> "A seller deadline needs attention."
         NotificationEventType.ORDER_PREPARING -> "The seller started preparing your order."
         NotificationEventType.ORDER_READY_FOR_PICKUP -> "The package is ready for Sequo pickup."
