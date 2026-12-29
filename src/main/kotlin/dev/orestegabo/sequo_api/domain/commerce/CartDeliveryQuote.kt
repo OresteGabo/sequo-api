@@ -308,11 +308,6 @@ class CartDeliveryQuoteController(private val quotes: CartDeliveryQuoteService) 
             .body(ApiErrorResponse("delivery_address_outside_zone", requireNotNull(error.message)))
 
     @ExceptionHandler(DeliveryOptionUnavailable::class)
-    internal fun optionUnavailable(error: DeliveryOptionUnavailable): ResponseEntity<ApiErrorResponse> =
-        ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
-            .body(ApiErrorResponse("delivery_option_unavailable", requireNotNull(error.message)))
-
-    @ExceptionHandler(DeliveryOptionUnavailable::class)
     internal fun deliveryOptionUnavailable(error: DeliveryOptionUnavailable): ResponseEntity<ApiErrorResponse> =
         ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
             .body(ApiErrorResponse("delivery_option_unavailable", requireNotNull(error.message)))

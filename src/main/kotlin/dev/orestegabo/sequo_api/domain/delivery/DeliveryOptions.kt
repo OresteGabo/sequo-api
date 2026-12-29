@@ -56,7 +56,7 @@ class DeliveryOptionsService(private val environment: Environment, private val b
         val limit = environment.getProperty("$coverageKey.max-distance-km")?.toDoubleOrNull()
         if (zone.isBlank() || limit == null || !limit.isFinite() || limit <= 0) return emptyList()
         if (distanceKm > limit) {
-            if (requireHomeCoverage) throw DeliveryAddressOutsideZone()
+            if (requireHomeCoverage && !pilot) throw DeliveryAddressOutsideZone()
             return emptyList()
         }
         val choices = if (pilot) listOf(DeliveryModeChoice.EXPRESS) else DeliveryModeChoice.entries
