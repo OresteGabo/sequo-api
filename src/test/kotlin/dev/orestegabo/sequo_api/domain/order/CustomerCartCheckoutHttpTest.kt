@@ -3827,7 +3827,17 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         val eligibleId = eligible["id"].asText()
         assertNull(eligible.get("relayRestriction")?.takeUnless { it.isNull })
         assertEquals(10000, quote(customer)["productTotalCfa"].asInt())
-        assertEquals(400, call("GET", relayQuotePath, customer.token).statusCode())
+        val rejectedRelayQuote = call("GET", relayQuotePath, customer.token)
+        assertEquals(400, rejectedRelayQuote.statusCode(), rejectedRelayQuote.body())
+        val error = json.readTree(rejectedRelayQuote.body())
+        assertEquals("relay_items_not_supported", error["code"].asText())
+        val blocked = error["details"]["items"].associateBy { it["cartItemId"].asText() }
+        assertEquals(homeLineIds.toSet(), blocked.keys)
+        for (line in mixed["items"].filter { it["id"].asText() in homeLineIds }) {
+            val item = blocked.getValue(line["id"].asText())
+            assertEquals(line["product"]["name"].asText(), item["productName"].asText())
+            assertEquals(line["relayRestriction"].asText(), item["reason"].asText())
+        }
 
         fun batch(ids: List<String>, saved: Boolean) = call(
             "PUT", batchPath, customer.token,

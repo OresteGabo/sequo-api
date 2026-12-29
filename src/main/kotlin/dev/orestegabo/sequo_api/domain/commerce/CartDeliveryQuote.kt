@@ -82,6 +82,16 @@ internal class DeliveryModeRequired(
     val unavailableModes: List<UnavailableDeliveryMode>,
 ) : IllegalArgumentException("No delivery option is available for this basket right now.")
 
+internal data class RelayBlockedCartItem(
+    val cartItemId: String,
+    val productName: String,
+    val reason: String,
+)
+
+internal class RelayItemsNotSupported(
+    val items: List<RelayBlockedCartItem>,
+) : IllegalArgumentException("Some items in this basket cannot be delivered to a pickup point.")
+
 internal class DeliveryEstimateUnavailable : IllegalArgumentException("Delivery estimates are temporarily unavailable.")
 
 internal data class ReviewedCart(
@@ -163,9 +173,10 @@ class CartDeliveryQuoteService(
             availabilityByStore[it.product.merchantId] == StoreOrderingAvailability.OUTSIDE_HOURS
         }.map { it.id }
         val relay = relayPointId?.let {
-            require(dev.orestegabo.sequo_api.domain.relay.relayCategoriesAllowed(cart.items.map { item ->
-                dev.orestegabo.sequo_api.domain.relay.catalogRelayCategory(item.product.category)
-            })) { "This basket is not eligible for relay delivery." }
+            val blocked = cart.items.mapNotNull { item ->
+                item.relayRestriction?.let { reason -> RelayBlockedCartItem(item.id, item.product.name, reason) }
+            }
+            if (blocked.isNotEmpty()) throw RelayItemsNotSupported(blocked)
             relays.requireAvailable(ApiInputPolicy.requiredIdentifier(it, "relayPointId"))
         }
         val deliveryPoint = if (relay != null) {
@@ -317,6 +328,11 @@ class CartDeliveryQuoteController(private val quotes: CartDeliveryQuoteService) 
         ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
             .body(ApiErrorResponse("delivery_mode_required", requireNotNull(error.message),
                 mapOf("unavailableDeliveryModes" to error.unavailableModes)))
+
+    @ExceptionHandler(RelayItemsNotSupported::class)
+    internal fun relayItemsNotSupported(error: RelayItemsNotSupported): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse("relay_items_not_supported", requireNotNull(error.message), mapOf("items" to error.items)))
 
     @ExceptionHandler(MerchantNotAcceptingOrders::class)
     internal fun storePaused(error: MerchantNotAcceptingOrders): ResponseEntity<ApiErrorResponse> =
