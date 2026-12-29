@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sequo:research:v1:product-suggestion",
+  "title": "Sequo Togo · Proposition de conditionnement exact",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "id", "synthetic", "identityStatus", "marketStatus", "name", "nameFr", "nameEn", "brandStatus", "brandId",
+    "category", "subcategory", "familyId", "variant", "packType", "packagingMaterial", "netQuantity", "netUnit", "packCount",
+    "grossWeightGrams", "barcode", "description", "descriptionFr", "descriptionEn", "aliases", "photoEvidence", "fieldEvidence", "missingChecks"
+  ],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "id": {"type": "string", "pattern": "^tgo-pack-[a-z0-9]+(?:-[a-z0-9]+)*$", "maxLength": 100},
+    "synthetic": {"type": "boolean"},
+    "identityStatus": {"enum": ["LEAD", "EVIDENCE_BACKED", "NEEDS_REVIEW"]},
+    "marketStatus": {"$ref": "urn:sequo:research:v1:common#/$defs/marketStatus"},
+    "name": {"$ref": "urn:sequo:research:v1:common#/$defs/optionalText"},
+    "nameFr": {"$ref": "urn:sequo:research:v1:common#/$defs/optionalText"},
+    "nameEn": {"$ref": "urn:sequo:research:v1:common#/$defs/optionalText"},
+    "brandStatus": {"enum": ["BRANDED", "UNBRANDED", "UNKNOWN"]},
+    "brandId": {"anyOf": [{"type": "null"}, {"$ref": "urn:sequo:research:v1:common#/$defs/brandId"}]},
+    "category": {"type": ["string", "null"], "minLength": 1, "maxLength": 100, "pattern": "\\S"},
+    "subcategory": {"type": ["string", "null"], "minLength": 1, "maxLength": 100, "pattern": "\\S"},
+    "familyId": {"$ref": "urn:sequo:research:v1:common#/$defs/optionalText"},
+    "variant": {"type": ["string", "null"], "minLength": 1, "maxLength": 100, "pattern": "\\S"},
+    "packType": {"enum": [null, "BOTTLE", "CAN", "BAG", "BOX", "JAR", "POUCH", "CARTON", "TUB", "SACHET", "PACK", "TIN", "TUBE", "OTHER"]},
+    "packagingMaterial": {"$ref": "urn:sequo:research:v1:common#/$defs/optionalText"},
+    "netQuantity": {"type": ["string", "null"], "pattern": "^(?:0|[1-9][0-9]{0,6})(?:\\.[0-9]{1,6})?$"},
+    "netUnit": {"enum": [null, "ML", "L", "G", "KG", "UNIT"]},
+    "packCount": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000},
+    "grossWeightGrams": {"type": ["integer", "null"], "minimum": 1, "maximum": 1000000},
+    "barcode": {
+      "type": ["object", "null"], "additionalProperties": false, "required": ["value", "level"],
+      "properties": {
+        "value": {"type": "string", "pattern": "^(?:[0-9]{8}|[0-9]{12,14})$"},
+        "level": {"enum": ["SINGLE_ITEM", "OUTER_PACK"]}
+      }
+    },
+    "description": {"$ref": "#/$defs/description"},
+    "descriptionFr": {"$ref": "#/$defs/description"},
+    "descriptionEn": {"$ref": "#/$defs/description"},
+    "aliases": {"$ref": "urn:sequo:research:v1:common#/$defs/aliases"},
+    "photoEvidence": {
+      "type": "array", "maxItems": 12, "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["sourceId", "view", "locator"],
+        "properties": {
+          "sourceId": {"$ref": "urn:sequo:research:v1:common#/$defs/sourceId"},
+          "view": {"enum": ["FRONT", "BACK", "LABEL", "BARCODE", "OUTER_PACK", "OTHER"]},
+          "locator": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S"}
+        }
+      }
+    },
+    "fieldEvidence": {"$ref": "urn:sequo:research:v1:common#/$defs/fieldEvidence"},
+    "missingChecks": {"$ref": "urn:sequo:research:v1:common#/$defs/missingChecks"}
+  },
+  "$defs": {
+    "description": {"type": ["string", "null"], "minLength": 1, "maxLength": 2000, "pattern": "\\S"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"brandStatus": {"const": "BRANDED"}}},
+      "then": {"properties": {"brandId": {"$ref": "urn:sequo:research:v1:common#/$defs/brandId"}}},
+      "else": {"properties": {"brandId": {"type": "null"}}}
+    },
+    {
+      "if": {"properties": {"brandStatus": {"const": "UNBRANDED"}}},
+      "then": {"properties": {"fieldEvidence": {"required": ["brandStatus"], "properties": {"brandStatus": {"$ref": "urn:sequo:research:v1:common#/$defs/confirmedEvidence"}}}}}
+    },
+    {
+      "if": {"properties": {"barcode": {"type": "object"}}},
+      "then": {"properties": {"fieldEvidence": {"required": ["barcode"], "properties": {"barcode": {"contains": {"properties": {"status": {"const": "CONFIRMED"}, "method": {"enum": ["ON_PACK", "MANUFACTURER_SPEC", "SUPPLIER_CATALOG", "PRODUCT_REGISTRY", "STAFF_OBSERVATION"]}}, "required": ["status", "method"]}}}}}}
+    },
+    {
+      "if": {"properties": {"grossWeightGrams": {"type": "integer"}}},
+      "then": {"properties": {"fieldEvidence": {"required": ["grossWeightGrams"], "properties": {"grossWeightGrams": {"contains": {"properties": {"status": {"const": "CONFIRMED"}, "method": {"enum": ["DOCUMENTED_MEASUREMENT", "MANUFACTURER_SPEC", "SUPPLIER_CATALOG"]}}, "required": ["status", "method"]}}}}}}
+    },
+    {
+      "if": {"properties": {"marketStatus": {"const": "EVIDENCED"}}},
+      "then": {"$ref": "urn:sequo:research:v1:common#/$defs/marketEvidence"}
+    },
+    {
+      "if": {"properties": {"identityStatus": {"const": "EVIDENCE_BACKED"}}},
+      "then": {
+        "anyOf": [
+          {"properties": {"name": {"type": "string"}, "fieldEvidence": {"required": ["name"]}}},
+          {"properties": {"nameFr": {"type": "string"}, "fieldEvidence": {"required": ["nameFr"]}}},
+          {"properties": {"nameEn": {"type": "string"}, "fieldEvidence": {"required": ["nameEn"]}}}
+        ],
+        "properties": {
+          "brandStatus": {"enum": ["BRANDED", "UNBRANDED"]}, "packType": {"type": "string"}, "netQuantity": {"type": "string"},
+          "netUnit": {"type": "string"}, "packCount": {"type": "integer"},
+          "fieldEvidence": {
+            "required": ["brandStatus", "packType", "netQuantity", "netUnit", "packCount"],
+            "properties": {
+              "name": {"$ref": "urn:sequo:research:v1:common#/$defs/confirmedEvidence"},
+              "nameFr": {"$ref": "urn:sequo:research:v1:common#/$defs/confirmedEvidence"},
+              "nameEn": {"$ref": "urn:sequo:research:v1:common#/$defs/confirmedEvidence"},
+              "brandStatus": {"$ref": "urn:sequo:research:v1:common#/$defs/confirmedEvidence"},
+              "packType": {"$ref": "urn:sequo:research:v1:common#/$defs/confirmedEvidence"},
+              "netQuantity": {"$ref": "urn:sequo:research:v1:common#/$defs/confirmedEvidence"},
+              "netUnit": {"$ref": "urn:sequo:research:v1:common#/$defs/confirmedEvidence"},
+              "packCount": {"$ref": "urn:sequo:research:v1:common#/$defs/confirmedEvidence"}
+            }
+          }
+        }
+      }
+    }
+  ]
+}

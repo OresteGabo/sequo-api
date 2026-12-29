@@ -1,0 +1,702 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Sequo · Référentiel des produits emballés au Togo</title>
+<style>
+:root {
+  font: 16px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #202720; background: #f6f5f0; --green: #204d3b; --muted: #526055;
+  --line: #dce1d8; --soft: #e6f0e7; --white: #fff; --review: #734300;
+}
+* { box-sizing: border-box }
+body { margin: 0 }
+[hidden] { display: none !important }
+a { color: var(--green); font-weight: 650; text-underline-offset: .2em }
+button, input, select { font: inherit }
+button { cursor: pointer }
+:focus-visible { outline: 2px solid #377654; outline-offset: 3px }
+h1, h2, h3, p { margin: 0; overflow-wrap: anywhere }
+h1 { font-size: clamp(2rem, 3.8vw, 3rem); line-height: 1.12; letter-spacing: -.032em }
+h2 { font-size: 1.35rem; line-height: 1.26 }
+h3 { font-size: 1rem; line-height: 1.35 }
+.muted, small { color: var(--muted) }
+.review-note, .coverage-note { margin: 0 0 .7rem; font-size: .88rem }
+.header { background: #193e30; color: white }
+.header-inner, main { max-width: 1440px; margin-inline: auto; padding-inline: clamp(1rem, 3vw, 2.75rem) }
+.header-inner { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem 1rem; padding-block: .9rem }
+.header-inner strong { font-size: 1.125rem; letter-spacing: .075em }
+.header-inner span { font-size: .88rem; color: #deebe2 }
+main { padding-block: clamp(1.3rem, 4vw, 2.75rem) 2.5rem }
+.intro { margin-block: .65rem 1.15rem; color: var(--muted); max-width: 69ch }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .65rem; margin-block: 0 1rem }
+.stats > div { background: var(--white); border: 1px solid var(--line); padding: .68rem .9rem; border-radius: .7rem }
+.stats dt { color: var(--muted); font-size: .83rem }
+.stats dd { margin: 0; font-size: 1.35rem; font-weight: 720; font-variant-numeric: tabular-nums }
+.panel { background: var(--white); border: 1px solid var(--line); border-radius: .9rem; box-shadow: 0 2px 6px #3445340b; min-width: 0 }
+.quick-guide { margin-bottom: 1.15rem; padding: .65rem 1rem; font-size: .9rem }
+summary { font-weight: 670; color: var(--green); cursor: pointer; padding-block: .22rem }
+.quick-guide ol { padding-left: 1.25rem }
+.quick-guide li + li { margin-top: .5rem }
+.quick-guide p { color: var(--muted); margin-block: .65rem .25rem }
+.view-switch { display: flex; flex-wrap: wrap; gap: .45rem; margin-bottom: .7rem }
+.chip, .secondary {
+  border: 1px solid #bdc9bf; border-radius: .65rem; background: var(--white); color: var(--green);
+  min-height: 2.6rem; padding: .36rem .78rem;
+}
+.chip { border-radius: 999px }
+.chip[aria-pressed="true"] { border-color: var(--green); background: var(--green); color: white }
+.chip:hover:not([aria-pressed="true"]), .secondary:hover:not(:disabled) { background: #f3f8f3 }
+.secondary:disabled { opacity: .48; cursor: default }
+.controls { padding: .8rem 1rem; margin-bottom: .9rem }
+.search-line { display: flex; gap: .55rem; align-items: end }
+.search-line label { flex: 1; min-width: 0 }
+label > span { display: block; font-size: .8rem; font-weight: 690; margin-bottom: .2rem }
+input, select {
+  width: 100%; min-width: 0; min-height: 2.6rem; padding: .45rem .66rem;
+  background: white; border: 1px solid #bdc9bf; border-radius: .55rem; color: inherit;
+}
+select { text-overflow: ellipsis }
+.filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; margin-top: .65rem }
+.workspace { display: grid; grid-template-columns: minmax(17rem, .79fr) minmax(0, 1.21fr); gap: .9rem; align-items: start }
+.list-meta { color: var(--muted); padding: .75rem 1rem; font-size: .84rem; border-bottom: 1px solid var(--line) }
+.results { max-height: 66vh; overflow-y: auto; list-style: none; margin: 0; padding: .25rem }
+.results li + li { border-top: 1px solid #eef0ea }
+.result {
+  display: grid; gap: .15rem; width: 100%; padding: .55rem .65rem; text-align: left;
+  background: white; color: inherit; border: 1px solid transparent; border-radius: .6rem;
+  overflow-wrap: anywhere;
+}
+.result strong { line-height: 1.3 }
+.result:hover { background: #f4f8f3 }
+.result[aria-current="true"] { border-color: #9ab5a0; background: #edf5ee }
+.badge {
+  width: fit-content; max-width: 100%; display: inline-block; font-size: .74rem; font-weight: 650;
+  background: var(--soft); color: var(--green); border-radius: 999px; padding: .15rem .5rem; overflow-wrap: anywhere;
+}
+.badge.review { color: var(--review); background: #fbefd8 }
+.result .badge { margin-block: .06rem }
+.pager { border-top: 1px solid var(--line); padding: .55rem; display: flex; align-items: center; justify-content: space-between; gap: .4rem; font-size: .8rem }
+.detail { padding: clamp(.85rem, 2vw, 1.5rem); overflow-wrap: anywhere; min-height: 10rem }
+.detail > h2 { margin-block: .3rem .55rem }
+.detail section { margin-top: .9rem; padding-top: .8rem; border-top: 1px solid var(--line) }
+.detail section > h3 { margin-bottom: .32rem }
+.detail p + p { margin-top: .45rem }
+.pack-summary {
+  display: flex; gap: .35rem .65rem; align-items: baseline; flex-wrap: wrap;
+  background: #edf4ed; padding: .6rem .75rem; border-radius: .6rem; margin-top: .65rem;
+}
+.blocked-note {
+  margin-block: .65rem; padding: .6rem .75rem; border-radius: .6rem;
+  background: #fbefd8; color: var(--review); font-size: .9rem;
+}
+.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin: .45rem 0 }
+.facts div { padding: .45rem .55rem; border-radius: .5rem; background: #f5f7f3; min-width: 0 }
+.facts div.wide { grid-column: 1 / -1 }
+.facts dt { font-weight: 680; font-size: .79rem; color: var(--muted) }
+.facts dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .91rem }
+.facts .missing { color: var(--review) }
+.items { padding-left: 1.15rem; margin-block: .45rem }
+.items li + li { margin-top: .45rem }
+.items small { display: block }
+.items a { overflow-wrap: anywhere }
+.related-link { min-height: 2rem; padding: .15rem .3rem; text-decoration: underline; border: 0; color: var(--green); background: transparent; text-align: left; overflow-wrap: anywhere }
+#detail-heading:focus { outline-offset: .26rem }
+.empty { padding: .85rem; color: var(--muted) }
+noscript p { margin-block: 1rem; color: var(--review) }
+@media (max-width: 790px) {
+  .workspace { grid-template-columns: 1fr }
+  .results { max-height: 40vh }
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+@media (max-width: 380px) {
+  .facts { grid-template-columns: 1fr }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .filters select { font-size: .92rem }
+  .search-line { flex-wrap: wrap }
+  .search-line > label { flex-basis: 100% }
+}
+</style>
+</head>
+<body>
+<header class="header">
+  <div class="header-inner"><strong>SEQUO</strong><span>Bibliothèque de produits</span></div>
+</header>
+<main>
+  <h1>Produits emballés au Togo</h1>
+  <p class="intro">Recherchez un article, comparez son emballage et ses sources, puis reportez les informations vérifiées dans Sequo Admin.</p>
+  <dl class="stats" id="stats" aria-label="Couverture du référentiel" hidden></dl>
+  <p id="coverage-note" class="coverage-note muted" hidden></p>
+  <details class="quick-guide panel">
+    <summary>Saisir une fiche dans Sequo Admin</summary>
+    <p>Dans Catalogue, ouvrez Bibliothèque de produits, puis Nouvel article emballé.</p>
+    <ol>
+      <li><strong>Identité.</strong> Saisissez le nom, cherchez la marque existante et précisez la variante. Créez la marque si nécessaire. Cochez « Article sans marque » après examen de l’emballage. Gardez les zéros initiaux du code-barres et recopiez le code du lot vendu.</li>
+      <li><strong>Conditionnement et catégorie.</strong> Choisissez une famille de la catégorie active. Le carton de douze bouteilles de 500 mL contient 12 articles de 500 mL. Pour la livraison, pesez le carton complet avec les emballages.</li>
+      <li><strong>Photos.</strong> Enregistrez le brouillon pour joindre une couverture JPEG de 8 Mio maximum. Vérifiez la provenance et le droit d’usage, puis approuvez la photo du conditionnement exact.</li>
+      <li><strong>Publication.</strong> Comparez les articles similaires et vérifiez le récapitulatif. Une couverture approuvée et un motif de publication sont requis. Le motif de création du premier brouillon est automatique.</li>
+    </ol>
+    <p>Les sources aident à effectuer la saisie manuelle. Vérifiez la disponibilité, les champs en revue et les droits des visuels sur place.</p>
+  </details>
+  <nav class="view-switch" aria-label="Pages du référentiel">
+    <button class="chip" type="button" data-view="products" aria-pressed="true">Produits</button>
+    <button class="chip" type="button" data-view="brands" aria-pressed="false">Marques</button>
+    <button class="chip" type="button" data-view="reviews" aria-pressed="false">À vérifier</button>
+  </nav>
+  <p id="library-note" class="review-note muted" hidden></p>
+  <div class="controls panel">
+    <div class="search-line">
+      <label for="search"><span>Rechercher</span><input id="search" type="search" placeholder="Nom, alias ou code-barres complet" autocomplete="off"></label>
+      <button id="reset" type="button" class="secondary">Réinitialiser</button>
+    </div>
+    <div class="filters" id="filters">
+      <label><span>Marque</span><select id="brand"><option value="">Toutes les marques</option></select></label>
+      <label><span>Catégorie</span><select id="category"><option value="">Toutes les catégories</option></select></label>
+      <label><span>Emballage</span><select id="pack"><option value="">Tous les emballages</option></select></label>
+      <label><span>État du relevé</span><select id="evidence">
+        <option value="">Tous les états</option><option value="verified">Documenté · champs renseignés</option>
+        <option value="checks">Documenté · vérifications restantes</option>
+        <option value="pending">À compléter</option><option value="market">Présence au Togo à vérifier</option>
+        <option value="blocked">À arbitrer</option>
+      </select></label>
+    </div>
+  </div>
+  <noscript><p>Activez JavaScript dans votre navigateur pour rechercher les fiches intégrées à ce fichier.</p></noscript>
+  <div class="workspace">
+    <section class="panel" aria-label="Résultats de la recherche">
+      <p class="list-meta" id="result-count" role="status"></p>
+      <ul class="results" id="results"></ul>
+      <div class="pager" id="pager" hidden>
+        <button id="previous" type="button" class="secondary">Précédent</button><span id="page-label"></span>
+        <button id="next" type="button" class="secondary">Suivant</button>
+      </div>
+    </section>
+    <article id="detail" class="panel detail" aria-label="Détail de la fiche"></article>
+  </div>
+</main>
+<script type="application/json" id="guide-data">/* SEQUO_GUIDE_PAYLOAD */</script>
+<script>
+const data = JSON.parse(document.getElementById("guide-data").textContent);
+const element = id => document.getElementById(id);
+const search = element("search");
+const results = element("results");
+const detail = element("detail");
+const filters = Object.fromEntries(["brand", "category", "pack", "evidence"].map(id => [id, element(id)]));
+const tabs = [...document.querySelectorAll("[data-view]")];
+const pageSize = 24;
+const number = new Intl.NumberFormat("fr");
+const byName = new Intl.Collator("fr", { sensitivity: "base", numeric: true });
+const brands = new Map(data.brands.map(brand => [brand.id, brand]));
+const sources = new Map(data.sources.map(source => [source.id, source]));
+const recordReviews = new Map();
+const categoryLabels = {
+  grocery: "Épicerie", home: "Maison et bébé", pharmacy: "Pharmacie et santé",
+  food: "Alimentation", fashion: "Mode et vêtements", footwear: "Chaussures",
+  accessories: "Accessoires", electronics: "Électronique"
+};
+const packLabels = {
+  BOTTLE: "Bouteille", CAN: "Canette", BAG: "Sac", BOX: "Boîte", JAR: "Pot ou bocal",
+  POUCH: "Pochette", CARTON: "Carton", TUB: "Pot", SACHET: "Sachet", PACK: "Lot ou paquet",
+  TIN: "Boîte métallique", TUBE: "Tube", OTHER: "Autre"
+};
+const unitLabels = { ML: "mL", L: "L", G: "g", KG: "kg", UNIT: "unité(s)" };
+const fieldLabels = {
+  name: "Nom du produit", nameFr: "Nom en français", nameEn: "Nom en anglais", brandId: "Marque",
+  brandStatus: "Statut de la marque", canonicalName: "Nom de la marque", variant: "Variante ou formulation",
+  barcode: "Code-barres", aliases: "Alias de recherche", description: "Description",
+  descriptionFr: "Description en français", descriptionEn: "Description en anglais", category: "Catégorie",
+  categories: "Catégories", subcategory: "Sous-catégorie", familyId: "Famille de produits", packType: "Type d’emballage",
+  packagingMaterial: "Matière", netQuantity: "Quantité nette par article", netUnit: "Unité",
+  packCount: "Nombre d’articles dans le lot vendu", grossWeightGrams: "Poids brut pour la livraison",
+  manufacturer: "Fabricant", distributorTogo: "Distributeur au Togo", marketStatus: "Offre au Togo",
+  photoEvidence: "Photos"
+};
+const reviewTypes = {
+  EXACT_DUPLICATE_MERGED: "Doublon rapproché", POSSIBLE_MATCH: "Formats proches",
+  PACK_FIELD_CONFLICT: "Conflit de conditionnement", GROSS_WEIGHT_CONFLICT: "Poids bruts divergents",
+  BARCODE_IDENTITY_CONFLICT: "Conflit entre code-barres et emballage",
+  BARCODE_EVIDENCE_INCOMPLETE: "Preuve du code-barres à compléter",
+  BARCODE_EQUIVALENCE_REVIEW: "Chaînes de code-barres à comparer",
+  BARCODE_TITLE_REVIEW: "Nom et code-barres à comparer",
+  DIFFERENT_VERIFIED_BARCODES: "Codes-barres différents",
+  AMBIGUOUS_DUPLICATE_GROUP: "Rapprochement ambigu", CURATOR_HOLD: "Vérification demandée",
+  LIBRARY_MATCH: "Fiche possible dans Sequo Admin", LIBRARY_PARTIAL: "Comparaison partielle avec Sequo Admin"
+};
+const statusLabels = {
+  verified: "Format documenté au Togo", checks: "Documenté · à compléter",
+  pending: "Piste à vérifier", market: "Présence au Togo à vérifier",
+  blocked: "À arbitrer", synthetic: "Exemple fictif"
+};
+const evidenceLabels = { CONFIRMED: "Confirmé", PROPOSED: "Proposé", CONFLICTING: "Contradictoire" };
+const reuseLabels = {
+  PERMITTED: "autorisation documentée", REFERENCE_ONLY: "consultation uniquement",
+  PENDING: "droits à vérifier", RESTRICTED: "usage restreint", SYNTHETIC: "exemple fictif"
+};
+let view = "products";
+let page = 1;
+let selected = null;
+let matches = [];
+
+function node(tag, value = "", className = "") {
+  const result = document.createElement(tag);
+  result.textContent = value;
+  if (className) result.className = className;
+  return result;
+}
+
+function norm(value) {
+  return String(value ?? "").toLowerCase().normalize("NFD").replace(/\p{M}/gu, "")
+    .replaceAll("œ", "oe").replaceAll("æ", "ae").replace(/[\W_]+/g, " ").trim();
+}
+
+function addFact(list, label, value, missing = "À vérifier", wide = false) {
+  const item = node("div", "", wide ? "wide" : "");
+  const hasValue = value !== null && value !== undefined && value !== "";
+  item.append(node("dt", label), node("dd", hasValue ? value : missing, hasValue ? "" : "missing"));
+  list.append(item);
+}
+
+function section(title) {
+  const result = node("section");
+  result.append(node("h3", title));
+  detail.append(result);
+  return result;
+}
+
+function badge(status) {
+  return node("span", statusLabels[status] ?? status, "badge" + (["pending", "blocked", "market"].includes(status) ? " review" : ""));
+}
+
+function heading(title) {
+  const result = node("h2", title);
+  result.id = "detail-heading";
+  result.tabIndex = -1;
+  return result;
+}
+
+function factsIn(container) {
+  const list = node("dl", "", "facts");
+  container.append(list);
+  return list;
+}
+
+function nameOf(product) {
+  return product.nameFr ?? product.name ?? product.nameEn ?? product.id;
+}
+
+function brandOf(product) {
+  if (product.brandStatus === "UNBRANDED") return "Sans marque confirmé";
+  return brands.get(product.brandId)?.canonicalName ?? "Marque à vérifier";
+}
+
+function amountOf(product) {
+  if (!product.netQuantity || !product.netUnit) return null;
+  return product.netQuantity.replace(".", ",") + " " + (unitLabels[product.netUnit] ?? product.netUnit);
+}
+
+function packOf(product) {
+  const amount = amountOf(product);
+  if (!amount || !product.packCount) return "Lot vendu à confirmer";
+  return product.packCount > 1 ? product.packCount + " × " + amount : amount;
+}
+
+function productStatus(product) {
+  if (product.synthetic) return "synthetic";
+  if ((recordReviews.get(product.id) ?? []).some(review => review.blocking)) return "blocked";
+  if (product.identityStatus !== "EVIDENCE_BACKED") return "pending";
+  if (!hasLocalEvidence(product)) return "market";
+  const requiredChecks = ["category", "subcategory", "familyId", "grossWeightGrams", "barcode"];
+  const needsChecks = requiredChecks.some(key => product[key] === null)
+    || product.missingChecks.some(check => check.reason !== "NOT_APPLICABLE")
+    || !product.photoEvidence.length;
+  return needsChecks ? "checks" : "verified";
+}
+
+function hasLocalEvidence(record) {
+  return record.marketStatus === "EVIDENCED" && (record.fieldEvidence?.marketStatus ?? []).some(
+    entry => entry.status === "CONFIRMED" && sources.get(entry.sourceId)?.marketCountry === "TG"
+  );
+}
+
+function safeLink(url, label) {
+  try {
+    const parsed = new URL(url);
+    if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+      return node("span", label);
+    }
+    const link = node("a", label);
+    link.href = parsed.href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
+  } catch {
+    return node("span", label);
+  }
+}
+
+function sourceLabel(id, full = false) {
+  const source = sources.get(id);
+  const label = node("div");
+  if (!source) {
+    label.textContent = "Référence " + id;
+    return label;
+  }
+  label.append(safeLink(source.url, source.title));
+  if (full) {
+    const context = [source.organization, source.locality, source.marketCountry, source.sourceDate, source.documentRef];
+    if (source.checkedOn) context.push("consulté le " + source.checkedOn);
+    label.append(node("small", context.filter(Boolean).join(" · ")));
+    if (source.factsReuse) label.append(node("small", "Données · " + (reuseLabels[source.factsReuse] || source.factsReuse)));
+    if (source.imageReuse) label.append(node("small", "Visuels · " + (reuseLabels[source.imageReuse] || source.imageReuse)));
+    if (source.rightsNote) label.append(node("small", source.rightsNote));
+  }
+  return label;
+}
+
+function renderEvidence(record) {
+  const checks = record.missingChecks ?? [];
+  if (checks.length) {
+    const checkList = node("ul", "", "items");
+    for (const check of checks) {
+      const item = node("li");
+      item.append(node("strong", fieldLabels[check.field] ?? check.field), node("p", check.actionFr));
+      checkList.append(item);
+    }
+    section("Vérifications à faire").append(checkList);
+  }
+
+  const fields = Object.entries(record.fieldEvidence ?? {});
+  const photos = record.photoEvidence ?? [];
+  if (!fields.length && !photos.length) return;
+  const referenceList = node("ul", "", "items");
+  const ids = new Set([...fields.flatMap(([, evidence]) => evidence.map(item => item.sourceId)), ...photos.map(photo => photo.sourceId)]);
+  for (const id of ids) {
+    const item = node("li");
+    item.append(sourceLabel(id, true));
+    referenceList.append(item);
+  }
+  const references = section("Sources du relevé");
+  references.append(referenceList);
+
+  const collapse = node("details");
+  collapse.append(node("summary", "Voir la preuve par champ"));
+  const evidenceList = node("ul", "", "items");
+  for (const [field, entries] of fields) {
+    const group = node("li");
+    group.append(node("strong", fieldLabels[field] ?? field));
+    for (const entry of entries) {
+      group.append(node("small", [evidenceLabels[entry.status], entry.observedValue, entry.observedUnit, entry.observedOn].filter(Boolean).join(" · ")));
+      group.append(node("p", entry.locator), sourceLabel(entry.sourceId));
+    }
+    evidenceList.append(group);
+  }
+  for (const photo of photos) {
+    const item = node("li");
+    item.append(node("strong", "Repère visuel"), node("p", photo.locator), sourceLabel(photo.sourceId));
+    evidenceList.append(item);
+  }
+  collapse.append(evidenceList);
+  references.append(collapse);
+}
+
+function renderProduct(product) {
+  const status = productStatus(product);
+  detail.append(badge(status), heading(nameOf(product)), node("small", product.id));
+  if (status === "blocked") {
+    detail.append(node("p", "Comparez le conditionnement en main avec les sources et les dossiers de revue ci-dessous avant de reporter ces valeurs dans Admin.", "blocked-note"));
+  }
+  const pack = node("div", "", "pack-summary");
+  pack.append(node("strong", packOf(product)), node("span", packLabels[product.packType] ?? "Emballage à vérifier", "muted"));
+  detail.append(pack);
+
+  const identity = factsIn(section("1. Identité"));
+  addFact(identity, "Nom du produit", product.name ?? product.nameFr ?? product.nameEn);
+  addFact(identity, "Nom en français", product.nameFr, "Facultatif");
+  addFact(identity, "Marque à sélectionner dans Admin", brandOf(product));
+  addFact(identity, "Variante ou formulation", product.variant, "À vérifier sur l’emballage");
+  const barcode = product.barcode;
+  const barcodeLabel = barcode ? barcode.value + (barcode.level === "OUTER_PACK" ? " · code du lot extérieur" : " · article vendu seul") : null;
+  addFact(identity, "Code-barres", barcodeLabel, "À relever sur l’emballage vendu");
+  addFact(identity, "Alias de recherche, un par ligne", product.aliases.join("\n"), "Facultatif");
+  if (product.description) addFact(identity, "Description", product.description, "", true);
+  if (product.descriptionFr) addFact(identity, "Description en français", product.descriptionFr, "", true);
+  if (product.nameEn || product.descriptionEn) {
+    const translation = node("details");
+    translation.append(node("summary", "Traduction anglaise de référence"));
+    if (product.nameEn) translation.append(node("p", product.nameEn));
+    if (product.descriptionEn) translation.append(node("p", product.descriptionEn));
+    identity.parentElement.append(translation);
+  }
+
+  const condition = factsIn(section("2. Conditionnement et catégorie"));
+  addFact(condition, "Catégorie", categoryLabels[product.category] ?? product.category, "À choisir dans Admin");
+  addFact(condition, "Sous-catégorie", product.subcategory, "À préciser dans Admin");
+  addFact(condition, "Famille de produits", product.familyId, "Chercher la famille existante dans Admin");
+  addFact(condition, "Type d’emballage", packLabels[product.packType] ?? product.packType);
+  addFact(condition, "Quantité nette par article", amountOf(product));
+  addFact(condition, "Nombre d’articles dans le lot vendu", product.packCount);
+  addFact(condition, "Poids brut pour la livraison", product.grossWeightGrams ? number.format(product.grossWeightGrams) + " g" : null, "Peser le lot complet avec ses emballages");
+  addFact(condition, "Matière, si elle distingue deux formats", product.packagingMaterial, "À vérifier si pertinent");
+
+  section("3. Photos").append(node("p", "Après l’enregistrement du brouillon, joignez une couverture autorisée du lot exact. Comparez la contenance, le nombre d’articles et la variante avant d’approuver la photo.", "muted"));
+  section("4. Publication").append(node("p", "Vérifiez la fiche et les articles similaires dans Admin. Exemple de motif de publication · « Emballage et couverture comparés au lot vendu. »", "muted"));
+  renderEvidence(product);
+  const reviews = recordReviews.get(product.id) ?? [];
+  if (reviews.length) {
+    const list = node("ul", "", "items");
+    for (const review of reviews) {
+      const item = node("li");
+      item.append(node("strong", reviewTitle(review)), node("p", review.actionFr ?? review.reasonFr));
+      list.append(item);
+    }
+    section("Dossiers de revue liés").append(list);
+  }
+}
+
+function renderBrand(brand) {
+  const status = brand.synthetic ? "synthetic" : hasLocalEvidence(brand) ? "Présence documentée au Togo" : "pending";
+  detail.append(badge(status), heading(brand.canonicalName), node("small", brand.id));
+  const facts = factsIn(section("Marque à vérifier dans Admin"));
+  addFact(facts, "Nom de la marque", brand.canonicalName);
+  addFact(facts, "Alias de la marque, un par ligne", brand.aliases.join("\n"), "Facultatif");
+  addFact(facts, "Fabricant", brand.manufacturer);
+  addFact(facts, "Distributeur au Togo", brand.distributorTogo);
+  addFact(facts, "Catégories du relevé", brand.categories.map(category => categoryLabels[category] ?? category).join(", "));
+  renderEvidence(brand);
+}
+
+function reviewTitle(review) {
+  const type = String(review.type ?? "");
+  if (reviewTypes[type]) return reviewTypes[type];
+  if (/library|admin/i.test(type)) return "Correspondance avec Sequo Admin à vérifier";
+  if (/conflict/i.test(type)) return "Conflit à examiner";
+  if (/merge|duplicate/i.test(type)) return "Doublon à examiner";
+  return "Vérification du relevé";
+}
+
+function renderReview(review) {
+  detail.append(badge(review.blocking ? "blocked" : "À examiner"), heading(reviewTitle(review)));
+  if (review.reasonFr) detail.append(node("p", review.reasonFr, "muted"));
+  if (review.actionFr) section("Action à prendre").append(node("p", review.actionFr));
+  if (review.libraryId) section("Référence de la fiche dans Sequo Admin").append(node("code", review.libraryId));
+  const recordIds = new Set([...(review.recordIds ?? []), ...(review.survivorId ? [review.survivorId] : [])]);
+  if (recordIds.size) renderReviewRecords("Fiches concernées", recordIds, review.survivorId);
+  if (review.candidateRecordIds?.length) renderReviewRecords("Conditionnements proches", review.candidateRecordIds);
+  if (review.sourceIds?.length) {
+    const list = node("ul", "", "items");
+    for (const id of review.sourceIds) {
+      const item = node("li");
+      item.append(sourceLabel(id, true));
+      list.append(item);
+    }
+    section("Sources du rapprochement").append(list);
+  }
+}
+
+function renderReviewRecords(title, recordIds, survivor) {
+  const list = node("ul", "", "items");
+  for (const id of recordIds) {
+    const candidate = productsById.get(id);
+    const item = node("li");
+    if (candidate) {
+      const button = node("button", candidate.title, "related-link");
+      button.type = "button";
+      button.addEventListener("click", () => openProduct(candidate.id));
+      item.append(button);
+    } else {
+      item.append(node("code", id));
+    }
+    if (id === survivor) item.append(node("small", "Fiche retenue"));
+    list.append(item);
+  }
+  section(title).append(list);
+}
+
+for (const review of data.reviews) {
+  for (const id of review.recordIds ?? []) {
+    const linked = recordReviews.get(id) ?? [];
+    linked.push(review);
+    recordReviews.set(id, linked);
+  }
+}
+
+const products = data.products.map(product => {
+  const brand = brands.get(product.brandId);
+  return {
+    id: product.id, title: nameOf(product), data: product, badge: productStatus(product),
+    meta: [brandOf(product), packOf(product)].join(" · "),
+    brand: product.brandId ?? product.brandStatus, category: product.category ?? "unknown",
+    pack: product.packType ?? "unknown", gtin: product.barcode?.value,
+    search: norm([
+      product.id, product.name, product.nameFr, product.nameEn, brandOf(product), product.variant,
+      product.category, categoryLabels[product.category], product.subcategory, product.familyId,
+      packLabels[product.packType], packOf(product), ...(brand?.aliases ?? []), ...product.aliases
+    ].join(" "))
+  };
+}).sort((first, second) => byName.compare(first.title, second.title));
+const productsById = new Map(products.map(product => [product.id, product]));
+const views = {
+  products,
+  brands: data.brands.map(brand => ({
+    id: brand.id, title: brand.canonicalName, data: brand,
+    badge: brand.synthetic ? "synthetic" : hasLocalEvidence(brand) ? "Présence documentée au Togo" : "pending",
+    meta: brand.categories.map(category => categoryLabels[category] ?? category).join(" · "),
+    search: norm([brand.id, brand.canonicalName, brand.manufacturer, brand.distributorTogo, ...brand.aliases].join(" "))
+  })).sort((first, second) => byName.compare(first.title, second.title)),
+  reviews: data.reviews.map((review, index) => {
+    const records = (review.recordIds ?? []).map(id => productsById.get(id)?.title ?? id);
+    return {
+      id: String(index), title: reviewTitle(review), data: review, meta: records.join(" · "),
+      badge: review.blocking ? "blocked" : "À examiner",
+      search: norm([review.type, reviewTitle(review), review.reasonFr, review.actionFr, review.libraryId, ...records,
+        ...(review.recordIds ?? []), ...(review.candidateRecordIds ?? [])].join(" "))
+    };
+  })
+};
+
+function makeOptions(control, values, label) {
+  const sorted = [...new Set(values)].map(value => [value, label(value)]).sort((a, b) => byName.compare(a[1], b[1]));
+  for (const [value, title] of sorted) control.add(new Option(title, value));
+}
+
+makeOptions(filters.brand, products.map(item => item.brand), value =>
+  brands.get(value)?.canonicalName ?? (value === "UNBRANDED" ? "Sans marque confirmé" : "Marque à vérifier"));
+makeOptions(filters.category, products.map(item => item.category), value => categoryLabels[value] ?? (value === "unknown" ? "À classer" : value));
+makeOptions(filters.pack, products.map(item => item.pack), value => packLabels[value] ?? "À vérifier");
+
+const goal = data.counts.exactGoal;
+const remainingLabel = Number.isInteger(goal) ? "Packs restants sur " + number.format(goal) : "Packs restants pour l’objectif";
+for (const [key, label] of [
+  ["verifiedUnique", "Packs documentés au Togo"], ["verifiedWithChecks", "Dont à compléter"],
+  ["incomplete", "Pistes à compléter"], ["marketUnconfirmed", "Présence au Togo à vérifier"],
+  ["conflicts", "Conflits"], ["remainingToGoal", remainingLabel], ["brands", "Marques"], ["sources", "Sources"]
+]) {
+  const count = data.counts[key];
+  if (!Number.isInteger(count)) continue;
+  const item = node("div");
+  item.append(node("dt", label), node("dd", number.format(count)));
+  element("stats").append(item);
+}
+element("stats").hidden = !element("stats").childElementCount;
+const awaitingCategory = data.counts.awaitingCategory;
+if (Number.isInteger(awaitingCategory) && awaitingCategory > 0) {
+  const singular = awaitingCategory === 1;
+  element("coverage-note").textContent = number.format(awaitingCategory)
+    + (singular ? " article documenté attend une catégorie confirmée." : " articles documentés attendent une catégorie confirmée.");
+  element("coverage-note").hidden = false;
+}
+
+function showDetail(item) {
+  detail.replaceChildren();
+  if (item) {
+    if (view === "products") renderProduct(item.data);
+    if (view === "brands") renderBrand(item.data);
+    if (view === "reviews") renderReview(item.data);
+    return;
+  }
+  detail.append(heading(view === "reviews" ? "Aucun dossier correspondant" : "Aucune fiche correspondante"));
+  detail.append(node("p", "Essayez une autre recherche ou réinitialisez les filtres.", "muted"));
+}
+
+function renderResults() {
+  const last = Math.max(1, Math.ceil(matches.length / pageSize));
+  page = Math.min(page, last);
+  const visible = matches.slice((page - 1) * pageSize, page * pageSize);
+  selected = visible.find(item => item.id === selected)?.id ?? visible[0]?.id ?? null;
+  const buttons = [];
+  const items = visible.map(item => {
+    const row = node("li");
+    const button = node("button", "", "result");
+    button.type = "button";
+    button.setAttribute("aria-current", String(item.id === selected));
+    button.append(node("strong", item.title), node("small", item.meta), badge(item.badge));
+    button.addEventListener("click", () => {
+      selected = item.id;
+      for (const option of buttons) option.setAttribute("aria-current", String(option === button));
+      showDetail(item);
+      if (matchMedia("(max-width: 790px)").matches) {
+        element("detail-heading").focus();
+      }
+    });
+    buttons.push(button);
+    row.append(button);
+    return row;
+  });
+  if (!items.length) items.push(node("li", "Aucun résultat", "empty"));
+  results.replaceChildren(...items);
+  results.scrollTop = 0;
+  element("result-count").textContent = number.format(matches.length) + (matches.length === 1 ? " résultat" : " résultats");
+  element("pager").hidden = last < 2;
+  element("previous").disabled = page === 1;
+  element("next").disabled = page === last;
+  element("page-label").textContent = "Page " + page + " sur " + last;
+  showDetail(visible.find(item => item.id === selected));
+}
+
+function runSearch() {
+  const typed = search.value.trim();
+  const digits = typed.replace(/[\s-]/g, "");
+  const isExactBarcode = /^(?:[0-9]{8}|[0-9]{12,14})$/.test(digits);
+  const terms = norm(typed).split(" ").filter(Boolean);
+  matches = views[view].filter(item => {
+    const textMatches = isExactBarcode && view === "products"
+      ? item.gtin === digits : terms.every(term => item.search.includes(term));
+    const filtersMatch = view !== "products" || (
+      (!filters.brand.value || item.brand === filters.brand.value)
+      && (!filters.category.value || item.category === filters.category.value)
+      && (!filters.pack.value || item.pack === filters.pack.value)
+      && (!filters.evidence.value || item.badge === filters.evidence.value)
+    );
+    return textMatches && filtersMatch;
+  });
+  page = 1;
+  selected = null;
+  renderResults();
+}
+
+function switchView(nextView) {
+  view = nextView;
+  for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.view === view));
+  element("filters").hidden = view !== "products";
+  element("library-note").hidden = view !== "reviews";
+  element("library-note").textContent = data.libraryState === "CHECKED"
+    ? "Les correspondances proposées proviennent de l’export fourni. Comparez chaque fiche signalée avec le conditionnement en main."
+    : "La comparaison avec les fiches existantes dans Sequo Admin reste à faire. Utilisez « Comparer les articles similaires » avant chaque création.";
+  search.placeholder = {
+    products: "Nom, alias ou code-barres complet",
+    brands: "Nom ou alias de marque",
+    reviews: "Motif, type de problème ou référence"
+  }[view];
+  search.value = "";
+  runSearch();
+}
+
+function openProduct(id) {
+  for (const control of Object.values(filters)) control.value = "";
+  switchView("products");
+  const index = matches.findIndex(item => item.id === id);
+  if (index < 0) return;
+  page = Math.floor(index / pageSize) + 1;
+  selected = id;
+  renderResults();
+  element("detail-heading").focus();
+}
+
+for (const tab of tabs) tab.addEventListener("click", () => switchView(tab.dataset.view));
+search.addEventListener("input", runSearch);
+for (const control of Object.values(filters)) control.addEventListener("change", runSearch);
+element("reset").addEventListener("click", () => {
+  search.value = "";
+  for (const control of Object.values(filters)) control.value = "";
+  runSearch();
+  search.focus();
+});
+element("previous").addEventListener("click", () => { page -= 1; renderResults(); });
+element("next").addEventListener("click", () => { page += 1; renderResults(); });
+runSearch();
+</script>
+</body>
+</html>

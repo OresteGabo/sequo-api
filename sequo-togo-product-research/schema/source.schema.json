@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sequo:research:v1:source",
+  "title": "Sequo Togo · Registre de sources",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "synthetic", "kind", "title", "organization", "url", "documentRef", "sourceDate", "checkedOn", "marketCountry", "locality", "factsReuse", "imageReuse", "rightsNote"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "id": {"$ref": "urn:sequo:research:v1:common#/$defs/sourceId"},
+    "synthetic": {"type": "boolean"},
+    "kind": {"enum": ["PACK_LABEL", "MANUFACTURER", "DISTRIBUTOR", "RETAILER", "DIRECTORY", "STORE_OBSERVATION", "MEASUREMENT", "SEQUO_TAXONOMY", "OTHER"]},
+    "title": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S"},
+    "organization": {"$ref": "urn:sequo:research:v1:common#/$defs/optionalText"},
+    "url": {"type": ["string", "null"], "format": "uri", "pattern": "^https?://", "maxLength": 1500},
+    "documentRef": {"type": ["string", "null"], "minLength": 1, "maxLength": 300, "pattern": "\\S"},
+    "sourceDate": {"type": ["string", "null"], "format": "date"},
+    "checkedOn": {"type": "string", "format": "date"},
+    "marketCountry": {"type": ["string", "null"], "pattern": "^[A-Z]{2}$"},
+    "locality": {"$ref": "urn:sequo:research:v1:common#/$defs/optionalText"},
+    "factsReuse": {"$ref": "urn:sequo:research:v1:common#/$defs/reuseStatus"},
+    "imageReuse": {"$ref": "urn:sequo:research:v1:common#/$defs/reuseStatus"},
+    "rightsNote": {"type": ["string", "null"], "minLength": 1, "maxLength": 500, "pattern": "\\S"}
+  },
+  "anyOf": [{"properties": {"url": {"type": "string"}}}, {"properties": {"documentRef": {"type": "string"}}}]
+}

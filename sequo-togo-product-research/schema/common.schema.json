@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sequo:research:v1:common",
+  "$defs": {
+    "sourceId": {"type": "string", "pattern": "^tgo-source-[a-z0-9]+(?:-[a-z0-9]+)*$", "maxLength": 100},
+    "brandId": {"type": "string", "pattern": "^tgo-brand-[a-z0-9]+(?:-[a-z0-9]+)*$", "maxLength": 100},
+    "shortText": {"type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S"},
+    "optionalText": {"type": ["string", "null"], "minLength": 1, "maxLength": 120, "pattern": "\\S"},
+    "aliases": {
+      "type": "array", "maxItems": 15, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/shortText"}
+    },
+    "marketStatus": {"enum": ["NOT_CHECKED", "EVIDENCED", "INCONCLUSIVE"]},
+    "reuseStatus": {"enum": ["PERMITTED", "REFERENCE_ONLY", "PENDING", "RESTRICTED", "SYNTHETIC"]},
+    "fieldEvidence": {
+      "type": "object", "maxProperties": 32,
+      "propertyNames": {"pattern": "^[a-z][A-Za-z0-9]*$", "maxLength": 40},
+      "additionalProperties": {
+        "type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": true,
+        "items": {"$ref": "#/$defs/evidence"}
+      }
+    },
+    "evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sourceId", "method", "status", "observedValue", "observedUnit", "observedOn", "locator"],
+      "properties": {
+        "sourceId": {"$ref": "#/$defs/sourceId"},
+        "method": {"enum": ["ON_PACK", "MANUFACTURER_SPEC", "SUPPLIER_CATALOG", "PRODUCT_REGISTRY", "RETAIL_LISTING", "DOCUMENTED_MEASUREMENT", "STAFF_OBSERVATION", "CURATOR_CLASSIFICATION", "EDITORIAL_DERIVATION", "OTHER"]},
+        "status": {"enum": ["CONFIRMED", "PROPOSED", "CONFLICTING"]},
+        "observedValue": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S"},
+        "observedUnit": {"$ref": "#/$defs/optionalText"},
+        "observedOn": {"type": "string", "format": "date"},
+        "locator": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S"}
+      }
+    },
+    "confirmedEvidence": {"contains": {"properties": {"status": {"const": "CONFIRMED"}}, "required": ["status"]}},
+    "marketEvidence": {
+      "type": "object",
+      "required": ["marketStatus", "fieldEvidence"],
+      "properties": {
+        "marketStatus": {"const": "EVIDENCED"},
+        "fieldEvidence": {"required": ["marketStatus"], "properties": {"marketStatus": {"$ref": "#/$defs/confirmedEvidence"}}}
+      }
+    },
+    "missingChecks": {
+      "type": "array", "maxItems": 32, "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["field", "reason", "actionFr"],
+        "properties": {
+          "field": {"type": "string", "pattern": "^[a-z][A-Za-z0-9]*$", "maxLength": 40},
+          "reason": {"enum": ["MISSING", "UNCERTAIN", "CONFLICT", "UNSUPPORTED_MAPPING", "RIGHTS_PENDING", "NOT_APPLICABLE"]},
+          "actionFr": {"type": "string", "minLength": 1, "maxLength": 300, "pattern": "\\S"}
+        }
+      }
+    }
+  }
+}

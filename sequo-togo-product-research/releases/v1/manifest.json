@@ -1,0 +1,2520 @@
+{
+  "byCategory": {
+    "UNASSIGNED": {
+      "incomplete": 3,
+      "verifiedUnique": 7,
+      "verifiedWithChecks": 7
+    },
+    "grocery": {
+      "affectedByConflicts": 4,
+      "incomplete": 92,
+      "verifiedUnique": 299,
+      "verifiedWithChecks": 299
+    },
+    "home": {
+      "incomplete": 2,
+      "verifiedUnique": 14,
+      "verifiedWithChecks": 14
+    }
+  },
+  "byMarketSourceKind": {
+    "DISTRIBUTOR": 7,
+    "MANUFACTURER": 129,
+    "OTHER": 4,
+    "RETAILER": 180
+  },
+  "counts": {
+    "affectedByConflicts": 4,
+    "awaitingCategory": 7,
+    "brands": 271,
+    "conflicts": 4,
+    "exactGoal": 10000,
+    "incomplete": 97,
+    "inputProducts": 421,
+    "marketUnconfirmed": 0,
+    "mergedRecords": 0,
+    "productRecords": 421,
+    "remainingToGoal": 9680,
+    "reviewEntries": 5,
+    "sources": 475,
+    "verifiedUnique": 320,
+    "verifiedWithChecks": 320
+  },
+  "files": {
+    "brands.jsonl": {
+      "bytes": 342904,
+      "sha256": "7653bf00820760d07b39a3bd570e4538f0ce5fe17be2f955f4a5ceae38c05ac0"
+    },
+    "guide-produits-togo.html": {
+      "bytes": 3366189,
+      "sha256": "54f54d91b2057eb9e012b92c0209c7d02c24b34f6400ba348a6ba80c061de901"
+    },
+    "identity-reviews.jsonl": {
+      "bytes": 2679,
+      "sha256": "b5c40f812ed6669e4abd973708addcaf42e3bf0492ff0e36dfbcf0c48eeb4d97"
+    },
+    "product-suggestions.jsonl": {
+      "bytes": 2716064,
+      "sha256": "a22b2a94a2ae125b10cea13602495059c91467094aabbf02eac4df5de2fc27b4"
+    },
+    "sources.jsonl": {
+      "bytes": 267350,
+      "sha256": "5fc900ce2dd57e8c3a43f2250c3ffd2558941430bd4fdef5e829ae1de352249a"
+    }
+  },
+  "inputs": {
+    "brands.jsonl": [
+      {
+        "filename": "brands.jsonl",
+        "sha256": "511163eafc7caa9f61264361631163cd83417d6eabf1727ecd3650ca4b77889d"
+      },
+      {
+        "filename": "pilot-100-brands.jsonl",
+        "sha256": "205edd8e8ec3116a2326612553381485365879ef4dc23af57b763bc12f26b7f7"
+      },
+      {
+        "filename": "lome-epicerie-emballee-02-brands.jsonl",
+        "sha256": "c8a1fca60cdd185b12c20b954eb44b17d8ee69b66e78e5fe642ca0a222b7d6e4"
+      }
+    ],
+    "curatorReviews": [
+      {
+        "filename": "identity-review.jsonl",
+        "sha256": "49876d67552ed1b986c2a061afd1faabff75be38904a0e8abe4c2bde33d73258"
+      }
+    ],
+    "product-suggestions.jsonl": [
+      {
+        "filename": "product-suggestions.jsonl",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "filename": "pilot-100.jsonl",
+        "sha256": "119d898db72b5eef2213bac17222a75e050d90bc81377dbe4bd3b728a63ffff9"
+      },
+      {
+        "filename": "pilot-100-leads.jsonl",
+        "sha256": "a94b4e1221e773fdd68978ffe636eca47879e25d0b8f884cb9eba81beebf45ab"
+      },
+      {
+        "filename": "lome-epicerie-emballee-02.jsonl",
+        "sha256": "d8227c08ab3b2916fb4109440f4a1c9fb30fe7a08c05bded8b3e47a9b6711f0a"
+      },
+      {
+        "filename": "lome-epicerie-emballee-02-leads.jsonl",
+        "sha256": "9200aa38fb2f10a5cd78e0d29b5eb79a7fa16ac9541fc0a47aa3e2484169bd67"
+      }
+    ],
+    "sources.jsonl": [
+      {
+        "filename": "sources.jsonl",
+        "sha256": "b4b3a2c98b24428e754cdae5206ed3043968207381709576396de616396b2c14"
+      },
+      {
+        "filename": "pilot-100-sources.jsonl",
+        "sha256": "b51dca8efb93ae0894adb2dfc8be243c187d92c17f2763a89d0bc091abd6c7d7"
+      },
+      {
+        "filename": "lome-epicerie-emballee-02-sources.jsonl",
+        "sha256": "6dea71b51fa353e5312a91bc68dd93ed445d49cc645e9d4920aec9e64740456d"
+      }
+    ]
+  },
+  "libraryExport": {
+    "possibleMatches": 0,
+    "status": "NOT_PROVIDED"
+  },
+  "releaseVersion": "v1",
+  "schemaVersion": 1,
+  "schemas": {
+    "brand.schema.json": "0417e8d3f5113da576699f6630a70b4167dc99eb807a7d4b3e0517de330cd03a",
+    "common.schema.json": "5a1125239a7ce2698136620c4adc05bb05c1d364aabcfd26ffa73a1fe48782a7",
+    "product-suggestion.schema.json": "eef2def20b02323818973277b76ffb4e696dc451e3b4edca9688d1728ffefa6e",
+    "source.schema.json": "c46c962148ce1988386749c690036c1d08298cf2bf5903721549e89a01e4002f"
+  },
+  "sourceRights": {
+    "bySource": [
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-adjoasika-afcet",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-adjoasika-bijoux",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-africube-producteur",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-africube-togo",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-alaffia-export",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-anato-sacs-togo",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-arso-rice",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-atop-sitrapat-zio",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bb-beer",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bb-distro",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bb-gazeuses",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bb-guinness",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bb-imperial",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bb-kara",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bb-racines",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bb-xxl",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-binayah-vente",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-biostore-togo",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-biovillage",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bongout-ayimolou",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-bongout-tabou",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-cadie-land",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-card-rice",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-champiso-maker",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-champiso-shop",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-choco",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-cristal",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-cristal-togo",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-daba",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-deka-shalom-produits",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-ebli-retailer",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-eleyca-puma",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-esogbe-plateaux-actu",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-expo-natuthe",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-facam-catalogue",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-fank-shop",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-fawass-gammes",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-firsty-shop",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-forpelly-marche",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-freshco-marque-propre",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-frishea-frisa",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-goldfood",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-grains-de-sel-textiles",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-hansaplast-transfrontalier",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-hugs-shop",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-hugs-togo",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-inyange",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-inyange-rwanda",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-is-afric-pates",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-itel-assigame",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-itie-eaux-2018",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-itie-plateaux",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-junabio-shop",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-juro-ministry",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-jusdelice-invest",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-jusdelice-presidence",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-kari-atop",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-kari-profil",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-kpelly-marques",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lamanne",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lg-assivito-presse",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lg-ramco",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-aquafresh-ghana-0ce4133df3",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-bb-lome-s-a-91c363df69",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-bb-lome-s-a-a80bf099ce",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-bb-lome-s-a-cbfe05a4cd",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-boost-ghana-eb5f96d18b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-cabf-22219a6d80",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-carrefour-fati-delices-3b752fc2e8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-casino-29ae600bc0",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-casino-90f6883800",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-cbl-group-2e36fee41f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-choco-togo-18ecd42dcf",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-choco-togo-337b16dcff",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-choco-togo-9a6efe47cc",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-choco-togo-b910f388f8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-choco-togo-b99fbb9f2a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-choco-togo-e160c8593d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-chom-factory-01d39b6c9a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-chom-factory-4a895f7cda",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-chom-factory-a6de50d33f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-chom-factory-b5cb5574e0",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-chom-factory-ebfa8f5cb7",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-dimes-38548f530d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-dimes-41ed8a703f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-dimes-4ee765bbce",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-dimes-cb101d7e9e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-direct-wholesale-8d538f5f59",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-evian-ca895180ca",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-ferrero-3c3c8bc9e4",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-first-african-company-c39fd92ef7",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-frieslandcampina-peak-1679bfe07f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-ghana-export-promotion-authority-aqu-37c0b74212",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-0d08b2440c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-1b0bdd5277",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-27e9742d2a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-281dcb29d7",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-2d9b474c6c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-48da915cb2",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-4916cac4b0",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-4f06cb7122",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-59066b1c7a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-5a9ee257ea",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-5b27a4551c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-5cd4f74446",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-65206485eb",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-66f3b18508",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-67734e3604",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-6c4fc30169",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-75fefa8b23",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-7d479ceac5",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-7fe38d14aa",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-874cff63b1",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-883155b5e7",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-9245ea57da",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-a05ba08207",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-a2ae3d8380",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-a9d0f9f354",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-b529cf38e7",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-b7b3c9edb6",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-b9a3c64033",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-bd072e457f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-bd534c9c99",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-be747e50d0",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-cbae2175f9",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-ddafbadd7f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-de26a9eae5",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-e36a7399c6",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-f0aac348ce",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-f24f7164da",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-f85325920c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-gold-food-africa-fe220a342d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-lactalis-bridel-9781c244a8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-made-in-togo-c50eca0c98",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-maxmart-9f3cbbc292",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-melcom-105aaeed0a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mes-courses-de-proximite-casino-5601b7759d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mes-courses-de-proximite-casino-dc7d6d4b1e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-miabe-marche-6900283b54",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-0a7a333a7d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-1f226a1eac",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-563a79b91b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-61b62d7d80",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-6eccd7d74c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-787447ded8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-7a945e0c02",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-901e7d9cc5",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-90fe22b4cf",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-949ac09f1f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-b4d9c24e01",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-b57756a07d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-bc779435d9",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-c0f5a73883",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-c8d94634cb",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-concorde-02368d7eb8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-concorde-1be69e403f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-concorde-37ae2df7c9",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-concorde-5b1cc6143c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-concorde-7e82209ffa",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-concorde-b4d2a41d1b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-concorde-b5c11a0a0e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-concorde-e789433af8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mivashop-f33a811470",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mondelez-20a81aa9ee",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mossani-foods-05e5e83939",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mossani-foods-33986abaee",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mossani-foods-4f97ac0c7e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mossani-foods-7e080f2fc3",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mossani-foods-7f90d8f158",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mossani-foods-c04bc5c207",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mossani-foods-d57e838a70",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-mossani-foods-d66f8d186d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-0c33685cff",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-1a35301cf1",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-3b7c33a3f0",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-49a3fe1950",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-50c7e44ec6",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-58bb19ab13",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-602ed0ee53",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-61177750f2",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-8541e628fe",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-a18f82e373",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-a5b44274f5",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-ae7eafd4b4",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-bb58091654",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-c4f1c3068d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-d98135c2ed",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-ec0d99f179",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-ed1c5c0b95",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-moulin-la-lionne-fdca46005d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-nestle-centre-et-ouest-afrique-75e011d68e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-170129df1a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-26ac2dd780",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-27627f3d36",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-29c1ad5a17",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-3346b327ec",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-33ac8b0f56",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-37c284b010",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-38efbc501d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-3af1f00870",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-57b9837979",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-5a271e7449",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-6622645662",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-8144ebfbe6",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-abfaf6652d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-cb631f38ae",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-e075b5b211",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-f4092bfd7d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-fba728505f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-oel-feb8be8071",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-ouboya-sarl-132000fc4d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-ouboya-sarl-4ed53466a8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-ouboya-sarl-7aec3895a6",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-ouboya-sarl-b65e417b56",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-ouboya-sarl-e324a6ef0c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-parmalat-santal-1b1c76cc2c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-parmalat-santal-4cb4851db5",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-parmalat-santal-5d4df51a73",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-parmalat-santal-6e10c19b7d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-perrier-dc7571509f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-saray-biskuvi-7ffa39f8ef",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-sevegep-cyprina-c49a67d298",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-societe-nouvelle-de-boissons-2262f78424",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-societe-nouvelle-de-boissons-b31c890b4a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-societe-nouvelle-de-boissons-e87cb3ad81",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-societe-nouvelle-de-boissons-fee57997eb",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-sources-alma-408315ce22",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-03d6f293fa",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-047786e6c3",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-064f25951f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-067b7d6bbd",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-069cb94cb3",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-08665f0ca9",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-0908f518a9",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-09bc272bd8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-0a48b71128",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-0a99069552",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-0b64ff6d1d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-0cd978e8db",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-1374c020fb",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-1e1d437878",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-20654d7f65",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-221581233c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-236aa1f00c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-237f972355",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-2483f2d069",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-26321f17c1",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-2a42e341ff",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-313f78aa3c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-363c69c9b7",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-36cfb3c733",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-392a74c0cb",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-3b4df322f7",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-3fc7c5afc1",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-400865624e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-47b302315c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-502aae8bad",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-57fe02ef69",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-5b7ba05ab2",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-5c5a37a6c0",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-5c75cd4a9e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-5e715f54ac",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-620e1ccc8a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-62d7713ef1",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-6646b38ef9",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-687d114704",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-692305ad89",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-6a01d87c12",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-6db9352dbf",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-6ee471c416",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-755ac53c05",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-8434208028",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-894859bca4",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-9bc0d9e8c8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-9be3566730",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-9e3dbe663f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-a103b38581",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-ab0e5d9710",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-b283fb2064",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-b3daebf211",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-b54cee0897",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-b712d6fd8c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-b919f7e396",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-c01c233176",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-c20795f13c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-c3a8699f8a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-d2b378122a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-ded92c55d8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-dfa3349fbe",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-e0d52add3b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-e947f16704",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-ea46da2e91",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-ec6dbb8391",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-f1b30b19ee",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-fc5a5c3b2e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-fdefe8141b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-terre-d-or-mivashop-ff1b016923",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-togo-daily-news-347d276b6d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-togo-first-8f60574b8e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-togo-gnim-51e65481ff",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-volvic-9a0defda1c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-lome02-williams-concept-e8d9fa1c5f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-madar-ghana",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-madar-import",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-made-local",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-mario-exclusive-togo",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-miel-des-savanes",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-miel-des-savanes-produits",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-ministere-eaux-2017",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-miva-alborj",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-miva-briella",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-miva-home",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-miva-kiri",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-mossani-gamme",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-nini",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-nirlys",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-nivea-para-lome",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-oba-marques-export",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-oel-ebli-food",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-oel-hugs",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-oel-juro",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-orae",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-ouboya",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-ouboya-boissons",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-ouboya-epicerie",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-ouboya-huile",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-ouboya-lait",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-ouboya-pasta",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-paix",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-paix-retailer",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-ahoenou-sarl-a0952d9f4b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-ay-am-fashion-1e0e876bdf",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-ay-am-fashion-b14a007360",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-bb-lome-l-economiste-du-togo-e8f358d5d5",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-bb-lome-s-a-1b76197f8d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-bb-lome-s-a-431c40a6fd",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-bb-lome-s-a-ad3f222612",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-bb-lome-s-a-c597068264",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-bb-lome-s-a-d9fb00eac2",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-bb-lome-s-a-fdc8bf9d18",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-bie-dro-99eb1dfcbe",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-blitz-clean-8a4a426d45",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-budni-7ca2488635",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-cadie-land-985a4edf93",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-cadie-land-d469327c8d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-choco-togo-55938134ce",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-choco-togo-67b35acdb7",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-chom-factory-0286a23227",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-chom-factory-1dad1dcda9",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-chom-factory-2b7975a0ed",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-chom-factory-9240dbe5a0",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-chom-factory-9680ab8e58",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-crystal-sarl-e9230676fc",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-dr-schnell-fiche-fabricant-hebergee-c716062f81",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-facam-stairway-32c88bcc05",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-facam-stairway-8fccea9964",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-fawass-sarl-187e5dbdc6",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-fawass-sarl-62e68bf0c6",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-fawass-sarl-e5e8719a65",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-fawass-sarl-f7322cf02b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-ibeko-8d39de6287",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-international-barcodes-database-8db20c6e7c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-international-barcodes-database-b9eaf22c52",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-isokorigari-b3fed84723",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-made-in-togo-0f6708a311",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-made-in-togo-9fcac07c45",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-made-in-togo-c424a1a5ca",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-made-in-togo-d8f467c9de",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-malo-drinks-stores-b7dc221aeb",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-ministere-de-l-economie-et-des-finan-08fe02343c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mivaah-mivashop-29d9f2c7c3",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mivaah-mivashop-8e4a168eed",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mivacaisse-concorde-68ed355b8d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mivacaisse-concorde-ba14049028",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mivashop-1055595150",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mivashop-595d03de67",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mivashop-concorde-be0f01bad2",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mivashop-f0da48e8f2",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mossani-foods-23dfcdf015",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mossani-foods-36861d966a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mossani-foods-438288f703",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mossani-foods-43b697ecf4",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mossani-foods-57af5e2ec3",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mossani-foods-88eff17edb",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mossani-foods-a83ebcf7ff",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mossani-foods-ae4eb08b2d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mossani-foods-cce17c7afa",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-mundizio-9188709a66",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-niendorf-2b705126dd",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-oel-0241b46b7f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-oel-030b6dba0b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-oel-bf8d4d1a4d",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-oel-c80bc1c792",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-oel-f2d4a3cc05",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-onebasket-kurry-kingdom-2c350434e2",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-ouboya-sarl-11b4e21306",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-ouboya-sarl-74b73ef133",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-ouboya-sarl-969376401e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-ouboya-sarl-b20a80e186",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-presentation-de-voltic-togo-sur-go-a-0106cd61bf",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sequo-2907afc360",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-06516e49fa",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-0ab1dbdd3b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-2317c0cd24",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-2907b45bc6",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-318aacf337",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-324997d4ec",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-3ff07ba27c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-49afbd24f2",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-8629499892",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-sime-togo-eece17d33c",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-societe-nouvelle-de-boissons-03db7ba4e8",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-mivashop-a1765dd04a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-mivashop-d5a74f9278",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-1d1888557f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-212233034f",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-258ab37205",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-29a577c7a0",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-2e5254dd3e",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-314f593433",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-3615d74172",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-3a02287cd0",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-7c4401e961",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-8913daf62b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-d4a52d4eff",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-d519f07f0b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-dab1631456",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-df3f062f3b",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-e46c727b0a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-terre-d-or-via-mivashop-eb6dd78da1",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-unicos-05876b6d67",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-unicos-299c739387",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-unicos-3e20bad376",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-pilot-unicos-fef973835a",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-precious-foods-dusa",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-prima",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-promostore-catalogue",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-resolis-delice",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-riheza-catalogue",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-saint-raphael-soins",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-savana",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-savana-eval",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-sgmt",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-sgmt-launch",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-sitrapat-eblifoods",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-smarthouse-faq",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-tanko-ministry",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-tanko-oel",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-tchom-boutiques",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-confiseries",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-desserts",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-frais",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-huiles",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-locaux",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-nettoyage",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-petit-dejeuner",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-savon",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-savon-3",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-terre-soins",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-tiwa-agrifocus",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-tiwa-dusa",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-togoachat-colgate",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-togosime",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-tr2-toutou",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-tridas-matin",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-tridas-profil",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-unicos-sahel",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-unifood-brand",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-unifood-profile",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-unifood-tg",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-urgo-repertoire",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-vitale-retailer",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-vlisco-togo",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-voltic",
+        "imageReuse": "PENDING"
+      },
+      {
+        "factsReuse": "REFERENCE_ONLY",
+        "id": "tgo-source-woodin-togo",
+        "imageReuse": "PENDING"
+      }
+    ],
+    "factsReuse": {
+      "REFERENCE_ONLY": 475
+    },
+    "imageReuse": {
+      "PENDING": 475
+    }
+  }
+}

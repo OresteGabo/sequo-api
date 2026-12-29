@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sequo:research:v1:brand",
+  "title": "Sequo Togo · Fiche de recherche de marque",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "synthetic", "canonicalName", "aliases", "manufacturer", "distributorTogo", "categories", "marketStatus", "fieldEvidence", "missingChecks"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "id": {"$ref": "urn:sequo:research:v1:common#/$defs/brandId"},
+    "synthetic": {"type": "boolean"},
+    "canonicalName": {"$ref": "urn:sequo:research:v1:common#/$defs/shortText"},
+    "aliases": {"$ref": "urn:sequo:research:v1:common#/$defs/aliases"},
+    "manufacturer": {"$ref": "urn:sequo:research:v1:common#/$defs/optionalText"},
+    "distributorTogo": {"$ref": "urn:sequo:research:v1:common#/$defs/optionalText"},
+    "categories": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"$ref": "urn:sequo:research:v1:common#/$defs/shortText"}},
+    "marketStatus": {"$ref": "urn:sequo:research:v1:common#/$defs/marketStatus"},
+    "fieldEvidence": {"$ref": "urn:sequo:research:v1:common#/$defs/fieldEvidence"},
+    "missingChecks": {"$ref": "urn:sequo:research:v1:common#/$defs/missingChecks"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"marketStatus": {"const": "EVIDENCED"}}},
+      "then": {"$ref": "urn:sequo:research:v1:common#/$defs/marketEvidence"}
+    }
+  ]
+}
