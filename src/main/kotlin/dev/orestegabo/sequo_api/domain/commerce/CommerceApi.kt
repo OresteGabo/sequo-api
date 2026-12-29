@@ -45,6 +45,7 @@ import dev.orestegabo.sequo_api.domain.catalog.libraryConflict
 import dev.orestegabo.sequo_api.domain.catalog.libraryMissing
 import dev.orestegabo.sequo_api.domain.catalog.libraryPage
 import dev.orestegabo.sequo_api.domain.catalog.categoryFor
+import dev.orestegabo.sequo_api.domain.catalog.effectiveDeliveryWeightGrams
 import dev.orestegabo.sequo_api.domain.catalog.validatePackageVolume
 import dev.orestegabo.sequo_api.domain.catalog.validateSellingMeasure
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryModeChoice
@@ -55,7 +56,6 @@ import dev.orestegabo.sequo_api.domain.platform.ProductMeasureUnit
 import dev.orestegabo.sequo_api.domain.platform.ProductOptionType
 import dev.orestegabo.sequo_api.domain.platform.ProductCustomizationGroupDto
 import dev.orestegabo.sequo_api.domain.platform.ProductCustomizationGroupRequest
-import dev.orestegabo.sequo_api.domain.platform.measuredDeliveryWeightGrams
 import dev.orestegabo.sequo_api.domain.platform.QuoteProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.platform.ReplaceProductCustomizationsRequest
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
@@ -730,18 +730,20 @@ class CommerceService(
         val pilotEnabled = testOrders?.enabled == true && deliveryOptions.testExpressPilotEnabled()
         val expressPilotConfigured = pilotEnabled && deliveryOptions.configured(DeliveryModeChoice.EXPRESS, testExpressCart = true)
         val deferredConfigured = deliveryOptions.configured(DeliveryModeChoice.DEFERRED)
-        return catalogDtos(records, showConfiguredBargaining = false, issueReferences = issueReferences).map { dto ->
+        val offers = catalogDtos(records, showConfiguredBargaining = false, issueReferences = issueReferences)
+        return records.zip(offers).map { (record, dto) ->
             val expressOnly = requiresExpressDelivery(dto.category, dto.subcategory)
             val availability = storeAvailability[dto.merchantId] ?: StoreOrderingAvailability.OPEN
             val orderMode = when {
                 availability == StoreOrderingAvailability.CLOSED -> null
                 availability == StoreOrderingAvailability.OUTSIDE_HOURS -> {
-                    val hasScheduledWeight = scheduledPricing.hasRequiredItemWeight(dto.unitDeliveryWeightGrams, dto.bulky) ||
-                        dto.customizations.any { group ->
-                            group.active && group.type == ProductOptionType.MEASURE &&
-                                (group.unit == ProductMeasureUnit.KG || group.unit == ProductMeasureUnit.G) &&
-                                group.options.any { it.active }
-                        }
+                    val measurements = dto.customizations.filter { it.active && it.type == ProductOptionType.MEASURE }
+                    val hasConfiguredMass = measurements.any { group ->
+                        (group.unit == ProductMeasureUnit.KG || group.unit == ProductMeasureUnit.G) &&
+                            group.options.any { it.active }
+                    }
+                    val weight = record.effectiveDeliveryWeightGrams(soldByMeasure = measurements.isNotEmpty())
+                    val hasScheduledWeight = hasConfiguredMass || scheduledPricing.hasRequiredItemWeight(weight, dto.bulky)
                     if (!expressOnly && deferredConfigured && hasScheduledWeight) ProductOrderingMode.SCHEDULED_ONLY
                     else ProductOrderingMode.REQUIRES_OPEN_STORE
                 }
@@ -1739,7 +1741,7 @@ class CommerceService(
                 negotiatedUnitPriceCfa = unitPrice.takeIf { negotiated != null && available },
                 negotiatedPriceExpiresAt = negotiated?.expiresAt,
                 unavailableReason = unavailableReason ?: "Product or selected options are unavailable.".takeUnless { available },
-                unitDeliveryWeightGrams = price?.measuredDeliveryWeightGrams() ?: product.unitDeliveryWeightGrams,
+                unitDeliveryWeightGrams = product.effectiveDeliveryWeightGrams(price),
                 relayRestriction = relayPolicy.relayPickupRestriction(catalogRelayCategory(product.category)),
                 preparationNote = item.preparationNote,
                 unavailabilityCode = availabilityIssue?.reason,

@@ -35,6 +35,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.mockito.Mockito.`when`
@@ -173,6 +174,42 @@ class ScheduledDeliveryCheckoutHttpTest @Autowired constructor(
         assertEquals(2, savedBreakdown.specialItems.size)
         assertEquals(400, savedBreakdown.distanceBaseFeeCfa)
         assertEquals(withPoints["totalCfa"].asInt() + 1000, saved.amountCfa)
+    }
+
+    @Test
+    fun everydayClothesUseEstimatedShippingWeightAndKeepTheirPricePerPiece() {
+        val fixture = fixture()
+        val trousers = product(fixture, price = 7_000, weight = null).also {
+            it.category = "fashion"
+            it.subcategory = "Vêtements adultes"
+            products.save(it)
+        }
+        val fabric = product(fixture, price = 8_000, weight = null).also {
+            it.category = "fashion"
+            it.subcategory = "Tissus au metre"
+            products.save(it)
+        }
+        setStoreTime("2027-01-05T10:00:00Z")
+        setWeeklyStoreHours(fixture)
+        setStoreTime("2027-01-05T18:00:00Z")
+
+        val storefront = read("GET", "/api/catalog/merchants/${fixture.merchantId}", fixture.customerToken)
+        val offers = storefront["products"].associateBy { it["id"].asText() }
+        assertEquals("SCHEDULED_ONLY", offers.getValue(trousers.id)["orderingMode"].asText())
+        assertEquals("REQUIRES_OPEN_STORE", offers.getValue(fabric.id)["orderingMode"].asText())
+
+        val cart = addToCart(fixture, trousers, quantity = 2)
+        assertEquals(14_000, cart["subtotalCfa"].asInt())
+        assertEquals(500, cart["items"].single()["unitDeliveryWeightGrams"].asInt())
+        val estimatedQuote = quote(fixture, "DEFERRED")
+        assertEquals(14_000, estimatedQuote["productTotalCfa"].asInt())
+        assertEquals(1_000, estimatedQuote["deliveryOption"]["scheduledPricing"]["standardWeightGrams"].asInt())
+        assertNull(products.findById(trousers.id).orElseThrow().unitDeliveryWeightGrams)
+
+        patchProduct(fixture, trousers, """{"unitDeliveryWeightGrams":750}""")
+        val actualQuote = quote(fixture, "DEFERRED")
+        assertEquals(14_000, actualQuote["productTotalCfa"].asInt())
+        assertEquals(1_500, actualQuote["deliveryOption"]["scheduledPricing"]["standardWeightGrams"].asInt())
     }
 
     @Test

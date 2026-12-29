@@ -58,6 +58,7 @@ import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationSelection
 import dev.orestegabo.sequo_api.domain.catalog.FoodCustomizationService
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_GROUPS
 import dev.orestegabo.sequo_api.domain.catalog.MAX_CUSTOMIZATION_OPTIONS_PER_GROUP
+import dev.orestegabo.sequo_api.domain.catalog.effectiveDeliveryWeightGrams
 import dev.orestegabo.sequo_api.domain.catalog.reviewedLibraryOptionConflicts
 import dev.orestegabo.sequo_api.domain.catalog.usesLibraryManagedListing
 import dev.orestegabo.sequo_api.domain.catalog.validateSellingMeasure
@@ -792,7 +793,7 @@ class PlatformCommerceService(
         val quote = ProductCustomizationQuote(product.id, measuredBase, options.toInt(), (measuredBase + options).toInt(),
             measurement?.first, measurement?.second)
         if (storeAvailability == StoreOrderingAvailability.OUTSIDE_HOURS) {
-            val weight = quote.measuredDeliveryWeightGrams() ?: product.unitDeliveryWeightGrams
+            val weight = product.effectiveDeliveryWeightGrams(quote)
             if (requiresExpressDelivery(product.category, product.subcategory) ||
                 !deliveryOptions.configured(DeliveryModeChoice.DEFERRED) || !scheduledPricing.hasRequiredItemWeight(weight, product.bulky)
             ) throw MerchantNotAcceptingOrders()
