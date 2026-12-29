@@ -85,3 +85,12 @@ __pycache__/
 
 # Temporary document compilation, raster previews and duplicate exports stay local.
 /tmp/
+
+# Private audit, billing and operational preview files.
+/VULNERABILITIES.md
+/output/SEQUO-GEMINI-SECURITY-AUDIT-PROMPT.md
+/output/latex/facture-gabo-sequo-decembre-2026.tex
+/output/pdf/compte-rendu-mensuel-sequo-novembre-2026.pdf
+/output/pdf/facture-gabo-sequo-decembre-2026.pdf
+/output/screenshots/admin-login-navigation/
+/output/sequo-admin-workflow-preview/
