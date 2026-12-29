@@ -18,5 +18,13 @@ class RelayDeadlinesTest {
         assertFalse(parcel.copy(feeStartsAt = null).deadlines(thirty)!!.storageFeeEligible)
         assertFalse(parcel.copy(feeStartsAt = null).deadlines(thirty)!!.feePolicyKnown)
         assertFalse(parcel.copy(status = RelayParcelStatus.PickedUp, pickedUpAt = thirty).deadlines(thirty.plusSeconds(1))!!.reviewDue)
+
+        assertEquals(eight.plusNanos(1), parcel.nextOverdueBoundary(eight.minusNanos(1)))
+        assertEquals(eight.plusNanos(1), parcel.nextOverdueBoundary(eight))
+        assertEquals(thirty, parcel.nextOverdueBoundary(eight.plusNanos(1)))
+        assertEquals(thirty, parcel.nextOverdueBoundary(thirty.minusNanos(1)))
+        assertNull(parcel.nextOverdueBoundary(thirty))
+        assertEquals(thirty, parcel.copy(feeStartsAt = null).nextOverdueBoundary(eight))
+        assertNull(parcel.copy(status = RelayParcelStatus.PickedUp, pickedUpAt = eight).nextOverdueBoundary(eight))
     }
 }

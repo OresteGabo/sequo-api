@@ -20,10 +20,23 @@ data class RelayDeadlines(val feeStartsAt: Instant?, val reviewDueAt: Instant, v
     val reviewDue: Boolean, val feePolicyKnown: Boolean)
 
 fun RelayParcel.deadlines(now: Instant = Instant.now()): RelayDeadlines? = depositedAt?.let { deposit ->
-    val unresolved = pickedUpAt == null && collectedAt == null && !status.hasClearedRelayCustody
-    RelayDeadlines(feeStartsAt, deposit.plusSeconds(30L * 86400), unresolved && feeStartsAt?.let(now::isAfter) == true,
-        unresolved && !now.isBefore(deposit.plusSeconds(30L * 86400)), feeStartsAt != null)
+    val unresolved = hasUnresolvedCustody()
+    val reviewDueAt = deposit.plusSeconds(30L * 86400)
+    RelayDeadlines(feeStartsAt, reviewDueAt, unresolved && feeStartsAt?.let(now::isAfter) == true,
+        unresolved && !now.isBefore(reviewDueAt), feeStartsAt != null)
 }
+
+internal fun RelayParcel.nextOverdueBoundary(now: Instant): Instant? {
+    if (!hasUnresolvedCustody()) return null
+    val deadlines = deadlines(now) ?: return null
+    // Review is due at the boundary. Fees are eligible strictly after their boundary.
+    val feeEligibility = deadlines.feeStartsAt?.takeUnless(now::isAfter)?.plusNanos(1)
+    val reviewEligibility = deadlines.reviewDueAt.takeIf(now::isBefore)
+    return listOfNotNull(feeEligibility, reviewEligibility).minOrNull()
+}
+
+private fun RelayParcel.hasUnresolvedCustody(): Boolean =
+    pickedUpAt == null && collectedAt == null && !status.hasClearedRelayCustody
 
 @Service
 class RelayPickupOperations(private val service: RelayParcelApplicationService,

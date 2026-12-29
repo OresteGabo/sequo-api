@@ -31,6 +31,7 @@ class ApiRequestRateLimitFilter(
             method == HttpMethod.GET.name() && path == "/ws" -> realtimeUpgrade
             path == "/payments/kkiapay" || path == "/api/payments/kkiapay/complete" -> paymentPage
             !path.startsWith("/api/") -> null
+            isWrite(method) && path.startsWith("/api/delivery-requests/link/") -> deliveryLinkByOrigin
             path.startsWith("/api/payments/webhooks/") || path == "/api/payments/kkiapay/webhook" -> paymentWebhook
             isWrite(method) && authPrefixes.any(path::startsWith) -> authWrite
             isSearch(method, path) -> searchByOrigin
@@ -49,6 +50,7 @@ class ApiRequestRateLimitFilter(
         val paymentPage = ApiRateBudget("api.payment.confirmation.ip", 120)
         val realtimeUpgrade = ApiRateBudget("api.realtime.upgrade.ip", 120)
         val searchByOrigin = ApiRateBudget("api.search.ip", 180)
+        val deliveryLinkByOrigin = ApiRateBudget("api.delivery-request.link.ip", 30)
     }
 }
 
@@ -67,6 +69,7 @@ class AccountApiRateLimitFilter(private val rateLimiter: InMemoryRateLimiter) : 
             account == null || !path.startsWith("/api/") -> null
             isSearch(method, path) -> searchByAccount
             !isWrite(method) -> null
+            path == "/api/delivery-requests" -> deliveryRequestCreate
             sensitiveAdminPrefixes.any(path::startsWith) -> accessManagement
             paymentOperations.matches(path) -> finance
             credentialOperations.matches(path) -> handoff
@@ -83,6 +86,7 @@ class AccountApiRateLimitFilter(private val rateLimiter: InMemoryRateLimiter) : 
         val accessManagement = ApiRateBudget("api.account-management.account", 30)
         val finance = ApiRateBudget("api.finance.account", 30)
         val handoff = ApiRateBudget("api.handoff.account", 45)
+        val deliveryRequestCreate = ApiRateBudget("api.delivery-request.create.account", 10)
         val sensitiveAdminPrefixes = listOf(
             "/api/admin/web/users/", "/api/admin/web/directory/", "/api/admin/web/enrollment/",
             "/api/admin/web/merchant-memberships/", "/api/admin/web/partner-applications/", "/api/admin/web/account-deletion-requests/",

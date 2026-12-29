@@ -240,6 +240,7 @@ data class AdminCommissionOverrideDto(
 
 data class AdminDeliveryPricingDto(
     val active: AdminDeliveryPricingSettingsDto,
+    val nextEffectiveAt: Instant? = null,
 )
 
 data class AdminDeliveryPricingSettingsDto(
@@ -520,11 +521,14 @@ class AdminWebReadService(
         )
 
     @Transactional(readOnly = true)
-    override fun deliveryPricing(): AdminDeliveryPricingDto =
-        AdminDeliveryPricingDto(
-            active = pricing.effectiveRecord()?.toAdminDto()
+    override fun deliveryPricing(): AdminDeliveryPricingDto {
+        val schedule = pricing.schedule()
+        return AdminDeliveryPricingDto(
+            active = schedule.effective?.toAdminDto()
                 ?: DeliveryPricingService.DefaultSettings.toAdminDto(),
+            nextEffectiveAt = schedule.nextEffectiveAt,
         )
+    }
 
     @Transactional(readOnly = true)
     override fun returns(limit: Int): List<AdminReturnDto> =
@@ -541,7 +545,7 @@ class AdminWebReadService(
 
     @Transactional(readOnly = true)
     override fun businessParameters(): AdminBusinessParametersDto {
-        val pricing = deliveryPricing().active
+        val pricing = pricing.effectiveRecord()?.toAdminDto() ?: DeliveryPricingService.DefaultSettings.toAdminDto()
         return AdminBusinessParametersDto(
             minimumDeliveryPriceCfa = pricing.minimumDeliveryFeeCfa,
             extraKmPriceCfa = pricing.extraKmFeeCfa,
@@ -602,7 +606,7 @@ class AdminWebController(
 
     @GetMapping("/delivery-pricing")
     fun deliveryPricing(authentication: Authentication?): ResponseEntity<Any> =
-        adminRequired(authentication) { ResponseEntity.ok(service.deliveryPricing()) }
+        adminRequired(authentication) { ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.deliveryPricing()) }
 
     @GetMapping("/returns")
     fun returns(authentication: Authentication?, @RequestParam(defaultValue = "50") limit: Int): ResponseEntity<Any> =

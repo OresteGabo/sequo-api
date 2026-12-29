@@ -9,22 +9,27 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.platform.optionLabel
 import dev.orestegabo.sequo_api.api.ApiErrorResponse
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.ApiStatusException
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.commerce.CartDeliveryQuoteService
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceService
+import dev.orestegabo.sequo_api.domain.deliveryrequest.CustomerDeliveryRequestService
+import dev.orestegabo.sequo_api.domain.deliveryrequest.deliveryRequestAddressId
 import dev.orestegabo.sequo_api.domain.payment.PaymentProcessor
 import dev.orestegabo.sequo_api.domain.payment.SequoPaymentProviders
 import dev.orestegabo.sequo_api.domain.pricing.DeliveryPricingService
 import java.security.MessageDigest
 import java.time.Instant
 import org.springframework.http.HttpStatus
+import org.springframework.http.CacheControl
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
@@ -41,6 +46,7 @@ data class SubmitCartCheckoutRequest(
     val deliveryMode: String? = null,
     val testOrder: Boolean? = null,
     val redeemLoyaltyPoints: Boolean? = null,
+    val deliveryRequestId: String? = null,
 )
 
 data class CustomerCheckoutSummary(
@@ -88,6 +94,7 @@ class CustomerCartCheckoutService(
     private val testOrders: dev.orestegabo.sequo_api.domain.testaccess.TestOrderPolicy? = null,
     private val paymentProviders: dev.orestegabo.sequo_api.domain.platform.PaymentProviderConfigurationRepository? = null,
     private val kkiapay: dev.orestegabo.sequo_api.domain.payment.KkiapayConfiguration? = null,
+    private val deliveryRequests: CustomerDeliveryRequestService,
 ) {
     private val processor = RegularOrderProcessor(paymentProcessor, pricing, allowDemoIllustrations = demo != null)
     private val sandboxProcessor = RegularOrderProcessor(paymentProcessor, pricing, allowDemoIllustrations = true)
@@ -99,7 +106,9 @@ class CustomerCartCheckoutService(
         require(request.quoteRevision.matches(Regex("[a-f0-9]{64}"))) { "A reviewed quote is required." }
         val addressId = request.addressId?.let { ApiInputPolicy.requiredIdentifier(it, "addressId") }
         val relayPointId = request.relayPointId?.let { ApiInputPolicy.requiredIdentifier(it, "relayPointId") }
-        require(addressId != null || relayPointId != null) { "addressId is required for home delivery." }
+        val deliveryRequestId = request.deliveryRequestId?.let { ApiInputPolicy.requiredIdentifier(it, "deliveryRequestId") }
+        require(deliveryRequestId == null || (addressId == null && relayPointId == null)) { "Choose one delivery destination." }
+        require(addressId != null || relayPointId != null || deliveryRequestId != null) { "A delivery destination is required." }
         val provider = when (request.paymentProvider) {
             SequoPaymentProviders.Kkiapay.value -> SequoPaymentProviders.Kkiapay
             SequoPaymentProviders.YasTogo.value -> SequoPaymentProviders.YasTogo
@@ -118,7 +127,8 @@ class CustomerCartCheckoutService(
         val checkoutId = "$CART_CHECKOUT_PREFIX$digest"
         checkouts.findByCheckoutIdAndCustomerId(checkoutId, customerId)?.let {
             val existing = mapper.readPendingRequest(it.requestPayload)
-            require(existing.homeDestination?.addressId == addressId && existing.relayDestination?.id == relayPointId &&
+            val expectedAddress = deliveryRequestId?.let(::deliveryRequestAddressId) ?: addressId
+            require(existing.homeDestination?.addressId == expectedAddress && existing.relayDestination?.id == relayPointId &&
                 (request.deliveryMode == null || existing.deliveryOption?.id?.name == request.deliveryMode) && it.paymentProvider == provider.value) {
                 "Checkout retry must use the original destination and payment provider."
             }
@@ -127,7 +137,8 @@ class CustomerCartCheckoutService(
 
         val reviewed = try {
             commerce.lockCheckoutCatalog(customerId)
-            quotes.review(customerId, addressId, relayPointId, request.deliveryMode, request.redeemLoyaltyPoints == true)
+            quotes.review(customerId, addressId, relayPointId, request.deliveryMode, request.redeemLoyaltyPoints == true,
+                deliveryRequestId = deliveryRequestId, lockForCheckout = true)
         } catch (_: IllegalArgumentException) {
             throw CheckoutQuoteChanged()
         }
@@ -181,7 +192,7 @@ class CustomerCartCheckoutService(
         }
         val order = OrderProcessingRequest(
             checkoutId, customerId, OrderServiceLevel.Regular, if (reviewed.relayDestination == null) OrderRoute.FastDelivery else OrderRoute.PointDeRelai,
-            lines, reviewed.quote.distanceMeters / 1000.0,
+            lines, reviewed.distanceMeters / 1000.0,
             paymentProvider = provider, paymentReference = if (providerSandbox) dev.orestegabo.sequo_api.domain.payment.KKIAPAY_SANDBOX_REFERENCE + checkoutId else if(isTestOrder) dev.orestegabo.sequo_api.domain.testaccess.TEST_ORDER_REFERENCE+checkoutId else checkoutId, homeDestination = reviewed.destination, relayDestination = reviewed.relayDestination,
             deliveryOption = reviewed.quote.deliveryOption, subscriberPriority = if(isTestOrder) false else benefits.subscriberPriority(customerId),
         )
@@ -198,6 +209,7 @@ class CustomerCartCheckoutService(
             fulfillment.persistAcceptedOrder(order, result)
         }
         if (status != PendingPaymentCheckoutStatus.FAILED) {
+            deliveryRequestId?.let { deliveryRequests.consume(customerId, it) }
             commerce.removeCheckedOutItems(customerId, reviewed.cart.items.map { it.id })
         }
         return saved.summary(order)
@@ -230,6 +242,11 @@ class CustomerCartCheckoutService(
 @RestController
 @RequestMapping("/api/orders/checkouts")
 class CustomerCartCheckoutController(private val checkouts: CustomerCartCheckoutService) {
+    @ExceptionHandler(ApiStatusException::class)
+    internal fun deliveryRequestUnavailable(error: ApiStatusException): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.status(error.statusCode).cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse("delivery_request_unavailable", error.publicMessage))
+
     @PostMapping
     fun submit(@AuthenticationPrincipal customerId: String?, @RequestBody request: SubmitCartCheckoutRequest): ResponseEntity<Any> {
         if (customerId == null) return ResponseEntity.status(401).build()

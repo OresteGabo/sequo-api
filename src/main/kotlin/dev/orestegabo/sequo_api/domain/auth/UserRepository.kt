@@ -21,6 +21,7 @@ interface UserRepository : JpaRepository<User, String>, JpaSpecificationExecutor
     fun findByEmail(email: String): User?
     fun findByEmailIgnoreCase(email: String): User?
     fun findByPhoneNumber(phoneNumber: String): User?
+    fun findByDeliveryShareId(deliveryShareId: String): User?
 }
 
 interface UserIdentityRepository : JpaRepository<UserIdentity, String> {

@@ -64,6 +64,9 @@ class User(
 
     @Column(name = "display_email", length = 254)
     var displayEmail: String? = null,
+
+    @Column(name = "delivery_share_id", length = 19, unique = true)
+    var deliveryShareId: String? = null,
 ) {
     @get:Transient
     var displayName: String?

@@ -33,8 +33,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.messaging.simp.SimpMessagingTemplate
 import org.springframework.messaging.simp.user.SimpUserRegistry
 import org.springframework.transaction.support.TransactionTemplate
 
@@ -56,6 +58,8 @@ class AdminOperationsRealtimeHttpTest @Autowired constructor(
     private val outbox: NotificationOutboxRepository,
     private val transactions: TransactionTemplate,
     private val applications: PartnerApplicationRepository,
+    private val presence: WebSocketPresenceService,
+    @Qualifier("brokerMessagingTemplate") private val broker: SimpMessagingTemplate,
 ) {
     @LocalServerPort private var port = 0
     private val client = HttpClient.newHttpClient()
@@ -93,6 +97,58 @@ class AdminOperationsRealtimeHttpTest @Autowired constructor(
         val plain = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/ws"))
             .header("Origin", AllowedOrigin).GET().build()
         assertEquals(403, client.send(plain, HttpResponse.BodyHandlers.discarding()).statusCode())
+    }
+
+    @Test
+    fun adminWebSessionsNegotiateHeartbeatAndDoNotCountAsCustomerPresence() {
+        val operator = account(RoleCode.ADMIN)
+        val userId = requireNotNull(operator.id)
+        openBrowserSocket().use { socket ->
+            socket.connect(adminToken(operator), heartbeat = "15000,15000")
+            assertTrue("heart-beat:15000,15000" in socket.expect("CONNECTED"))
+            socket.subscribe()
+            awaitSubscription(userId)
+            assertEquals(1, presence.activeSessionCount(userId, NotificationAppFamily.SEQUO_ADMIN))
+            assertEquals(0, presence.activeSessionCount(userId, NotificationAppFamily.SEQUO_CUSTOMER))
+        }
+    }
+
+    @Test
+    fun mobileOwnerSessionsCanUseThePersonalQueueButCannotSubscribeToAdminStreams() {
+        val owner = account(RoleCode.SUPER_ADMIN)
+        val userId = requireNotNull(owner.id)
+        val mobileToken = requireNotNull(auth.issueTokensForExistingUser(
+            userId, owner.provider, DeviceBinding("fixture-mobile-owner-${UUID.randomUUID()}", AppSource.SEQUO_APP, null),
+        )).accessToken
+        openBrowserSocket().use { socket ->
+            socket.connect(mobileToken)
+            socket.expect("CONNECTED")
+            socket.subscribe(AdminOperationsChangesTopic, "ops")
+            socket.subscribe(AdminPartnerApplicationChangesTopic, "partner")
+            socket.subscribe(AdminNotificationChangesDestination, "inbox")
+            socket.subscribe(NotificationsTopic, "mobile")
+            awaitSubscription(userId, NotificationsTopic)
+            broker.convertAndSendToUser(userId, RealtimeUserQueue.NOTIFICATIONS.destination, mapOf("version" to 1))
+            val personalMessage = socket.expect("MESSAGE", ignoreErrors = true)
+            assertTrue("subscription:mobile" in personalMessage)
+            persistRelayChange()
+            applications.saveAndFlush(PartnerApplicationRecord(kind = PartnerKind.VENDOR, submittedJson = "{}"))
+            messages.saveAndFlush(notification(userId))
+            socket.expectNoDelivery()
+            assertEquals(1, presence.activeSessionCount(userId, NotificationAppFamily.SEQUO_CUSTOMER))
+            assertEquals(0, presence.activeSessionCount(userId, NotificationAppFamily.SEQUO_ADMIN))
+        }
+    }
+
+    @Test
+    fun returnInspectionBadgeUsesTheProtectedAdminRead() {
+        val path = "/api/admin/web/returns/inspection-count"
+        val response = api("GET", path, adminToken(account(RoleCode.ADMIN)))
+        assertEquals(200, response.statusCode())
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(null))
+        assertEquals(json.readTree("""{"awaitingInspection":0}"""), json.readTree(response.body()))
+        val customer = account(RoleCode.CUSTOMER)
+        assertEquals(403, api("GET", path, jwt.generateAccessToken(auth.accountSession(customer))).statusCode())
     }
 
     @Test
@@ -465,9 +521,10 @@ class AdminOperationsRealtimeHttpTest @Autowired constructor(
     )).accessToken
 
     private class StompFixture(private val socket: WebSocket, private val frames: LinkedBlockingQueue<String>) : AutoCloseable {
-        fun connect(token: String? = null) {
+        fun connect(token: String? = null, heartbeat: String? = null) {
             val authorization = if (token == null) "" else "Authorization:Bearer $token\n"
-            send("CONNECT\naccept-version:1.2\nhost:127.0.0.1\n$authorization\n\u0000")
+            val heartbeatHeader = if (heartbeat == null) "" else "heart-beat:$heartbeat\n"
+            send("CONNECT\naccept-version:1.2\nhost:127.0.0.1\n$authorization$heartbeatHeader\n\u0000")
         }
 
         fun subscribe(destination: String = AdminOperationsChangesTopic, id: String = "operations-fixture") =
@@ -477,15 +534,25 @@ class AdminOperationsRealtimeHttpTest @Autowired constructor(
             socket.sendText(frame, true).get(5, TimeUnit.SECONDS)
         }
 
-        fun expect(command: String): String {
-            val frame = assertNotNull(frames.poll(5, TimeUnit.SECONDS), "Expected $command frame")
-            assertEquals(command, frame.lineSequence().first())
-            return frame
+        fun expect(command: String, ignoreErrors: Boolean = false): String {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            do {
+                val frame = assertNotNull(frames.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS), "Expected $command frame")
+                val actual = frame.lineSequence().first()
+                if (!ignoreErrors || actual != "ERROR") {
+                    assertEquals(command, actual)
+                    return frame
+                }
+            } while (System.nanoTime() < deadline)
+            error("Expected $command frame")
         }
 
         fun expectNoDelivery() {
-            val frame = frames.poll(250, TimeUnit.MILLISECONDS)
-            assertTrue(frame == null || frame.startsWith("ERROR\n"), "Unexpected WebSocket frame: ${frame?.lineSequence()?.first()}")
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(250)
+            do {
+                val frame = frames.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS) ?: return
+                assertTrue(frame.startsWith("ERROR\n"), "Unexpected WebSocket frame: ${frame.lineSequence().first()}")
+            } while (System.nanoTime() < deadline)
         }
 
         override fun close() = socket.abort()

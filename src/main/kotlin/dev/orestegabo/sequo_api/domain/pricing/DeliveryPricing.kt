@@ -61,7 +61,10 @@ class DeliveryPricingSettingsRecord(
 interface DeliveryPricingSettingsRepository : JpaRepository<DeliveryPricingSettingsRecord, String> {
     fun findFirstByActiveTrueOrderByEffectiveFromDescCreatedAtDesc(): DeliveryPricingSettingsRecord?
     fun findFirstByActiveTrueAndEffectiveFromLessThanEqualOrderByEffectiveFromDescCreatedAtDesc(at: Instant): DeliveryPricingSettingsRecord?
+    fun findFirstByActiveTrueAndEffectiveFromGreaterThanOrderByEffectiveFromAsc(at: Instant): DeliveryPricingSettingsRecord?
 }
+
+data class DeliveryPricingSchedule(val effective: DeliveryPricingSettingsRecord?, val nextEffectiveAt: Instant?)
 
 data class DeliveryPricingSettings(
     val minimumDeliveryFeeCfa: Int,
@@ -105,8 +108,16 @@ class DeliveryPricingService(
         )
     }
 
-    fun effectiveRecord(): DeliveryPricingSettingsRecord? = settingsRepository
-        ?.findFirstByActiveTrueAndEffectiveFromLessThanEqualOrderByEffectiveFromDescCreatedAtDesc(clock.instant())
+    fun effectiveRecord(): DeliveryPricingSettingsRecord? = effectiveRecordAt(clock.instant())
+
+    fun schedule(): DeliveryPricingSchedule {
+        val now = clock.instant()
+        return DeliveryPricingSchedule(effectiveRecordAt(now),
+            settingsRepository?.findFirstByActiveTrueAndEffectiveFromGreaterThanOrderByEffectiveFromAsc(now)?.effectiveFrom)
+    }
+
+    private fun effectiveRecordAt(at: Instant): DeliveryPricingSettingsRecord? = settingsRepository
+        ?.findFirstByActiveTrueAndEffectiveFromLessThanEqualOrderByEffectiveFromDescCreatedAtDesc(at)
 
     fun effectiveSettings(): DeliveryPricingSettings = effectiveRecord()?.toSettings() ?: DefaultSettings
 

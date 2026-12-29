@@ -98,6 +98,7 @@ class SecurityConfig(
             paths.matcher(HttpMethod.POST, "/api/admin/web/merchants/{merchantId}/catalog/offers"),
             paths.matcher("/api/notifications/devices/**"),
             paths.matcher("/api/notifications/preferences/**"),
+            paths.matcher("/api/delivery-requests/**"),
         )
         val defaultEntryPoint = Http403ForbiddenEntryPoint()
         val entryPoint = DelegatingAuthenticationEntryPoint(
@@ -125,6 +126,8 @@ class SecurityConfig(
                 auth
                     .requestMatchers(browserWebSocketUpgrade).permitAll()
                     .requestMatchers(HttpMethod.GET, "/relay-operator.html", "/relay-operator.js", "/api/demo/images/*").permitAll()
+                    .requestMatchers(HttpMethod.GET, "/delivery-request.html", "/delivery-request.css", "/delivery-request.js").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/delivery-requests/link/view", "/api/delivery-requests/link/reply").permitAll()
                     .requestMatchers(HttpMethod.GET, *publicHealthPaths).permitAll()
                     .requestMatchers(HttpMethod.HEAD, *publicHealthPaths).permitAll()
                     .requestMatchers("/actuator/health/**").denyAll()
@@ -160,6 +163,7 @@ class SecurityConfig(
                     .requestMatchers(
                         "/api/shop-reports",
                         "/api/cart/**",
+                        "/api/delivery-requests/**",
                         "/api/orders/**",
                         "/api/customer/profile",
                         "/api/customer/addresses/**",

@@ -1,5 +1,8 @@
 package dev.orestegabo.sequo_api.domain.account
 
+import com.fasterxml.jackson.databind.node.ObjectNode
+import dev.orestegabo.sequo_api.domain.deliveryrequest.DELIVERY_REQUEST_ADDRESS_PREFIX
+
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.auth.*
 import org.springframework.http.*
@@ -73,7 +76,9 @@ class AccountDataExportService(private val jdbc: JdbcTemplate, private val users
         add("Sign-in providers", "user_identities", "provider,provider_user_id,created_at,last_login_at")
         add("Devices", "user_devices", "device_id,app_source,created_at,last_active_at,expires_at,revoked_at")
         add("Cart", "customer_cart_items", "id,product_id,quantity,selections_json,bargaining_thread_id,saved_for_later,created_at,updated_at")
-        add("Checkouts", "pending_payment_checkouts", "checkout_id,payment_provider,payment_reference,amount_cfa,status,request_payload,created_at,updated_at,completed_at", "customer_id=?")
+        sections["Checkouts"] = rows("pending_payment_checkouts",
+            "checkout_id,payment_provider,payment_reference,amount_cfa,status,request_payload,created_at,updated_at,completed_at",
+            "customer_id=?", userId).map(::checkoutForExport)
         add("Payment sessions", "kkiapay_checkout_sessions", "checkout_id,sandbox,created_at,expires_at,transaction_id", "checkout_id in (select checkout_id from pending_payment_checkouts where customer_id=?)")
         add("Orders", "customer_orders", "id,checkout_id,service_level,route,customer_facing_status,order_status,item_subtotal_cfa,delivery_fee_cfa,total_cfa,payment_provider,payment_status,payment_reference,created_at,updated_at,delivered_at,return_window_ends_at", "customer_id=?")
         add("Order items", "customer_order_lines", "order_id,product_id,seller_name,product_name,category,quantity,unit_price_cfa,negotiated_unit_price_cfa,effective_unit_price_cfa,line_total_cfa,option_label,created_at", "order_id in ($ownedOrders)")
@@ -152,6 +157,14 @@ If an account is too large for the 48 MiB interactive export, the API fails expl
             is java.util.Date, is java.time.temporal.TemporalAccessor -> value.toString()
             else -> value
         } } }
+    }
+
+    private fun checkoutForExport(row: Map<String, Any?>): Map<String, Any?> {
+        val payload = row["request_payload"] as? String ?: return row - "request_payload"
+        val checkout = runCatching { mapper.readTree(payload) as? ObjectNode }.getOrNull() ?: return row - "request_payload"
+        if (!checkout.path("homeDestination").path("addressId").asText().startsWith(DELIVERY_REQUEST_ADDRESS_PREFIX)) return row
+        checkout.remove(listOf("homeDestination", "deliveryDistanceKm"))
+        return row + ("request_payload" to mapper.writeValueAsString(checkout))
     }
 
     private fun requireSize(ok: Boolean) { if (!ok) throw ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "An assisted export is required; no partial archive was generated.") }

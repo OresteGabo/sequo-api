@@ -5,9 +5,12 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.catalog.CatalogPurchaseUnavailable
 import dev.orestegabo.sequo_api.api.ApiErrorResponse
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.ApiStatusException
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryAddressOutsideZone
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryModeChoice
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryOptionUnavailable
 import dev.orestegabo.sequo_api.domain.delivery.requiresExpressDelivery
+import dev.orestegabo.sequo_api.domain.deliveryrequest.CustomerDeliveryRequestService
 import dev.orestegabo.sequo_api.domain.order.HomeDeliveryDestination
 import dev.orestegabo.sequo_api.domain.order.OrderPricingSnapshot
 import java.security.MessageDigest
@@ -27,6 +30,7 @@ import dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitReview
 import dev.orestegabo.sequo_api.domain.subscription.SubscriptionDeliveryMode
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.http.CacheControl
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.stereotype.Service
@@ -40,9 +44,9 @@ import org.springframework.web.bind.annotation.RestController
 data class CartDeliveryQuote(
     val addressId: String?,
     val revision: String,
-    val distanceMeters: Int,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val distanceMeters: Int?,
     val distanceSource: String,
-    val billableKm: Int,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val billableKm: Int?,
     val productTotalCfa: Int,
     val optionTotalCfa: Int,
     val serviceFeeCfa: Int,
@@ -63,6 +67,7 @@ data class CartDeliveryQuote(
     val welcomeCreditPending: Boolean = false,
     @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
     val unavailableDeliveryModes: List<UnavailableDeliveryMode> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val deliveryRequestId: String? = null,
 )
 
 enum class DeliveryModeUnavailableReason { STORE_CLOSED, ITEMS_NOT_SUPPORTED, MISSING_ITEM_WEIGHT, UNAVAILABLE }
@@ -77,11 +82,14 @@ internal class DeliveryModeRequired(
     val unavailableModes: List<UnavailableDeliveryMode>,
 ) : IllegalArgumentException("No delivery option is available for this basket right now.")
 
+internal class DeliveryEstimateUnavailable : IllegalArgumentException("Delivery estimates are temporarily unavailable.")
+
 internal data class ReviewedCart(
     val cart: CommerceCartDto,
     val quote: CartDeliveryQuote,
     val destination: HomeDeliveryDestination?,
     val pricing: OrderPricingSnapshot,
+    val distanceMeters: Int,
     val relayDestination: dev.orestegabo.sequo_api.domain.relay.RelayDestination? = null,
     val benefits: dev.orestegabo.sequo_api.domain.subscription.DeliveryBenefitReview,
     val welcomeCredit: dev.orestegabo.sequo_api.domain.referral.WelcomeCreditReview,
@@ -100,6 +108,7 @@ class CartDeliveryQuoteService(
     @Value("\${sequo.cart.straight-line-dispatch-origin:}") configuredOrigin: String,
     private val testOrders: dev.orestegabo.sequo_api.domain.testaccess.TestOrderPolicy? = null,
     private val customerCredits: dev.orestegabo.sequo_api.domain.referral.CustomerCreditService,
+    private val deliveryRequests: CustomerDeliveryRequestService,
 ) {
     private val origin = configuredOrigin.takeIf { it.isNotBlank() }?.let {
         val coordinates = it.split(",")
@@ -111,14 +120,17 @@ class CartDeliveryQuoteService(
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun quote(
         userId: String, addressId: String? = null, relayPointId: String? = null, deliveryMode: String? = null, redeemLoyaltyPoints: Boolean = false,
-    ): CartDeliveryQuote = review(userId, addressId, relayPointId, deliveryMode, redeemLoyaltyPoints).quote
+        deliveryRequestId: String? = null,
+    ): CartDeliveryQuote = review(userId, addressId, relayPointId, deliveryMode, redeemLoyaltyPoints, deliveryRequestId).quote
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     internal fun review(
         userId: String, addressId: String?, relayPointId: String? = null, deliveryMode: String? = null, redeemLoyaltyPoints: Boolean = false,
+        deliveryRequestId: String? = null, lockForCheckout: Boolean = false,
     ): ReviewedCart {
-        require(addressId != null || relayPointId != null) { "addressId is required for home delivery." }
-        val destination = addressId?.let {
+        require(deliveryRequestId == null || (addressId == null && relayPointId == null)) { "Choose one delivery destination." }
+        require(addressId != null || relayPointId != null || deliveryRequestId != null) { "A delivery destination is required." }
+        val destination = deliveryRequestId?.let { deliveryRequests.destination(userId, it, lockForCheckout) } ?: addressId?.let {
             val address = requireNotNull(
                 addresses.findByIdAndUserId(ApiInputPolicy.requiredIdentifier(it, "addressId"), userId)
                     ?.takeIf { it.active && it.kind != CustomerAddressKind.RELAY },
@@ -137,7 +149,7 @@ class CartDeliveryQuoteService(
         }.map { it.id }
         val testExpressCart = testCart && expressItemIds.isNotEmpty()
         val configuredOrigin = origin.takeUnless { testExpressCart && options.testExpressPilotEnabled() }
-        val dispatchOrigin = requireNotNull(testOrders?.quoteOrigin(configuredOrigin, testCart) ?: configuredOrigin) { "Delivery estimates are unavailable." }
+        val dispatchOrigin = testOrders?.quoteOrigin(configuredOrigin, testCart) ?: configuredOrigin ?: throw DeliveryEstimateUnavailable()
         require(cart.items.isNotEmpty()) { "Cart is empty." }
         cart.items.firstOrNull { !it.available }?.let { item ->
             item.unavailabilityCode?.let { throw CatalogPurchaseUnavailable(it, item.product.id, item.unavailableOptionIds) }
@@ -180,7 +192,7 @@ class CartDeliveryQuoteService(
                 else -> null
             }
         }
-        val regularOffers = options.offers(distanceKm, regularBenefits.delivery.finalDeliveryFeeCfa, testExpressCart)
+        val regularOffers = options.offers(distanceKm, regularBenefits.delivery.finalDeliveryFeeCfa, testExpressCart, requireHomeCoverage = relay == null)
             .filterNot { offer -> restrictedModes.any { it.id == offer.id } }
         val scheduledOffer = regularOffers.firstOrNull { it.id == DeliveryModeChoice.DEFERRED }?.takeIf { scheduledPricing.enabled }
         val scheduledResult = scheduledOffer?.let { scheduledPricing.quote(baseDelivery, cart) }
@@ -211,6 +223,7 @@ class CartDeliveryQuoteService(
         if (selectedOffer == null && (outsideHoursItemIds.isNotEmpty() || expressItemIds.isNotEmpty())) {
             throw DeliveryModeRequired(unavailableModes)
         }
+        if (selectedOffer == null && deliveryRequestId != null) throw DeliveryEstimateUnavailable()
         val selectedScheduled = scheduledQuote.takeIf { selectedOffer?.scheduledPricing != null }
         val benefitReview = when {
             redeemLoyaltyPoints -> reviewBenefits(selectedScheduled?.delivery ?: baseDelivery, withPoints = true,
@@ -236,11 +249,11 @@ class CartDeliveryQuoteService(
         )
         val revision = MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(snapshot)).toHexString()
         val quote = CartDeliveryQuote(
-            addressId = destination?.addressId,
+            addressId = destination?.addressId.takeIf { deliveryRequestId == null },
             revision = revision,
-            distanceMeters = meters,
+            distanceMeters = meters.takeIf { deliveryRequestId == null },
             distanceSource = distanceProvider.name,
-            billableKm = delivery.billableKm,
+            billableKm = delivery.billableKm.takeIf { deliveryRequestId == null },
             productTotalCfa = cart.items.sumOf { requireNotNull(it.productTotalCfa) },
             optionTotalCfa = cart.items.sumOf { requireNotNull(it.optionTotalCfa) },
             serviceFeeCfa = 0,
@@ -259,8 +272,9 @@ class CartDeliveryQuoteService(
             welcomeCreditAppliedCfa = welcomeCredit.amountCfa,
             welcomeCreditPending = welcomeCredit.pendingCheckoutId != null,
             unavailableDeliveryModes = unavailableModes,
+            deliveryRequestId = deliveryRequestId,
         )
-        return ReviewedCart(cart, quote, destination, orderPricing, relay, benefitReview, welcomeCredit)
+        return ReviewedCart(cart, quote, destination, orderPricing, meters, relay, benefitReview, welcomeCredit)
     }
 
     private val mapper = ObjectMapper()
@@ -275,7 +289,28 @@ class CartDeliveryQuoteController(private val quotes: CartDeliveryQuoteService) 
         @RequestParam(required = false) relayPointId: String?,
         @RequestParam(required = false) deliveryMode: String?,
         @RequestParam(defaultValue = "false") redeemLoyaltyPoints: Boolean,
-    ) = authenticated(userId) { quotes.quote(it, addressId, relayPointId, deliveryMode, redeemLoyaltyPoints) }
+        @RequestParam(required = false) deliveryRequestId: String?,
+    ) = authenticated(userId) { quotes.quote(it, addressId, relayPointId, deliveryMode, redeemLoyaltyPoints, deliveryRequestId) }
+
+    @ExceptionHandler(ApiStatusException::class)
+    internal fun deliveryRequestUnavailable(error: ApiStatusException): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.status(error.statusCode).cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse("delivery_request_unavailable", error.publicMessage))
+
+    @ExceptionHandler(DeliveryEstimateUnavailable::class)
+    internal fun estimateUnavailable(error: DeliveryEstimateUnavailable): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse("delivery_estimate_unavailable", requireNotNull(error.message)))
+
+    @ExceptionHandler(DeliveryAddressOutsideZone::class)
+    internal fun outsideDeliveryArea(error: DeliveryAddressOutsideZone): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse("delivery_address_outside_zone", requireNotNull(error.message)))
+
+    @ExceptionHandler(DeliveryOptionUnavailable::class)
+    internal fun optionUnavailable(error: DeliveryOptionUnavailable): ResponseEntity<ApiErrorResponse> =
+        ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
+            .body(ApiErrorResponse("delivery_option_unavailable", requireNotNull(error.message)))
 
     @ExceptionHandler(DeliveryOptionUnavailable::class)
     internal fun deliveryOptionUnavailable(error: DeliveryOptionUnavailable): ResponseEntity<ApiErrorResponse> =

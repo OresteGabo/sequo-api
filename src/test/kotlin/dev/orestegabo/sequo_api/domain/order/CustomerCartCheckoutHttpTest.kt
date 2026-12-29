@@ -31,6 +31,7 @@ import dev.orestegabo.sequo_api.domain.delivery.DeliveryMissionRepository
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryPinRepository
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderRepository
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrderStatus
+import dev.orestegabo.sequo_api.domain.deliveryrequest.CustomerDeliveryRequestService
 import dev.orestegabo.sequo_api.domain.hub.HubLockerStatus
 import dev.orestegabo.sequo_api.domain.hub.HubOpeningHourExceptionRecord
 import dev.orestegabo.sequo_api.domain.hub.HubOpeningHourExceptionRepository
@@ -105,6 +106,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
     private val subscriptions: dev.orestegabo.sequo_api.domain.platform.CustomerSubscriptionRepository,
     private val subscriptionPlans: dev.orestegabo.sequo_api.domain.platform.SubscriptionPlanRepository,
     private val notificationWorker: dev.orestegabo.sequo_api.domain.notification.NotificationOutboxWorker,
+    private val friendDeliveryRequests: CustomerDeliveryRequestService,
 ) {
     companion object {
         @JvmStatic @org.springframework.test.context.DynamicPropertySource
@@ -240,6 +242,144 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         assertEquals(404, call("GET", "/api/orders/${paid.id}", other.token).statusCode())
         assertEquals("COMPLETED", read("GET", "/api/orders/checkouts/$id", fixture.token)["status"].asText())
         assertEquals(200, call("POST", "/api/orders/checkouts", fixture.token, payload).statusCode())
+    }
+
+    @Test
+    fun friendDeliveryIsPrivateAndCanOnlyBeUsedByItsBuyerForOneCheckout() {
+        val buyer = fixture()
+        val recipient = fixture()
+        val other = fixture()
+        val base = "/api/delivery-requests"
+        val recipientId = read("GET", "$base/me", recipient.token)["sequoId"].asText()
+        val request = call("POST", base, buyer.token, """{"sequoId":"${recipientId.lowercase()}"}""")
+        assertEquals(200, request.statusCode(), request.body())
+        val created = json.readTree(request.body())
+        val id = created["id"].asText()
+        assertEquals("PENDING", created["status"].asText())
+        assertTrue(java.time.Instant.parse(created["expiresAt"].asText()).isAfter(Instant.now()))
+        assertFalse(created.has("linkToken"))
+        assertEquals(id, read("GET", "$base/me", recipient.token)["incoming"].single()["id"].asText())
+        assertTrue(read("GET", "$base/me", other.token)["incoming"].isEmpty)
+        val quotePath = "/api/cart/quote?deliveryRequestId=$id"
+        assertEquals(409, call("GET", quotePath, buyer.token).statusCode())
+        assertEquals(404, call("GET", quotePath, other.token).statusCode())
+        assertEquals(404, call("POST", "$base/$id/reply", buyer.token, """{"decision":"DECLINE"}""").statusCode())
+
+        val reply = """{"decision":"ACCEPT","recipientName":"Fixture Friend","phoneNumber":"91000000",
+            "city":"Lomé","area":"Tokoin","landmark":"Fixture blue gate","directions":"Past the test wall",
+            "latitude":6.178,"longitude":1.237}"""
+        assertEquals(400, call("POST", "$base/$id/reply", recipient.token,
+            reply.replace("6.178", "48.8566").replace("1.237", "2.3522")).statusCode())
+        val accepted = call("POST", "$base/$id/reply", recipient.token, reply)
+        assertEquals(200, accepted.statusCode(), accepted.body())
+        assertEquals("READY", json.readTree(accepted.body())["status"].asText())
+        assertEquals(409, call("POST", "$base/$id/reply", recipient.token, reply).statusCode())
+
+        val settings = modeFixtureSettings().also { it["sequo.delivery.max-distance-km"] = 1000.0 }
+        modeEnvironment.propertySources.addFirst(org.springframework.core.env.MapPropertySource("friend-delivery-fixture", settings))
+        try {
+            val quote = read("GET", "$quotePath&deliveryMode=CLASSIC", buyer.token)
+            val express = read("GET", "$quotePath&deliveryMode=EXPRESS", buyer.token)
+            assertEquals(id, quote["deliveryRequestId"].asText())
+            assertEquals("CLASSIC", quote["deliveryOption"]["id"].asText())
+            assertFalse(quote.has("distanceMeters"))
+            assertFalse(quote.has("billableKm"))
+            assertTrue(quote.path("addressId").isNull || quote.path("addressId").isMissingNode)
+            // Yas's preparation-only fixture creates a pending checkout, without calling a wallet or confirming payment.
+            val bodies = listOf(quote, express).map { option ->
+                """{"deliveryRequestId":"$id","deliveryMode":"${option["deliveryOption"]["id"].asText()}","quoteRevision":"${option["revision"].asText()}","paymentProvider":"yas_togo"}"""
+            }
+            val submitted = bodies.map { body ->
+                CompletableFuture.supplyAsync { body to call("POST", "/api/orders/checkouts", buyer.token, body) }
+            }.map { it.get(20, TimeUnit.SECONDS) }
+            assertEquals(listOf(202, 409), submitted.map { it.second.statusCode() }.sorted(), submitted.map { it.second.body() }.toString())
+            val (acceptedBody, acceptedCheckout) = submitted.single { it.second.statusCode() == 202 }
+            val checkoutId = json.readTree(acceptedCheckout.body())["checkoutId"].asText()
+            val retry = call("POST", "/api/orders/checkouts", buyer.token, acceptedBody)
+            assertEquals(202, retry.statusCode(), retry.body())
+            assertEquals(checkoutId, json.readTree(retry.body())["checkoutId"].asText())
+            assertEquals(1, pending.findByCustomerIdOrderByCreatedAtDesc(buyer.userId).size)
+            assertNull(orders.findByCheckoutId(checkoutId))
+            val destination = json.readPendingRequest(pending.findById(checkoutId).orElseThrow().requestPayload).homeDestination
+            assertEquals("+22891000000", destination?.phoneNumber)
+            assertEquals("Fixture blue gate · Past the test wall", destination?.streetHint)
+            assertEquals(6.178, destination?.latitude)
+            assertEquals("USED", read("GET", "$base/me", buyer.token)["outgoing"].single()["status"].asText())
+            assertEquals(409, call("GET", quotePath, buyer.token).statusCode())
+            assertEquals(0, jdbc.queryForObject("select count(*) from customer_delivery_requests where id=? and phone_number is not null",
+                Int::class.java, id))
+            assertEquals(1, read("GET", "/api/customer/addresses", buyer.token).size())
+            val summary = read("GET", "/api/orders/checkouts/$checkoutId", buyer.token).toString()
+            assertFalse(summary.contains("91000000") || summary.contains("Fixture blue gate"))
+
+            val exported = client.send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/account/data-export"))
+                .header("Authorization", "Bearer ${buyer.token}").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofByteArray())
+            assertEquals(200, exported.statusCode())
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(exported.body())).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val contents = zip.readBytes().toString(Charsets.UTF_8)
+                    assertFalse(contents.contains("91000000") || contents.contains("Fixture blue gate") || contents.contains("6.178"), entry.name)
+                }
+            }
+        } finally {
+            modeEnvironment.propertySources.remove("friend-delivery-fixture")
+        }
+    }
+
+    @Test
+    fun deliveryRequestLinkUsesPrivateReplyAndEnforcesExpiry() {
+        val buyer = fixture()
+        val base = "/api/delivery-requests"
+        val landing = call("GET", "/delivery-request.html")
+        assertEquals(200, landing.statusCode())
+        val csp = landing.headers().firstValue("Content-Security-Policy").orElseThrow()
+        for (directive in listOf("script-src 'self'", "style-src 'self'", "connect-src 'self'", "frame-ancestors 'none'")) {
+            assertTrue(directive in csp, directive)
+        }
+        assertEquals("no-referrer", landing.headers().firstValue("Referrer-Policy").orElseThrow())
+        assertTrue("geolocation=(self)" in landing.headers().firstValue("Permissions-Policy").orElseThrow())
+        assertEquals(200, call("GET", "/delivery-request.js").statusCode())
+        assertEquals(200, call("GET", "/delivery-request.css").statusCode())
+        val created = call("POST", base, buyer.token, "{}")
+        assertEquals(200, created.statusCode(), created.body())
+        val request = json.readTree(created.body())
+        val token = request["linkToken"].asText()
+        val id = request["id"].asText()
+        assertTrue(token.matches(Regex("[A-Za-z0-9_-]{43}")))
+        assertFalse(read("GET", "$base/me", buyer.token)["outgoing"].single().has("linkToken"))
+        val body = """{"token":"$token"}"""
+        val viewed = call("POST", "$base/link/view", body = body)
+        assertEquals(200, viewed.statusCode(), viewed.body())
+        assertEquals("PENDING", json.readTree(viewed.body())["status"].asText())
+        assertFalse(viewed.body().contains(token))
+        assertEquals(404, call("POST", "$base/link/view", body = """{"token":"${"A".repeat(43)}"}""").statusCode())
+        assertEquals(200, call("POST", "$base/link/reply", body = body.dropLast(1) + ",\"decision\":\"DECLINE\"}").statusCode())
+        assertEquals("DECLINED", read("GET", "$base/me", buyer.token)["outgoing"].single()["status"].asText())
+        assertEquals(409, call("POST", "$base/link/reply", body = body.dropLast(1) + ",\"decision\":\"DECLINE\"}").statusCode())
+        assertEquals(1, jdbc.queryForObject("select count(*) from customer_delivery_requests where id=? and link_token_hash<>?",
+            Int::class.java, id, token))
+
+        val second = call("POST", base, buyer.token, "{}")
+        assertEquals(200, second.statusCode(), second.body())
+        val expiring = json.readTree(second.body())
+        val expiredToken = expiring["linkToken"].asText()
+        val response = call("POST", "$base/link/reply", body = """{"token":"$expiredToken","decision":"ACCEPT",
+            "recipientName":"Temporary Friend","phoneNumber":"91000000","city":"Lomé","area":"Tokoin","landmark":"Test gate",
+            "latitude":6.178,"longitude":1.237}""")
+        assertEquals(200, response.statusCode(), response.body())
+        assertEquals("READY", json.readTree(response.body())["status"].asText())
+        jdbc.update("update customer_delivery_requests set expires_at=? where id=?",
+            java.sql.Timestamp.from(Instant.now().minusSeconds(10)), expiring["id"].asText())
+        val expired = call("POST", "$base/link/view", body = """{"token":"$expiredToken"}""")
+        assertEquals("EXPIRED", json.readTree(expired.body())["status"].asText())
+        assertFalse(expired.body().contains("91000000") || expired.body().contains("6.178"))
+        assertEquals(409, call("GET", "/api/cart/quote?deliveryRequestId=${expiring["id"].asText()}", buyer.token).statusCode())
+        assertEquals(409, call("POST", "$base/link/reply", body = """{"token":"$expiredToken","decision":"DECLINE"}""").statusCode())
+        friendDeliveryRequests.cleanExpired()
+        assertEquals(1, jdbc.queryForObject("select count(*) from customer_delivery_requests where id=? and status='EXPIRED' and phone_number is null and latitude is null",
+            Int::class.java, expiring["id"].asText()))
     }
 
     @Test
@@ -3227,7 +3367,11 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
             settings["sequo.delivery.modes.classic.eta-max-minutes"] = 300
             assertEquals(409, call("POST", "/api/orders/checkouts", fixture.token, body).statusCode())
             addresses.findById(fixture.addressId).orElseThrow().also { it.longitude = 0.2; addresses.save(it) }
-            assertEquals(400, call("GET", "/api/cart/quote?addressId=${fixture.addressId}&deliveryMode=CLASSIC", fixture.token).statusCode())
+            for (mode in listOf("", "&deliveryMode=CLASSIC")) {
+                val outside = call("GET", "/api/cart/quote?addressId=${fixture.addressId}$mode", fixture.token)
+                assertEquals(400, outside.statusCode())
+                assertEquals("delivery_address_outside_zone", json.readTree(outside.body())["code"].asText())
+            }
             for ((longitude, fee) in listOf(0.0449 to 400, 0.0451 to 500)) {
                 addresses.findById(fixture.addressId).orElseThrow().also { it.longitude = longitude; addresses.save(it) }
                 assertEquals(fee, reviewed()["deliveryFeeCfa"].asInt())

@@ -115,21 +115,30 @@ internal object ApiSecurityHeaders {
     const val PAYMENT_NONCE_ATTRIBUTE = "sequo.payment.cspNonce"
     private const val DEFAULT_CSP = "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'"
     private const val RELAY_CSP = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
+    private const val DELIVERY_REQUEST_CSP = "$DEFAULT_CSP; script-src 'self'; style-src 'self'; connect-src 'self'"
     private const val RESTRICTED_FEATURES = "camera=(), microphone=(), geolocation=(), usb=()"
+    private const val DELIVERY_REQUEST_FEATURES = "camera=(), microphone=(), geolocation=(self), usb=(), payment=()"
     private val random = SecureRandom()
 
     fun write(request: HttpServletRequest, response: HttpServletResponse) {
         val path = request.responsePath()
         val paymentPage = path == "/payments/kkiapay"
+        val deliveryRequestPage = path == "/delivery-request.html"
         response.setHeader("X-Content-Type-Options", "nosniff")
         response.setHeader("X-Frame-Options", "DENY")
-        response.setHeader("Referrer-Policy", if (paymentPage) "no-referrer" else "strict-origin-when-cross-origin")
+        response.setHeader("Referrer-Policy", if (paymentPage || deliveryRequestPage) "no-referrer" else "strict-origin-when-cross-origin")
         // Leave the browser's default payment policy in place for the embedded KKiaPay widget.
-        response.setHeader("Permissions-Policy", if (paymentPage) RESTRICTED_FEATURES else "$RESTRICTED_FEATURES, payment=()")
+        val permissions = when {
+            deliveryRequestPage -> DELIVERY_REQUEST_FEATURES
+            paymentPage -> RESTRICTED_FEATURES
+            else -> "$RESTRICTED_FEATURES, payment=()"
+        }
+        response.setHeader("Permissions-Policy", permissions)
         if (request.isSecure) response.setHeader("Strict-Transport-Security", "max-age=31536000")
         val csp = when (path) {
             "/relay-operator.html" -> RELAY_CSP
             "/payments/kkiapay" -> paymentCsp(request)
+            "/delivery-request.html" -> DELIVERY_REQUEST_CSP
             else -> DEFAULT_CSP
         }
         response.setHeader("Content-Security-Policy", csp)

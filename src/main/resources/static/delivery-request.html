@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex, nofollow">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+    <meta name="theme-color" content="#f6f5ee">
+    <title>Livraison Sequo</title>
+    <link rel="stylesheet" href="/delivery-request.css">
+    <script src="/delivery-request.js" type="module"></script>
+</head>
+<body>
+<main class="page">
+    <header class="top">
+        <span class="brand">Sequo</span>
+        <button id="language" class="language" type="button" lang="en" hidden>English</button>
+    </header>
+
+    <section class="card" aria-labelledby="title">
+        <h1 id="title" data-copy="title">Où souhaitez-vous être livré&nbsp;?</h1>
+        <p id="status" class="status" role="status">Ouverture de la demande…</p>
+        <noscript><p>Activez JavaScript, puis rouvrez le lien de livraison pour répondre.</p></noscript>
+
+        <form id="delivery-form" method="post" autocomplete="off" hidden>
+            <p data-copy="intro">Confirmez votre point de livraison et le numéro où le coursier pourra vous joindre.</p>
+
+            <fieldset>
+                <legend data-copy="contact">Votre contact</legend>
+                <label for="recipient" data-copy="recipient">Votre nom</label>
+                <input id="recipient" type="text" maxlength="120" required>
+                <label for="phone" data-copy="phone">Téléphone pour la livraison</label>
+                <input id="phone" type="tel" maxlength="32" placeholder="+228 …" required>
+            </fieldset>
+
+            <fieldset>
+                <legend data-copy="location">Le point de rendez-vous</legend>
+                <button id="locate" class="secondary" type="button" data-copy="locate">Utiliser ma position actuelle</button>
+                <p id="location-status" class="status" role="status" hidden></p>
+                <label for="pin" data-copy="pin">Lien du repère ou coordonnées</label>
+                <input id="pin" type="text" maxlength="2000" placeholder="6.178, 1.237" aria-describedby="pin-hint" autocapitalize="none" spellcheck="false" required>
+                <p id="pin-hint" class="hint" data-copy="pinHint">Pour un autre lieu, placez un repère dans votre appli de cartes, puis collez ses coordonnées ou son lien complet ici.</p>
+
+                <div class="address-fields">
+                    <div>
+                        <label for="city" data-copy="city">Ville</label>
+                        <input id="city" type="text" maxlength="80" value="Lomé" required>
+                    </div>
+                    <div>
+                        <label for="area" data-copy="area">Quartier</label>
+                        <input id="area" type="text" maxlength="100" placeholder="Tokoin" required>
+                    </div>
+                </div>
+                <label for="landmark" data-copy="landmark">Repère à proximité</label>
+                <input id="landmark" type="text" maxlength="180" required>
+                <label for="directions" data-copy="directions">Indications pour le coursier (facultatif)</label>
+                <textarea id="directions" rows="3" maxlength="500" placeholder="Après le bâtiment vide, tournez à gauche. Le portail est bleu."></textarea>
+            </fieldset>
+
+            <p class="hint" data-copy="privacy">Votre position et votre numéro serviront à cette livraison. Sequo communiquera ces informations au coursier chargé de la livraison. La personne qui a envoyé la demande pourra voir votre réponse.</p>
+            <div class="actions">
+                <button id="accept" class="primary" type="submit" data-copy="accept">Confirmer le point de livraison</button>
+                <button id="decline" class="text-button" type="button" data-copy="decline">Refuser la demande</button>
+            </div>
+        </form>
+        <button id="retry" class="secondary" type="button" data-copy="retry" hidden>Réessayer</button>
+    </section>
+</main>
+</body>
+</html>

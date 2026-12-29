@@ -15,6 +15,8 @@ internal fun requiresExpressDelivery(category: String?, subcategory: String?): B
     else -> false
 }
 
+internal class DeliveryAddressOutsideZone : IllegalArgumentException("This address is outside the delivery area.")
+
 internal class DeliveryOptionUnavailable :
     IllegalArgumentException("Delivery option is unavailable. Review a new quote.")
 
@@ -42,12 +44,21 @@ class DeliveryOptionsService(private val environment: Environment, private val b
     internal fun testExpressPilotEnabled(): Boolean =
         environment.getProperty("$TestExpressPilot.enabled", Boolean::class.java, false) == true
 
-    fun offers(distanceKm: Double, deliveryFeeCfa: Int, testExpressCart: Boolean = false): List<DeliveryModeOffer> {
+    fun offers(
+        distanceKm: Double,
+        deliveryFeeCfa: Int,
+        testExpressCart: Boolean = false,
+        requireHomeCoverage: Boolean = false,
+    ): List<DeliveryModeOffer> {
         val pilot = testExpressCart && testExpressPilotEnabled()
         val coverageKey = if (pilot) TestExpressPilot else "sequo.delivery"
         val zone = environment.getProperty("$coverageKey.zone-id").orEmpty().trim()
         val limit = environment.getProperty("$coverageKey.max-distance-km")?.toDoubleOrNull()
-        if (zone.isBlank() || limit == null || !limit.isFinite() || limit <= 0 || distanceKm > limit) return emptyList()
+        if (zone.isBlank() || limit == null || !limit.isFinite() || limit <= 0) return emptyList()
+        if (distanceKm > limit) {
+            if (requireHomeCoverage) throw DeliveryAddressOutsideZone()
+            return emptyList()
+        }
         val choices = if (pilot) listOf(DeliveryModeChoice.EXPRESS) else DeliveryModeChoice.entries
         return choices.mapNotNull { choice ->
             val key = if (pilot) TestExpressPilot else "sequo.delivery.modes.${choice.name.lowercase()}"
