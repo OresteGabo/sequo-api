@@ -473,6 +473,20 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     @Transactional(readOnly = true) fun application(id: String) = detailedDto(applications.findById(id).orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND) })
     @Transactional(readOnly = true) fun operation(retry: String) = operations.findByIdempotencyKey("staff:" + key(retry))?.let(::dto)
 
+    @Transactional(readOnly = true)
+    fun findRiderVerification(input: RiderVerificationLookupRequest): RiderVerificationLookup? {
+        val reference = ApiInputPolicy.requiredShortText(input.visitReference.orEmpty(), "visitReference", 17).uppercase(Locale.ROOT)
+        requireApiInput(RiderVerificationReferenceFormat.matches(reference)) { "Enter the visit reference shown by the applicant." }
+        val visit = riderVerificationVisits.findByReferenceAndCancelledAtIsNullAndVerifiedAtIsNull(reference) ?: return null
+        val application = applications.findById(visit.applicationId).orElse(null) ?: return null
+        if (application.kind != PartnerKind.RIDER || application.state != PartnerApplicationState.PENDING ||
+            application.applicantUserId == null || riderVerificationSites.currentSite(visit.site) == null
+        ) return null
+        val initial = riderReview.findRequest(application.id, visit.reviewRequestId) ?: return null
+        if (initial.requiredPhotoKinds.isEmpty() || initial.respondedAt != null) return null
+        return RiderVerificationLookup(application.id)
+    }
+
     @Transactional
     fun requestRiderInformation(actorId: String, id: String, input: RiderInformationRequest): PartnerApplicationDto {
         val reviewer = actor(actorId)
@@ -758,6 +772,13 @@ class PartnerOnboardingController(
     }
 
     @GetMapping("/api/admin/web/partner-applications/{id}") fun detail(a: Authentication?, @PathVariable id: String) = staff(a) { service.application(id) }
+    @PostMapping("/api/admin/web/partner-applications/verification-lookup")
+    fun findRiderVerification(a: Authentication?, @RequestBody request: RiderVerificationLookupRequest): ResponseEntity<Any> {
+        staffDenial(a)?.let { return ResponseEntity.status(it).cacheControl(CacheControl.noStore()).build() }
+        return service.findRiderVerification(request)?.let(::ok)
+            ?: ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build()
+    }
+
     @PostMapping("/api/admin/web/partner-applications/{id}/request-information")
     fun requestRiderInformation(a: Authentication?, @PathVariable id: String, @RequestBody request: RiderInformationRequest) =
         staff(a) { service.requestRiderInformation(a!!.name, id, request) }

@@ -133,6 +133,53 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
     }
 
     @Test
+    fun kycQueueUsesScopedPagingAndCountsWithoutPublishingPrivateEvidence() {
+        val path = "admin/web/kyc-verification"
+        val manager = user(RoleCode.STAFF_MANAGER)
+        assertTrue(call(path).statusCode() in setOf(401, 403))
+        assertEquals(403, call(path, user(RoleCode.ADMIN)).statusCode())
+        val before = tree(call(path, manager))["counts"]
+        val marker = "Kyc${UUID.randomUUID().toString().take(8)}"
+        fun application(kind: PartnerKind, state: PartnerApplicationState) = PartnerApplicationRecord(
+            kind = kind,
+            state = state,
+            submittedJson = json.writeValueAsString(PartnerDetails(
+                displayName = "$marker Àfi", email = "hidden@fixture.invalid", phoneNumber = "+22890120234",
+                businessName = "Synthetic shop",
+            )),
+        )
+        val seeded = applications.saveAllAndFlush(listOf(
+            application(PartnerKind.VENDOR, PartnerApplicationState.PENDING),
+            application(PartnerKind.HUB, PartnerApplicationState.PENDING),
+            application(PartnerKind.RIDER, PartnerApplicationState.APPROVED),
+        ))
+        try {
+            val response = call("$path?state=PENDING&search=$marker%20afi&limit=1", manager)
+            assertEquals(200, response.statusCode(), response.body())
+            assertEquals("no-store", response.headers().firstValue("cache-control").orElse(null))
+            val snapshot = tree(response)
+            assertEquals(2, snapshot["total"].asInt())
+            assertEquals(1, snapshot["applications"].size())
+            assertEquals(before["pending"].asLong() + 2, snapshot["counts"]["pending"].asLong())
+            assertEquals(before["approvedToday"].asLong() + 1, snapshot["counts"]["approvedToday"].asLong())
+            val first = snapshot["applications"].single()
+            val second = tree(call("$path?state=PENDING&search=$marker&limit=1&page=1", manager))["applications"].single()
+            assertNotEquals(first["id"], second["id"])
+            assertEquals("APPLICATION_ONLY", first["mode"].asText())
+            assertEquals("READY_FOR_REVIEW", first["stage"].asText())
+            assertEquals("+22890120234", first["phoneNumber"].asText())
+            assertFalse(response.body().contains("hidden@fixture.invalid"))
+            assertFalse(first.has("reviewRequests"))
+            val result = tree(call("$path?kind=VENDOR&state=PENDING&mode=APPLICATION_ONLY&search=90%2012%2002%2034", manager))
+            assertEquals(seeded.first().id, result["applications"].single()["id"].asText())
+            assertTrue(tree(call("$path?siteId=fixture-desk&search=$marker", manager))["applications"].isEmpty)
+            assertEquals(400, call("$path?limit=101", manager).statusCode())
+        } finally {
+            applications.deleteAllByIdInBatch(seeded.map { it.id })
+        }
+    }
+
+    @Test
     fun signedRiderApplicationIsPrivateAndConcurrentSubmissionsResumeOneRecord() {
         val applicant = user(RoleCode.CUSTOMER)
         val outsider = user(RoleCode.CUSTOMER)
@@ -233,6 +280,24 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         val visit = status["verification"]["visit"]
         val reference = visit["reference"].asText()
         assertTrue(reference.matches(Regex("RV(-[0-9A-HJKMNP-TV-Z]{4}){3}")))
+        val lookupPath = "admin/web/partner-applications/verification-lookup"
+        val lookupBody = mapOf("visitReference" to reference.lowercase())
+        assertTrue(call(lookupPath, method = "POST", body = lookupBody).statusCode() in setOf(401, 403))
+        assertEquals(403, call(lookupPath, operator, "POST", lookupBody).statusCode())
+        assertEquals(400, call(lookupPath, reviewer, "POST", mapOf("visitReference" to "https://fixture.invalid")).statusCode())
+        val lookup = call(lookupPath, reviewer, "POST", lookupBody)
+        assertEquals(200, lookup.statusCode(), lookup.body())
+        assertEquals("no-store", lookup.headers().firstValue("cache-control").orElse(null))
+        assertEquals(json.valueToTree(mapOf("applicationId" to id)), tree(lookup))
+        val queuePath = "admin/web/kyc-verification?state=PENDING&mode=IN_PERSON&siteId=fixture-desk&search=$id"
+        val queued = call(queuePath, reviewer)
+        assertEquals(200, queued.statusCode(), queued.body())
+        val queueEntry = tree(queued)["applications"].single()
+        assertEquals(id, queueEntry["id"].asText())
+        assertEquals("AWAITING_VISIT", queueEntry["stage"].asText())
+        assertEquals("fixture-desk", queueEntry["site"]["id"].asText())
+        assertTrue(queueEntry["site"]["available"].asBoolean())
+        assertFalse(queued.body().contains(reference))
         val rows = visit["qrRows"].map { it.asText() }
         val qrMatrix = BitMatrix(rows.size)
         rows.forEachIndexed { y, row -> row.forEachIndexed { x, module -> if (module == '1') qrMatrix.set(x, y) } }
@@ -251,6 +316,9 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         val switched = tree(call(selectPath, applicant, "POST", switch))
         assertEquals("IN_APP", switched["verification"]["method"].asText())
         assertFalse(switched["verification"].hasNonNull("visit"))
+        assertEquals(404, call(lookupPath, reviewer, "POST", lookupBody).statusCode())
+        val inApp = tree(call("admin/web/kyc-verification?mode=IN_APP&search=$id", reviewer))["applications"].single()
+        assertEquals("AWAITING_DOCUMENTS", inApp["stage"].asText())
         assertEquals(switched, tree(call(selectPath, applicant, "POST", switch)))
         val next = tree(call(selectPath, applicant, "POST", select + mapOf(
             "idempotencyKey" to UUID.randomUUID().toString(), "expectedApplicationUpdatedAt" to switched["updatedAt"].asText(),
@@ -272,6 +340,8 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         val recorded = call(staffPath, reviewer, "POST", checked + ("visitReference" to newReference.lowercase()))
         assertEquals(200, recorded.statusCode(), recorded.body())
         val recordedDetail = tree(recorded)
+        assertEquals(404, call(lookupPath, reviewer, "POST", mapOf("visitReference" to newReference)).statusCode())
+        assertEquals("VERIFIED_IN_PERSON", tree(call(queuePath, reviewer))["applications"].single()["stage"].asText())
         assertEquals(newReference, recordedDetail["verification"]["visit"]["reference"].asText())
         assertEquals(recordedDetail, tree(call(staffPath, reviewer, "POST", checked)))
         assertEquals(409, call(staffPath, reviewer, "POST", checked + ("visitReference" to reference)).statusCode())

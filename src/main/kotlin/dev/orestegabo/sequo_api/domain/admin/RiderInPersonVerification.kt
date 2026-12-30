@@ -38,6 +38,8 @@ data class RiderVerificationVisitDto(
 )
 
 data class RiderVerificationDto(val method: RiderVerificationMethod, val visit: RiderVerificationVisitDto? = null)
+data class RiderVerificationLookupRequest(val visitReference: String? = null)
+data class RiderVerificationLookup(val applicationId: String)
 
 @Component
 class RiderVerificationSites(@Value("\${sequo.rider.verification.sites-json:[]}") raw: String) {
@@ -144,9 +146,12 @@ class RiderVerificationVisitRecord(
     }
 }
 
-interface RiderVerificationVisitRepository : JpaRepository<RiderVerificationVisitRecord, String>
+interface RiderVerificationVisitRepository : JpaRepository<RiderVerificationVisitRecord, String> {
+    fun findByReferenceAndCancelledAtIsNullAndVerifiedAtIsNull(reference: String): RiderVerificationVisitRecord?
+}
 
 private const val VisitReferenceAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+internal val RiderVerificationReferenceFormat = Regex("RV(-[$VisitReferenceAlphabet]{4}){3}")
 private val visitReferenceRandom = SecureRandom()
 
 private fun newRiderVerificationReference(): String = buildString(17) {
