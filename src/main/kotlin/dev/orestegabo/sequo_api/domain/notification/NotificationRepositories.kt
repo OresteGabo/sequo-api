@@ -9,6 +9,12 @@ import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
 
+data class DeviceRegistrationActivity(
+    val platform: NotificationPlatform,
+    val appVersion: String?,
+    val lastRegisteredAt: Instant?,
+)
+
 interface DeviceFcmTokenRepository : JpaRepository<DeviceFcmToken, String> {
     fun findByFcmTokenHash(fcmTokenHash: String): DeviceFcmToken?
 
@@ -60,6 +66,21 @@ interface DeviceFcmTokenRepository : JpaRepository<DeviceFcmToken, String> {
         appFamily: NotificationAppFamily,
         status: DeviceFcmTokenStatus,
     ): List<DeviceFcmToken>
+
+    @Query("""
+        select new dev.orestegabo.sequo_api.domain.notification.DeviceRegistrationActivity(
+            token.platform, token.appVersion, token.lastSeenAt
+        )
+        from DeviceFcmToken token
+        where token.userId = :userId and token.appFamily = :appFamily and token.status = :status
+        order by token.lastSeenAt desc nulls last, token.createdAt desc, token.id asc
+    """)
+    fun findRegistrationActivity(
+        userId: String,
+        appFamily: NotificationAppFamily,
+        status: DeviceFcmTokenStatus,
+        pageable: Pageable,
+    ): List<DeviceRegistrationActivity>
 
     fun deleteByStatusInAndUpdatedAtBefore(statuses: Collection<DeviceFcmTokenStatus>, updatedAt: Instant): Int
 }
