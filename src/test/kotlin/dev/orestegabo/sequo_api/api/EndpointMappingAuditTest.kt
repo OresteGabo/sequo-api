@@ -22,14 +22,25 @@ class EndpointMappingAuditTest @Autowired constructor(
     private val security: Filter,
 ) {
     @Test
-    fun activeHttpMappingsHaveNoDuplicateMethodAndPathPairs() {
+    fun activeHttpMappingsHaveNoOverlappingMethodAndPathPairs() {
         val mappings = handlerMapping.handlerMethods.keys.flatMap { mapping ->
-            val methods = mapping.methodsCondition.methods.ifEmpty { setOf(RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE) }
-            methods.flatMap { method -> mapping.patternValues.filter { it != "/error" }.map { pattern -> "$method $pattern" } }
+            val methods = mapping.methodsCondition.methods.ifEmpty { HTTP_METHODS }
+            val consumes = mapping.consumesCondition.expressions.map { it.toString() }.toSet()
+            methods.flatMap { method ->
+                mapping.patternValues.filter { it != "/error" }.map { pattern -> "$method $pattern" to consumes }
+            }
         }
-        val duplicates = mappings.groupingBy { it }.eachCount().filterValues { it > 1 }
+        val overlapping = mappings.groupBy({ it.first }, { it.second })
+            .filterValues { it.size > 1 && !it.hasComplementaryConsumes() }
 
-        assertTrue(duplicates.isEmpty(), "Duplicate endpoint mappings: $duplicates")
+        assertTrue(overlapping.isEmpty(), "Overlapping endpoint mappings: $overlapping")
+    }
+
+    private fun List<Set<String>>.hasComplementaryConsumes(): Boolean {
+        if (size != 2) return false
+        val included = flatten().singleOrNull { !it.startsWith("!") } ?: return false
+        val excluded = "!$included"
+        return toSet() == setOf(setOf(included), setOf(excluded))
     }
 
     @Test

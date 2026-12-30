@@ -28,6 +28,8 @@ import dev.orestegabo.sequo_api.domain.party.CourierRecord
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
 import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordRepository
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.InetSocketAddress
 import java.net.http.HttpClient
@@ -40,6 +42,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import javax.imageio.ImageIO
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -58,6 +61,8 @@ import org.springframework.transaction.support.TransactionTemplate
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
     "server.address=127.0.0.1",
     "spring.datasource.url=jdbc:h2:mem:rider_availability_http;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=15000",
+    "spring.servlet.multipart.max-file-size=8MB",
+    "sequo.rider.operations-support-phone=+10000000000",
 ])
 class RiderAvailabilityHttpTest @Autowired constructor(
     private val users: UserRepository,
@@ -835,6 +840,90 @@ class RiderAvailabilityHttpTest @Autowired constructor(
     }
 
     @Test
+    fun riderIncidentPhotoIsScopedRecordedWithTheReportAndPrivatelyReadableByOperations() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val otherRider = token(user(RoleCode.COURIER).also { profile(it) })
+        val admin = token(user(RoleCode.ADMIN))
+        val support = token(user(RoleCode.SUPPORT_AGENT))
+        val mission = newPaidMission(packed = true)
+        val unrelatedMission = newPaidMission(packed = true)
+        val riderDetailPath = "$missionsPath/${mission.id}"
+        val adminDetailPath = "$operationsPath/${mission.id}"
+        val accepted = dispatchAndAccept(mission.id, admin, courier.id, rider)
+        val key = "rider-incident-photo-${mission.id}"
+        val report = mapOf(
+            "reasonCode" to "PICKUP_UNAVAILABLE",
+            "note" to "The fixture pickup entrance is locked.",
+            "expectedUpdatedAt" to accepted["updatedAt"].asText(),
+            "idempotencyKey" to key,
+        )
+        val jpeg = ByteArrayOutputStream().use {
+            assertTrue(ImageIO.write(BufferedImage(5, 5, BufferedImage.TYPE_INT_RGB), "jpeg", it))
+            it.toByteArray()
+        }
+        val metadata = "private-fixture-metadata".encodeToByteArray()
+        val jpegWithMetadata = jpeg.copyOfRange(0, 2) +
+            byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0, (metadata.size + 2).toByte()) + metadata +
+            jpeg.copyOfRange(2, jpeg.size)
+
+        assertEquals("+10000000000", read(call("GET", riderDetailPath, rider))["operationsSupportPhone"].asText())
+        assertFalse(read(call("GET", missionsPath, rider)).single { it["id"].asText() == mission.id }
+            .has("operationsSupportPhone"))
+        assertFalse(read(call("GET", adminDetailPath, admin)).has("operationsSupportPhone"))
+        assertRejected("courier_scope_mismatch", photoReport("$riderDetailPath/problem", otherRider, report, jpeg))
+        assertRejected("incident_route_changed", photoReport("$riderDetailPath/problem", rider,
+            report + ("expectedUpdatedAt" to "2026-01-01T00:00:00Z"), jpeg))
+        assertEquals(400, photoReport("$riderDetailPath/problem", rider, report, jpeg, evidenceSource = "GALLERY").statusCode())
+        assertEquals(400, photoReport("$riderDetailPath/problem", rider, report, "not a JPEG".encodeToByteArray()).statusCode())
+        assertEquals(400, photoReport("$riderDetailPath/problem", rider, report, ByteArray(1024 * 1024 + 1)).statusCode())
+        assertEquals(400, photoReport("$riderDetailPath/problem", rider, report, jpeg, copies = 2).statusCode())
+        assertEquals("ACCEPTED_BY_COURIER", read(call("GET", riderDetailPath, rider))["status"].asText())
+        assertEquals(404, call("GET", "$riderDetailPath/problem?idempotencyKey=$key", rider).statusCode())
+
+        val submitted = read(photoReport("$riderDetailPath/problem", rider, report, jpegWithMetadata))
+        assertEquals("PROBLEM_REPORTED", submitted["status"].asText())
+        assertTrue(submitted["incident"]["photoAttached"].asBoolean())
+        assertFalse(submitted["incident"].has("photoEvidence"))
+        val same = read(photoReport("$riderDetailPath/problem", rider, report, jpegWithMetadata))
+        assertEquals(submitted["updatedAt"], same["updatedAt"])
+        assertRejected("idempotency_key_conflict", photoReport("$riderDetailPath/problem", rider, report, jpeg))
+        assertRejected("idempotency_key_conflict", call("POST", "$riderDetailPath/problem", rider, report))
+
+        val receiptPath = "$riderDetailPath/problem?idempotencyKey=$key"
+        val receipt = read(call("GET", receiptPath, rider))
+        assertTrue(receipt["photoAttached"].asBoolean())
+        assertTrue(receipt["incident"]["photoAttached"].asBoolean())
+        assertFalse(receipt["incident"].has("photoEvidence"))
+        assertEquals(404, call("GET", receiptPath, otherRider).statusCode())
+        val evidence = read(call("GET", adminDetailPath, admin))["incident"]["photoEvidence"]
+        assertEquals("image/jpeg", evidence["contentType"].asText())
+        assertFalse(read(call("GET", adminDetailPath, support))["incident"].has("photoEvidence"))
+        val photoId = evidence["id"].asText()
+        val downloadPath = "$adminDetailPath/incident-photo/$photoId"
+        assertEquals(403, call("GET", downloadPath, rider).statusCode())
+        assertEquals(403, call("GET", downloadPath, support).statusCode())
+        assertEquals(404, call("GET", "$operationsPath/${unrelatedMission.id}/incident-photo/$photoId", admin).statusCode())
+        val download = client.send(request("GET", downloadPath, admin), HttpResponse.BodyHandlers.ofByteArray())
+        assertEquals(200, download.statusCode())
+        assertEquals("no-store", download.headers().firstValue("Cache-Control").orElse(""))
+        assertEquals("image/jpeg", download.headers().firstValue("Content-Type").orElse(""))
+        assertEquals(evidence["byteSize"].asInt(), download.body().size)
+        assertEquals(5, ImageIO.read(download.body().inputStream()).width)
+        assertFalse(download.body().decodeToString().contains(metadata.decodeToString()))
+
+        read(call("POST", "$adminDetailPath/resolve-problem", admin, mapOf(
+            "action" to "REQUEUE_FOR_DISPATCH",
+            "reason" to "Fixture pickup reviewed by operations.",
+        )))
+        assertEquals(404, call("GET", downloadPath, admin).statusCode())
+        val released = read(call("GET", receiptPath, rider))
+        assertTrue(released["assignmentReleased"].asBoolean())
+        assertTrue(released["photoAttached"].asBoolean())
+    }
+
+    @Test
     fun legacyReportedMerchantCustodyStillBlocksRiderReleaseBeforeProof() {
         val account = user(RoleCode.COURIER)
         val courier = profile(account)
@@ -1340,6 +1429,35 @@ class RiderAvailabilityHttpTest @Autowired constructor(
 
     private fun call(method: String, path: String, token: String? = null, body: Map<String, Any?>? = null): HttpResponse<String> =
         client.send(request(method, path, token, body), HttpResponse.BodyHandlers.ofString())
+
+    private fun photoReport(
+        path: String,
+        token: String,
+        report: Map<String, Any?>,
+        jpeg: ByteArray,
+        evidenceSource: String = "CAMERA_CAPTURE",
+        copies: Int = 1,
+    ): HttpResponse<String> {
+        val boundary = "sequo-incident-fixture-${UUID.randomUUID()}"
+        val parts = buildList {
+            add("--$boundary\r\nContent-Disposition: form-data; name=\"report\"\r\nContent-Type: application/json\r\n\r\n".encodeToByteArray())
+            add(json.writeValueAsBytes(report))
+            add("\r\n--$boundary\r\nContent-Disposition: form-data; name=\"evidenceSource\"\r\n\r\n$evidenceSource\r\n".encodeToByteArray())
+            repeat(copies) {
+                add("--$boundary\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"fixture.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".encodeToByteArray())
+                add(jpeg)
+                add("\r\n".encodeToByteArray())
+            }
+            add("--$boundary--\r\n".encodeToByteArray())
+        }
+        val request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
+            .timeout(Duration.ofSeconds(15))
+            .header("Authorization", "Bearer $token")
+            .header("Content-Type", "multipart/form-data; boundary=$boundary")
+            .POST(HttpRequest.BodyPublishers.ofByteArrays(parts))
+            .build()
+        return client.send(request, HttpResponse.BodyHandlers.ofString())
+    }
 
     private fun request(method: String, path: String, token: String?, body: Map<String, Any?>? = null): HttpRequest {
         val builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).timeout(Duration.ofSeconds(15))

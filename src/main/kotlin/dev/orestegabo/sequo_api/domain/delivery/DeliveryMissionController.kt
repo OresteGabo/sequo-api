@@ -11,6 +11,9 @@ import dev.orestegabo.sequo_api.domain.order.OrderDeliveryLifecycleService
 import java.time.Duration
 import java.time.Instant
 import org.springframework.http.CacheControl
+import org.springframework.http.ContentDisposition
+import org.springframework.http.HttpHeaders
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.security.core.Authentication
@@ -22,7 +25,9 @@ import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
+import org.springframework.web.bind.annotation.RequestPart
 import org.springframework.web.bind.annotation.RestController
+import org.springframework.web.multipart.MultipartFile
 
 @RestController
 @RequestMapping("/api/delivery/missions")
@@ -166,13 +171,33 @@ class DeliveryMissionController(
     ): ResponseEntity<Any> = missionReadRequired(authentication, userId) {
         val actor = requireNotNull(authentication)
         val adminRead = actor.hasAnyRole(RoleGroups.AdminReaders)
-        val mission = (if (adminRead) service.adminDetail(missionId) else service.get(missionId))
+        val mission = (
+            if (adminRead) service.adminDetail(missionId, includeIncidentPhotoEvidence = actor.hasAnyRole(RoleGroups.AdminOnly))
+            else service.get(missionId)
+        )
             ?: return@missionReadRequired ResponseEntity.notFound().build()
         if (!canReadMission(actor, userId ?: actor.name, mission)) {
             return@missionReadRequired ResponseEntity.status(403).build()
         }
         val visible = if (adminRead) mission else service.riderReadSnapshot(mission, summary = false)
         ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(visible)
+    }
+
+    @GetMapping("/{missionId}/incident-photo/{photoId}")
+    fun incidentPhoto(
+        authentication: Authentication?,
+        @PathVariable missionId: String,
+        @PathVariable photoId: String,
+    ): ResponseEntity<Any> = adminOnly(authentication) {
+        val photo = service.adminIncidentPhoto(missionId, photoId)
+            ?: return@adminOnly ResponseEntity.notFound().build()
+        ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .contentType(MediaType.IMAGE_JPEG)
+            .contentLength(photo.byteSize.toLong())
+            .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename("incident-photo.jpg").build().toString())
+            .header("X-Content-Type-Options", "nosniff")
+            .body(photo.bytes as Any)
     }
 
     @PostMapping("/{missionId}/assign")
@@ -616,7 +641,7 @@ class RiderMissionController(
         relayFulfillment.deposit(missionId, riderId, request.relayPointId, request.lockerCode, request.proofMetadata, request.idempotencyKey).toResponse()
     }
 
-    @PostMapping("/{missionId}/problem")
+    @PostMapping(value = ["/{missionId}/problem"], consumes = ["!multipart/form-data"])
     fun reportProblem(
         authentication: Authentication?,
         @AuthenticationPrincipal userId: String?,
@@ -624,6 +649,18 @@ class RiderMissionController(
         @RequestBody request: RiderDeliveryIncidentRequest,
     ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
         service.reportRiderProblem(missionId, riderId, request).toResponse()
+    }
+
+    @PostMapping(value = ["/{missionId}/problem"], consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun reportProblemWithPhoto(
+        authentication: Authentication?,
+        @AuthenticationPrincipal userId: String?,
+        @PathVariable missionId: String,
+        @RequestPart("report") request: RiderDeliveryIncidentRequest,
+        @RequestParam evidenceSource: String,
+        @RequestParam("photo") photos: List<MultipartFile>,
+    ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
+        service.reportRiderProblemWithPhoto(missionId, riderId, request, photos, evidenceSource).toResponse()
     }
 
     @GetMapping("/{missionId}/problem")

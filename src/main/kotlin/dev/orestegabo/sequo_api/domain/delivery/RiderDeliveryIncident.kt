@@ -1,5 +1,13 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
+import com.fasterxml.jackson.annotation.JsonInclude
+import jakarta.persistence.Column
+import jakarta.persistence.Entity
+import jakarta.persistence.Id
+import jakarta.persistence.Table
+import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Query
+import org.springframework.http.MediaType
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Instant
@@ -37,15 +45,34 @@ data class DeliveryIncidentSnapshot(
     val reasonCode: DeliveryIncidentReason? = null,
     val note: String? = null,
     val reportedAt: Instant? = null,
+    val photoAttached: Boolean = false,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val photoEvidence: DeliveryIncidentPhotoEvidence? = null,
 )
+
+data class DeliveryIncidentPhotoEvidence(val id: String, val byteSize: Int, val contentType: String = MediaType.IMAGE_JPEG_VALUE)
 
 data class RiderIncidentReceipt(
     val assignmentReleased: Boolean,
     val incident: DeliveryIncidentSnapshot? = null,
+    val photoAttached: Boolean = false,
 )
 
-internal fun RiderDeliveryIncidentRequest.problemFingerprint(reason: String): String {
-    val fields = listOf(expectedUpdatedAt?.toString().orEmpty(), reasonCode.orEmpty(), reason)
+@Entity
+@Table(name = "delivery_incident_photos")
+class DeliveryIncidentPhotoRecord(
+    @Id @Column(name = "report_id", updatable = false) val reportId: String,
+    @Column(name = "byte_size", nullable = false, updatable = false) val byteSize: Int,
+    @Column(name = "file_bytes", nullable = false, updatable = false, columnDefinition = "bytea") val bytes: ByteArray,
+)
+
+interface DeliveryIncidentPhotoRepository : JpaRepository<DeliveryIncidentPhotoRecord, String> {
+    @Query("select p.byteSize from DeliveryIncidentPhotoRecord p where p.reportId = :reportId")
+    fun findPhotoByteSize(reportId: String): Int?
+}
+
+internal fun RiderDeliveryIncidentRequest.problemFingerprint(reason: String, originalPhotoDigest: String? = null): String {
+    val fields = listOfNotNull(expectedUpdatedAt?.toString().orEmpty(), reasonCode.orEmpty(), reason, originalPhotoDigest)
     return MessageDigest.getInstance("SHA-256")
         .digest(fields.joinToString("\u0000").toByteArray(StandardCharsets.UTF_8))
         .toHexString()

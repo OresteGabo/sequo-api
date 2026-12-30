@@ -31,6 +31,9 @@ import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRepository
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryJourneyEventKind.*
 import dev.orestegabo.sequo_api.domain.deliveryrequest.isInTogo
+import dev.orestegabo.sequo_api.domain.media.RiderCameraPhoto
+import dev.orestegabo.sequo_api.domain.media.readRiderCameraPhoto
+import dev.orestegabo.sequo_api.domain.media.requireRiderCameraCapture
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
@@ -62,6 +65,7 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.web.multipart.MultipartFile
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -430,6 +434,8 @@ data class DeliveryMissionSnapshot(
     val offerServerTime: Instant? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val offerFareCfa: Int? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val operationsSupportPhone: String? = null,
 )
 
 data class RiderOfferMapSnapshot(
@@ -515,6 +521,7 @@ sealed class DeliveryMissionServiceResult {
 class DeliveryMissionService(
     private val repository: DeliveryMissionRepository,
     private val idempotencyKeys: DeliveryMissionIdempotencyKeyRepository,
+    private val incidentPhotos: DeliveryIncidentPhotoRepository,
     private val problemResolutions: DeliveryProblemResolutionRepository,
     private val courierAvailability: CourierAvailabilityService,
     private val workflow: DeliveryMissionWorkflow,
@@ -537,9 +544,11 @@ class DeliveryMissionService(
     private val merchantCancellations: MerchantCancellationRepository,
     private val references: PublicReferenceRegistry? = null,
     @Value("\${sequo.delivery.mission-expiry-scheduler.offer-timeout-minutes:20}") offerTimeoutMinutes: Long = 20,
+    @Value("\${sequo.rider.operations-support-phone:}") operationsSupportPhone: String = "",
 ) {
     private val objectMapper = ObjectMapper()
     private val transitionLogger = LoggerFactory.getLogger(DeliveryMissionService::class.java)
+    private val riderOperationsSupportPhone = operationsSupportPhone.trim().takeIf(Regex("^\\+[1-9][0-9]{7,14}$")::matches)
     private val riderOfferTimeout = Duration.ofMinutes(offerTimeoutMinutes.also {
         require(it in 1..Duration.ofDays(30).toMinutes()) { "Rider offer timeout must be between one minute and 30 days." }
     })
@@ -561,11 +570,24 @@ class DeliveryMissionService(
     }
 
     @Transactional(readOnly = true)
-    internal fun adminDetail(missionId: String): DeliveryMissionSnapshot? {
+    internal fun adminDetail(missionId: String, includeIncidentPhotoEvidence: Boolean = false): DeliveryMissionSnapshot? {
         require(missionId.isNotBlank()) { "missionId cannot be blank." }
         val mission = find(missionId) ?: return null
         val snapshot = missionSnapshot(mission)
-        return snapshot.copy(journey = deliveryJourney(mission, snapshot))
+        val incident = snapshot.incident?.let { activeIncident ->
+            if (!includeIncidentPhotoEvidence || !activeIncident.photoAttached) activeIncident
+            else activeIncident.copy(photoEvidence = activeRiderReport(mission)?.id?.let { id ->
+                incidentPhotos.findPhotoByteSize(id)?.let { DeliveryIncidentPhotoEvidence(id, it) }
+            })
+        }
+        return snapshot.copy(incident = incident, journey = deliveryJourney(mission, snapshot))
+    }
+
+    @Transactional(readOnly = true)
+    internal fun adminIncidentPhoto(missionId: String, photoId: String): DeliveryIncidentPhotoRecord? {
+        val mission = find(missionId)?.takeIf { it.status == DeliveryMissionRecordStatus.PROBLEM_REPORTED } ?: return null
+        if (activeRiderReport(mission)?.id != photoId) return null
+        return incidentPhotos.findById(photoId).orElse(null)
     }
 
     private fun deliveryJourney(mission: DeliveryMission, snapshot: DeliveryMissionSnapshot): DeliveryAdminJourney {
@@ -779,7 +801,12 @@ class DeliveryMissionService(
             offerExpiresAt = offerDeadline(mission.updatedAt),
             offerServerTime = offerServerTime,
             offerFareCfa = mission.courierFeeCfa.takeIf { assigned && mission.assignmentWorkforceType == DeliveryWorkforceType.Freelancer },
-        ) else scopedMission
+        ) else scopedMission.copy(
+            operationsSupportPhone = riderOperationsSupportPhone.takeIf {
+                assigned && includePickupContact &&
+                    (mission.status in riderReportableStatuses || mission.incident?.awaitingOperations == true)
+            },
+        )
         val order = orders.findById(mission.orderId).orElse(null) ?: return riderSnapshot
         val payload = pendingCheckouts.findById(order.checkoutId).orElse(null)?.requestPayload
         val destination = payload?.let { objectMapper.readPendingRequest(it).homeDestination }
@@ -1230,6 +1257,31 @@ class DeliveryMissionService(
         actorId: String,
         request: RiderDeliveryIncidentRequest,
         at: Instant = Instant.now(),
+    ): DeliveryMissionServiceResult = recordRiderProblem(missionId, actorId, request, at)
+
+    @Transactional
+    internal fun reportRiderProblemWithPhoto(
+        missionId: String,
+        actorId: String,
+        request: RiderDeliveryIncidentRequest,
+        photos: List<MultipartFile>,
+        evidenceSource: String,
+        at: Instant = Instant.now(),
+    ): DeliveryMissionServiceResult {
+        val photo = photos.singleOrNull()
+            ?: return rejected("invalid_incident_photo", "Attach one photo taken in Sequo Rider.")
+        return recordRiderProblem(missionId, actorId, request, at) {
+            requireRiderCameraCapture(evidenceSource)
+            readRiderCameraPhoto(photo)
+        }
+    }
+
+    private fun recordRiderProblem(
+        missionId: String,
+        actorId: String,
+        request: RiderDeliveryIncidentRequest,
+        at: Instant,
+        preparePhoto: (() -> RiderCameraPhoto)? = null,
     ): DeliveryMissionServiceResult {
         val key = request.idempotencyKey?.takeIf(String::isNotBlank)
         if (key != null && key.length > 128) {
@@ -1247,23 +1299,27 @@ class DeliveryMissionService(
         ) {
             return rejected("invalid_problem_reason", "A valid issue reason and concise note are required.")
         }
+        if (preparePhoto != null && (key == null || request.expectedUpdatedAt == null || reasonCode == null || note == null)) {
+            return rejected("invalid_incident_photo", "Refresh the mission and include a reason and note with the photo.")
+        }
 
         val mission = repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
         val courierId = courierIdForActor(actorId)
         if (courierId == null || !testBoundaryAllows(mission.orderId, courierId)) {
             return rejected("courier_scope_mismatch", "Only the assigned courier can report this issue.")
         }
-        val fingerprint = request.problemFingerprint(reason)
         key?.let(idempotencyKeys::findByIdempotencyKey)?.let { report ->
             if (report.actorUserId != actorId && mission.courierId != courierId) {
                 return rejected("courier_scope_mismatch", "Only the assigned courier can report this issue.")
             }
             if (report.missionId != missionId || report.actorUserId != actorId ||
-                report.eventType != DeliveryMissionEvent.ReportProblem ||
-                (report.requestFingerprint != null && report.requestFingerprint != fingerprint)
-            ) {
+                report.eventType != DeliveryMissionEvent.ReportProblem) {
                 return rejected("idempotency_key_conflict", "This retry differs from the recorded issue.")
             }
+            val retryFingerprint = request.problemFingerprint(reason, preparePhoto?.invoke()?.originalDigest)
+            if ((report.requestFingerprint != null && report.requestFingerprint != retryFingerprint) ||
+                (report.requestFingerprint == null && preparePhoto != null)
+            ) return rejected("idempotency_key_conflict", "This retry differs from the recorded issue.")
             if (mission.courierId != courierId) {
                 return rejected("incident_assignment_released", "Read the recorded issue outcome.")
             }
@@ -1278,22 +1334,27 @@ class DeliveryMissionService(
         if (mission.status !in riderReportableStatuses) {
             return rejected("invalid_mission_transition", "Only active pickup or delivery missions can report a field issue.")
         }
+        val photo = preparePhoto?.invoke()
         val holder = currentParcelHolder(mission, merchantPart(mission))
         val reportedAt = at.truncatedTo(java.time.temporal.ChronoUnit.MICROS)
         val result = transitionAuthorized(
             missionId, actorId, DeliveryMissionEvent.ReportProblem, null, false, false, false, reason, reportedAt,
         )
         if (result is DeliveryMissionServiceResult.Rejected) return result
-        idempotencyKeys.save(DeliveryMissionIdempotencyKey(
+        val report = idempotencyKeys.save(DeliveryMissionIdempotencyKey(
             idempotencyKey = key ?: "incident-${java.util.UUID.randomUUID()}",
             missionId = missionId,
             actorUserId = actorId,
             eventType = DeliveryMissionEvent.ReportProblem,
             createdAt = reportedAt,
-            requestFingerprint = fingerprint,
+            requestFingerprint = request.problemFingerprint(reason, photo?.originalDigest),
             reportHolder = holder,
             reportReasonCode = reasonCode,
         ))
+        if (photo != null) {
+            idempotencyKeys.flush()
+            incidentPhotos.save(DeliveryIncidentPhotoRecord(requireNotNull(report.id), photo.bytes.size, photo.bytes))
+        }
         return success(mission, "Delivery issue reported.")
     }
 
@@ -1320,7 +1381,7 @@ class DeliveryMissionService(
             .firstOrNull { it.resolvedAt.isAfter(report.createdAt) }
         val assignmentReleased = resolved != null && active?.holder != DeliveryParcelHolder.RIDER &&
             (resolved.action == DeliveryProblemResolutionAction.CANCEL_MISSION || resolved.replacementCourierId != courierId)
-        return RiderIncidentReceipt(assignmentReleased, active)
+        return RiderIncidentReceipt(assignmentReleased, active, report.id?.let(incidentPhotos::existsById) == true)
     }
 
     @Transactional
@@ -1910,6 +1971,7 @@ class DeliveryMissionService(
                 if (report?.reportReasonCode != null) it.substringAfter('\n', "").takeIf(String::isNotBlank) else it
             },
             reportedAt = report?.createdAt ?: mission.updatedAt.takeIf { mission.status == DeliveryMissionRecordStatus.PROBLEM_REPORTED },
+            photoAttached = report?.id?.let(incidentPhotos::existsById) == true,
         )
     }
 
