@@ -49,6 +49,7 @@ import dev.orestegabo.sequo_api.domain.relay.relayDepositParcelId
 import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordRepository
 import org.hibernate.exception.ConstraintViolationException
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.data.domain.PageRequest
@@ -306,7 +307,7 @@ interface DeliveryMissionRepository : JpaRepository<DeliveryMission, String> {
     @Query("""
         select m.id from DeliveryMission m
         where (m.status = :offered and m.updatedAt <= :offerCutoff)
-           or (m.status = :accepted and coalesce(m.acceptedAt, m.updatedAt) <= :pickupCutoff)
+           or (:includePickups = true and m.status = :accepted and coalesce(m.acceptedAt, m.updatedAt) <= :pickupCutoff)
         order by m.updatedAt asc, m.id asc
     """)
     fun findExpiryCandidateIds(
@@ -314,6 +315,7 @@ interface DeliveryMissionRepository : JpaRepository<DeliveryMission, String> {
         offerCutoff: Instant,
         accepted: DeliveryMissionRecordStatus,
         pickupCutoff: Instant,
+        includePickups: Boolean,
         page: Pageable,
     ): List<String>
 }
@@ -420,6 +422,14 @@ data class DeliveryMissionSnapshot(
     val journey: DeliveryAdminJourney? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val offerMap: RiderOfferMapSnapshot? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val offerOpenedAt: Instant? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val offerExpiresAt: Instant? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val offerServerTime: Instant? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val offerFareCfa: Int? = null,
 )
 
 data class RiderOfferMapSnapshot(
@@ -526,9 +536,13 @@ class DeliveryMissionService(
     private val deliveryPins: DeliveryPinService,
     private val merchantCancellations: MerchantCancellationRepository,
     private val references: PublicReferenceRegistry? = null,
+    @Value("\${sequo.delivery.mission-expiry-scheduler.offer-timeout-minutes:20}") offerTimeoutMinutes: Long = 20,
 ) {
     private val objectMapper = ObjectMapper()
     private val transitionLogger = LoggerFactory.getLogger(DeliveryMissionService::class.java)
+    private val riderOfferTimeout = Duration.ofMinutes(offerTimeoutMinutes.also {
+        require(it in 1..Duration.ofDays(30).toMinutes()) { "Rider offer timeout must be between one minute and 30 days." }
+    })
 
     @Transactional(readOnly = true)
     fun courierIdForActor(userId: String): String? =
@@ -711,10 +725,12 @@ class DeliveryMissionService(
                 .filter { eligibility.matchesOpenOffer(courier, it.deliveryMode, it.subscriberPriority) }
                 .map(::missionSnapshot)
         } else emptyList()
+        val now = Instant.now()
         return (visibleAssigned + availableOffers)
             .filter { testBoundaryAllows(it.orderId, resolvedCourierId) }
+            .filter { it.status != DeliveryMissionRecordStatus.OFFERED_TO_COURIER || now.isBefore(offerDeadline(it.updatedAt)) }
             .sortedByDescending { it.updatedAt }
-            .map { riderRoute(it, actorId, includeRecipientDetails = !summary) }
+            .map { riderRoute(it, actorId, includeRecipientDetails = !summary, offerServerTime = now) }
     }
 
     @Transactional(readOnly = true)
@@ -748,14 +764,22 @@ class DeliveryMissionService(
         includeRecipientDetails: Boolean = true,
         includePickupContact: Boolean = false,
         includeOfferMap: Boolean = false,
+        offerServerTime: Instant = Instant.now(),
     ): DeliveryMissionSnapshot {
         val courierId = courierIdForActor(actorId)
         if(courierId != null && !testBoundaryAllows(mission.orderId,courierId)) throw org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN)
-        val riderSnapshot = riderReadSnapshot(mission, summary = !includeRecipientDetails)
+        val scopedMission = riderReadSnapshot(mission, summary = !includeRecipientDetails)
         val assigned = mission.courierId != null && mission.courierId == courierId
-        if (!assigned && !(mission.courierId == null && mission.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER)) {
-            return riderSnapshot
+        val isOffered = mission.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER
+        if (!assigned && !(mission.courierId == null && isOffered)) {
+            return scopedMission
         }
+        val riderSnapshot = if (isOffered) scopedMission.copy(
+            offerOpenedAt = mission.updatedAt,
+            offerExpiresAt = offerDeadline(mission.updatedAt),
+            offerServerTime = offerServerTime,
+            offerFareCfa = mission.courierFeeCfa.takeIf { assigned && mission.assignmentWorkforceType == DeliveryWorkforceType.Freelancer },
+        ) else scopedMission
         val order = orders.findById(mission.orderId).orElse(null) ?: return riderSnapshot
         val payload = pendingCheckouts.findById(order.checkoutId).orElse(null)?.requestPayload
         val destination = payload?.let { objectMapper.readPendingRequest(it).homeDestination }
@@ -1028,7 +1052,13 @@ class DeliveryMissionService(
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    fun acceptForCourier(missionId: String, courierId: String, at: Instant = Instant.now(), allowOpenOffer: Boolean = true): DeliveryMissionServiceResult {
+    fun acceptForCourier(
+        missionId: String,
+        courierId: String,
+        at: Instant? = null,
+        allowOpenOffer: Boolean = true,
+        expectedOfferAttempt: Long? = null,
+    ): DeliveryMissionServiceResult {
         if (courierId.isBlank()) return rejected("missing_courier", "Courier id is required.")
         val mission = repository.lockForAction(missionId) ?: return rejected("mission_not_found", "Delivery mission was not found.")
         // Load the current workforce and vehicle under the same row lock as operations edits and dispatch.
@@ -1037,20 +1067,27 @@ class DeliveryMissionService(
             ?: return rejected("courier_scope_mismatch", "Courier account is unavailable.")
         if(!testBoundaryAllows(mission.orderId,resolvedCourierId)) return rejected("test_order_rider_boundary", "This rider cannot accept that order type.")
         if (mission.courierId == resolvedCourierId && mission.acceptedAt != null) {
+            if (expectedOfferAttempt != null && mission.offerAttempt != expectedOfferAttempt) return offerUnavailable()
             return success(mission, "Courier acceptance was already recorded.")
         }
         if (mission.status != DeliveryMissionRecordStatus.OFFERED_TO_COURIER) {
+            if (expectedOfferAttempt != null) return offerUnavailable()
             return rejected("invalid_mission_transition", "Only offered missions can be accepted by a rider.")
         }
         if (mission.courierId != resolvedCourierId && (mission.courierId != null || !allowOpenOffer)) {
             return rejected("courier_scope_mismatch", "Only the assigned courier can accept this mission.")
+        }
+        if (expectedOfferAttempt != null && mission.offerAttempt != expectedOfferAttempt) return offerUnavailable()
+        val evaluatedAt = at ?: Instant.now()
+        if (!evaluatedAt.isBefore(offerDeadline(mission.updatedAt))) {
+            return rejected("offer_expired", "The response window for this offer has ended.")
         }
         if (offerDeclines.existsByMissionIdAndOfferAttemptAndCourierId(missionId, mission.offerAttempt, resolvedCourierId)) {
             return rejected("offer_declined", "You already declined this offer.")
         }
         val courier = linkedCourier
             ?: return rejected("courier_unavailable", "An active linked courier account is required for a new assignment.")
-        eligibility.rejection(courier, missionId, at)?.let { return it }
+        eligibility.rejection(courier, missionId, evaluatedAt)?.let { return it }
         if (mission.courierId == null && !eligibility.matchesOpenOffer(courier, mission.deliveryMode, mission.subscriberPriority)) {
             return rejected("courier_fleet_mismatch", "This courier is not eligible for this delivery mode.")
         }
@@ -1066,7 +1103,7 @@ class DeliveryMissionService(
 
         if (mission.courierId == null) refreshWorkforce(mission, resolvedCourierId, "Rider accepted an open offer.")
         // Timestamp columns retain microseconds. The acknowledgement and a retry must return the same instant.
-        val acceptedAt = at.truncatedTo(ChronoUnit.MICROS)
+        val acceptedAt = evaluatedAt.truncatedTo(ChronoUnit.MICROS)
         mission.courierId = resolvedCourierId
         mission.assignedAt = mission.assignedAt ?: acceptedAt
         mission.status = result.nextStatus.toRecordStatus()
@@ -1076,7 +1113,7 @@ class DeliveryMissionService(
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    fun declineForCourier(missionId: String, actorId: String, offerAttempt: Long, at: Instant = Instant.now()): Boolean {
+    fun declineForCourier(missionId: String, actorId: String, offerAttempt: Long, at: Instant? = null): Boolean {
         if (offerAttempt <= 0 || actorId.isBlank()) return false
         val mission = repository.lockForAction(missionId) ?: return false
         val linkedCourier = couriers.lockByUserId(actorId)
@@ -1084,6 +1121,8 @@ class DeliveryMissionService(
         if (!testBoundaryAllows(mission.orderId, courierId)) return false
         if (offerDeclines.existsByMissionIdAndOfferAttemptAndCourierId(missionId, offerAttempt, courierId)) return true
         if (mission.status != DeliveryMissionRecordStatus.OFFERED_TO_COURIER || mission.offerAttempt != offerAttempt) return false
+        val evaluatedAt = at ?: Instant.now()
+        if (!evaluatedAt.isBefore(offerDeadline(mission.updatedAt))) return false
         if (mission.acceptedAt != null || mission.pickupAt != null || mission.relayDepositedAt != null || mission.deliveredAt != null) {
             return false
         }
@@ -1091,19 +1130,23 @@ class DeliveryMissionService(
         val targetedCourier = mission.courierId
         if (targetedCourier == null) {
             val courier = linkedCourier ?: return false
-            if (eligibility.rejection(courier, missionId, at) != null ||
+            if (eligibility.rejection(courier, missionId, evaluatedAt) != null ||
                 !eligibility.matchesOpenOffer(courier, mission.deliveryMode, mission.subscriberPriority)
             ) return false
         } else if (targetedCourier != courierId) {
             return false
         }
 
-        offerDeclines.save(DeliveryOfferDecline(missionId = missionId, offerAttempt = offerAttempt, courierId = courierId, declinedAt = at))
+        offerDeclines.save(DeliveryOfferDecline(missionId = missionId, offerAttempt = offerAttempt, courierId = courierId, declinedAt = evaluatedAt))
         if (targetedCourier != null) {
-            requeueForDispatch(mission, null, at)
+            requeueForDispatch(mission, null, evaluatedAt)
         }
         return true
     }
+
+    private fun offerDeadline(openedAt: Instant): Instant = openedAt.plus(riderOfferTimeout)
+
+    private fun offerUnavailable() = rejected("offer_unavailable", "This offer is no longer available.")
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun releaseForRider(
@@ -1140,22 +1183,28 @@ class DeliveryMissionService(
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun expireStaleMissions(
         evaluatedAt: Instant = Instant.now(),
-        offerTimeout: Duration = Duration.ofMinutes(20),
+        offerTimeout: Duration? = null,
         pickupTimeout: Duration = Duration.ofMinutes(45),
         limit: Int = 100,
+        includePickups: Boolean = true,
+        releaseExpiredOfferAssignment: Boolean = false,
     ): List<DeliveryMissionSnapshot> {
-        require(!offerTimeout.isZero && !offerTimeout.isNegative) { "Offer timeout must be positive." }
+        val effectiveOfferTimeout = offerTimeout ?: riderOfferTimeout
+        require(!effectiveOfferTimeout.isZero && !effectiveOfferTimeout.isNegative) { "Offer timeout must be positive." }
         require(!pickupTimeout.isZero && !pickupTimeout.isNegative) { "Pickup timeout must be positive." }
         require(limit in 1..200) { "Expiry scan limit must be between 1 and 200." }
 
         return repository.findExpiryCandidateIds(
             offered = DeliveryMissionRecordStatus.OFFERED_TO_COURIER,
-            offerCutoff = evaluatedAt.minus(offerTimeout),
+            offerCutoff = evaluatedAt.minus(effectiveOfferTimeout),
             accepted = DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER,
             pickupCutoff = evaluatedAt.minus(pickupTimeout),
+            includePickups = includePickups,
             page = PageRequest.of(0, limit),
         ).mapNotNull { id ->
-            repository.lockForAction(id)?.expireIfStale(evaluatedAt, offerTimeout, pickupTimeout)
+            repository.lockForAction(id)?.takeIf {
+                includePickups || it.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER
+            }?.expireIfStale(evaluatedAt, effectiveOfferTimeout, pickupTimeout, releaseExpiredOfferAssignment)
         }
     }
 
@@ -1930,6 +1979,7 @@ class DeliveryMissionService(
         evaluatedAt: Instant,
         offerTimeout: Duration,
         pickupTimeout: Duration,
+        releaseExpiredOfferAssignment: Boolean,
     ): DeliveryMissionSnapshot? {
         val (startedAt, timeout, reason) = when (status) {
             DeliveryMissionRecordStatus.OFFERED_TO_COURIER -> Triple(
@@ -1946,6 +1996,9 @@ class DeliveryMissionService(
         }
         if (evaluatedAt.isBefore(startedAt.plus(timeout))) return null
 
+        if (releaseExpiredOfferAssignment && status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER) {
+            requeueForDispatch(this, null, evaluatedAt)
+        }
         status = DeliveryMissionRecordStatus.PROBLEM_REPORTED
         problemMetadata = "auto_no_show at $evaluatedAt: $reason"
         updatedAt = evaluatedAt

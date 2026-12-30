@@ -440,6 +440,7 @@ class RiderMissionController(
     private val relayFulfillment: dev.orestegabo.sequo_api.domain.relay.RelayFulfillmentService,
     private val directProof: DirectDeliveryProofService,
 ) {
+    data class RiderAcceptRequest(val offerAttempt: Long? = null)
     data class RiderDeclineRequest(val offerAttempt: Long)
     data class RiderReleaseRequest(val reason: String? = null, val assignmentAttempt: Long? = null)
     data class RiderAvailabilityRequest(val availableForOffers: Boolean? = null)
@@ -502,8 +503,18 @@ class RiderMissionController(
         authentication: Authentication?,
         @AuthenticationPrincipal userId: String?,
         @PathVariable missionId: String,
+        @RequestBody(required = false) request: RiderAcceptRequest? = null,
     ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
-        service.acceptForCourier(missionId, riderId).toResponse()
+        val attempt = request?.offerAttempt
+        requireApiInput(attempt == null || attempt > 0) { "offerAttempt must be positive." }
+        when (val result = service.acceptForCourier(missionId, riderId, expectedOfferAttempt = attempt)) {
+            is DeliveryMissionServiceResult.Rejected -> {
+                if (result.code in setOf("offer_unavailable", "offer_expired")) {
+                    ResponseEntity.status(409).body(DeliveryMissionController.ErrorResponse(result.code, result.message))
+                } else result.toResponse()
+            }
+            is DeliveryMissionServiceResult.Success -> result.toResponse()
+        }
     }
 
     @PostMapping("/{missionId}/decline")

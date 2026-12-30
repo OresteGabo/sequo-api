@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpServer
 import dev.orestegabo.sequo_api.domain.auth.AppSource
 import dev.orestegabo.sequo_api.domain.auth.AuthService
 import dev.orestegabo.sequo_api.domain.auth.DeviceBinding
+import dev.orestegabo.sequo_api.domain.auth.InMemoryRateLimiter
 import dev.orestegabo.sequo_api.domain.auth.JwtService
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.User
@@ -39,6 +40,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -71,6 +73,7 @@ class RiderAvailabilityHttpTest @Autowired constructor(
     private val jdbc: JdbcTemplate,
     private val transactions: PlatformTransactionManager,
     private val pendingCheckouts: PendingPaymentCheckoutRepository,
+    private val rateLimiter: InMemoryRateLimiter,
     @Value("\${sequo.auth.jwt.secret}") signingSecret: String,
     @Value("\${sequo.auth.jwt.issuer:sequo-api}") issuer: String,
     @Value("\${sequo.auth.jwt.audience:sequo-mobile}") audience: String,
@@ -79,6 +82,9 @@ class RiderAvailabilityHttpTest @Autowired constructor(
     private val client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()
     private val json = ObjectMapper()
     private val expiredJwt = JwtService(signingSecret, -120_000, 60_000, issuer, audience)
+
+    @BeforeTest
+    fun clearSharedLoopbackRateBudget() = rateLimiter.resetForTests()
 
     @Test
     fun newlyEnrolledIndependentAndSalariedRidersReadOnlyTheirOwnStatus() {
@@ -570,6 +576,120 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         assertTrue(mission.id in missionIds(originalRider))
         val accepted = read(call("POST", "$missionsPath/${mission.id}/accept", originalRider))
         assertEquals(originalCourier.id, accepted["courierId"].asText())
+    }
+
+    @Test
+    fun riderDispatchTermsMatchTheCurrentAttemptAndTheAcceptedFare() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission(packed = true, courierFeeCfa = 2_400)
+        val dispatchPath = "$operationsPath/${mission.id}"
+        val riderPath = "$missionsPath/${mission.id}"
+        fun offer() {
+            read(call("POST", "$dispatchPath/assign", admin, mapOf("courierId" to courier.id)))
+            val result = read(call("POST", "$dispatchPath/offer", admin))
+            assertFalse(result.hasNonNull("offerExpiresAt"))
+            assertFalse(result.hasNonNull("offerFareCfa"))
+        }
+
+        offer()
+        val first = read(call("GET", riderPath, rider))
+        val summary = read(call("GET", "$missionsPath?summary=true", rider)).single { it["id"].asText() == mission.id }
+        val firstAttempt = first["offerAttempt"].asLong()
+        val opened = Instant.parse(first["offerOpenedAt"].asText())
+        val expires = Instant.parse(first["offerExpiresAt"].asText())
+        val serverTime = Instant.parse(first["offerServerTime"].asText())
+        assertEquals(first["updatedAt"].asText(), opened.toString())
+        assertEquals(Duration.ofMinutes(20), Duration.between(opened, expires))
+        assertTrue(serverTime >= opened && serverTime < expires)
+        assertEquals(first["offerExpiresAt"], summary["offerExpiresAt"])
+        assertEquals(2_400, first["offerFareCfa"].asInt())
+        assertEquals(first["offerFareCfa"], summary["offerFareCfa"])
+
+        assertEquals(204, decline(mission.id, rider, firstAttempt))
+        offer()
+        val currentAttempt = offerAttempt(mission.id, rider)
+        assertTrue(currentAttempt > firstAttempt)
+        val stale = call("POST", "$riderPath/accept", rider, mapOf("offerAttempt" to firstAttempt))
+        assertEquals(409, stale.statusCode())
+        assertEquals("offer_unavailable", json.readTree(stale.body())["code"].asText())
+        assertNull(delivery.get(mission.id)?.acceptedAt)
+
+        val courierBeforeChange = couriers.findById(courier.id).orElseThrow()
+        val staffingManager = token(user(RoleCode.STAFF_MANAGER))
+        val updatedWorkforce = call("PUT", "/api/admin/web/couriers/${courier.id}/workforce", staffingManager, mapOf(
+            "workforceType" to DeliveryWorkforceType.SequoSalaried.name,
+            "expectedUpdatedAt" to courierBeforeChange.updatedAt.toString(),
+            "reason" to "Fixture change to salary during an open offer",
+            "idempotencyKey" to "dispatch-workforce-${mission.id}",
+        ))
+        assertEquals(200, updatedWorkforce.statusCode(), updatedWorkforce.body())
+        val afterWorkforceChange = read(call("GET", riderPath, rider))
+        assertEquals(currentAttempt, afterWorkforceChange["offerAttempt"].asLong())
+        assertEquals(2_400, afterWorkforceChange["offerFareCfa"].asInt())
+
+        val currentBody = mapOf("offerAttempt" to currentAttempt)
+        val accepted = read(call("POST", "$riderPath/accept", rider, currentBody))
+        assertEquals(currentAttempt, accepted["assignmentAttempt"].asLong())
+        assertEquals(2_400, accepted["courierFeeCfa"].asInt())
+        assertEquals(DeliveryWorkforceType.Freelancer.name, accepted["assignmentWorkforceType"].asText())
+        assertFalse(accepted.hasNonNull("offerExpiresAt"))
+        assertFalse(accepted.hasNonNull("offerFareCfa"))
+        assertEquals(accepted, read(call("POST", "$riderPath/accept", rider, currentBody)))
+        assertEquals(409, call("POST", "$riderPath/accept", rider, mapOf("offerAttempt" to firstAttempt)).statusCode())
+    }
+
+    @Test
+    fun riderCannotAcceptAtDeadlineAndOfferSweepReleasesTheUnacceptedRiderOnly() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account, workforce = "SEQUO_SALARIED")
+        val rider = token(account)
+        val otherAccount = user(RoleCode.COURIER)
+        val otherCourier = profile(otherAccount)
+        val otherRider = token(otherAccount)
+        val admin = token(user(RoleCode.ADMIN))
+        val acceptedMission = newPaidMission()
+        dispatchAndAccept(acceptedMission.id, admin, otherCourier.id, otherRider)
+        val accepted = missions.findById(acceptedMission.id).orElseThrow()
+        accepted.acceptedAt = Instant.now().minus(Duration.ofHours(1))
+        missions.saveAndFlush(accepted)
+
+        val mission = newPaidMission(packed = true, courierFeeCfa = 2_400)
+        val dispatchPath = "$operationsPath/${mission.id}"
+        val riderPath = "$missionsPath/${mission.id}"
+        read(call("POST", "$dispatchPath/assign", admin, mapOf("courierId" to courier.id)))
+        read(call("POST", "$dispatchPath/offer", admin))
+        val offer = read(call("GET", riderPath, rider))
+        val attempt = offer["offerAttempt"].asLong()
+        val deadline = Instant.parse(offer["offerExpiresAt"].asText())
+        assertFalse(offer.hasNonNull("offerFareCfa"))
+        val atDeadline = delivery.acceptForCourier(mission.id, requireNotNull(account.id), at = deadline,
+            expectedOfferAttempt = attempt) as DeliveryMissionServiceResult.Rejected
+        assertEquals("offer_expired", atDeadline.code)
+        assertNull(delivery.get(mission.id)?.acceptedAt)
+
+        val stale = missions.findById(mission.id).orElseThrow()
+        stale.updatedAt = Instant.now().minus(Duration.ofMinutes(21))
+        missions.saveAndFlush(stale)
+        assertTrue(mission.id !in missionIds(rider))
+        for (body in listOf(null, mapOf("offerAttempt" to attempt))) {
+            val late = call("POST", "$riderPath/accept", rider, body)
+            assertEquals(409, late.statusCode())
+            assertEquals("offer_expired", json.readTree(late.body())["code"].asText())
+        }
+        assertEquals(409, decline(mission.id, rider, attempt))
+        val expired = delivery.expireStaleMissions(includePickups = false, releaseExpiredOfferAssignment = true)
+            .single { it.id == mission.id }
+        assertEquals(DeliveryMissionRecordStatus.PROBLEM_REPORTED, expired.status)
+        assertNull(expired.courierId)
+        assertStatus(rider)
+        assertEquals(DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER, delivery.get(acceptedMission.id)?.status)
+        val requeued = read(call("POST", "$dispatchPath/resolve-problem", admin, mapOf(
+            "action" to "REQUEUE_FOR_DISPATCH", "reason" to "Reoffer expired fixture",
+        )))
+        assertEquals("CREATED", requeued["status"].asText())
     }
 
     @Test
@@ -1109,7 +1229,7 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         )).statusCode())
     }
 
-    private fun newPaidMission(packed: Boolean = false): DeliveryMissionSnapshot {
+    private fun newPaidMission(packed: Boolean = false, courierFeeCfa: Int = 0): DeliveryMissionSnapshot {
         val customer = user(RoleCode.CUSTOMER)
         val orderId = "availability-${UUID.randomUUID()}"
         val at = Instant.now()
@@ -1133,6 +1253,7 @@ class RiderAvailabilityHttpTest @Autowired constructor(
             deliveryCode = orderId, orderId = orderId, merchantSubOrderId = parcelId,
             deliveryMode = DeliveryMissionRecordMode.STANDARD,
             destinationType = DeliveryMissionRecordDestination.CUSTOMER_ADDRESS,
+            courierFeeCfa = courierFeeCfa,
         ))
     }
 
@@ -1208,7 +1329,7 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         )
 
     private fun assertRejected(code: String, response: HttpResponse<String>) {
-        assertEquals(400, response.statusCode())
+        assertEquals(400, response.statusCode(), response.body())
         assertEquals(code, json.readTree(response.body())["code"].asText())
     }
 

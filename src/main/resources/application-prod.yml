@@ -130,3 +130,6 @@ sequo:
   delivery:
     automatic-dispatch:
       enabled: ${SEQUO_DELIVERY_AUTOMATIC_DISPATCH_ENABLED:true}
+    mission-expiry-scheduler:
+      enabled: true
+      pickup-expiry-enabled: false
