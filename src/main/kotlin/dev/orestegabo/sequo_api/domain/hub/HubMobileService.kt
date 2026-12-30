@@ -55,6 +55,7 @@ data class HubScanResolution(
     val parcelReference: String? = null,
     val returnReference: String? = null,
     val lockerReference: String? = null,
+    val storageFeeAssessed: Boolean = false,
 )
 
 data class HubSummarySnapshot(
@@ -607,8 +608,9 @@ class HubMobileService(
         parcel: RelayParcelRecord,
         code: RelayPickupCodeRecord,
         now: Instant,
-    ): HubScanResolution =
-        HubScanResolution(
+    ): HubScanResolution {
+        val assessment = storageFees.findByRelayParcelId(parcel.id)
+        return HubScanResolution(
             workflowType = HubWorkflowType.CUSTOMER_PICKUP,
             displayReference = publicReferences?.reference(PublicReferenceKind.PARCEL, parcel.id) ?: parcel.id,
             parcelId = parcel.id,
@@ -616,7 +618,7 @@ class HubMobileService(
             collectionBatchId = null,
             lockerId = parcel.lockerId,
             identityVerificationRequired = code.identityCheckRequired,
-            feeDueCfa = storageFees.findByRelayParcelId(parcel.id)?.totalFeeCfa ?: 0,
+            feeDueCfa = assessment?.totalFeeCfa ?: 0,
             blockingReason = when {
                 !parcel.status.awaitingPickup -> "parcel_not_releasable"
                 code.usedAt != null -> "credential_already_used"
@@ -627,7 +629,9 @@ class HubMobileService(
             parcelReference = publicReferences?.reference(PublicReferenceKind.PARCEL, parcel.id),
             returnReference = parcel.returnId?.let { publicReferences?.reference(PublicReferenceKind.RETURN, it) },
             lockerReference = parcel.lockerId?.let { publicReferences?.reference(PublicReferenceKind.LOCKER, it) },
+            storageFeeAssessed = assessment != null,
         )
+    }
 
     private fun resolvePackageCredential(command: HubScanResolveCommand): HubScanResolution {
         val parcel = parcels.findByDepositCode(command.credential)

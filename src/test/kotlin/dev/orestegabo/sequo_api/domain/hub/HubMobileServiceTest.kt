@@ -9,6 +9,8 @@ import dev.orestegabo.sequo_api.domain.relay.RelayParcelApplicationService
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelCategory
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelCreateCommand
 import dev.orestegabo.sequo_api.domain.relay.RelayParcelServiceResult
+import dev.orestegabo.sequo_api.domain.relay.RelayStorageFeeAssessmentRecord
+import dev.orestegabo.sequo_api.domain.relay.RelayStorageFeeAssessmentRecordRepository
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -16,6 +18,7 @@ import java.time.LocalTime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -32,6 +35,7 @@ class HubMobileServiceTest @Autowired constructor(
     private val lockers: RelayLockerRepository,
     private val grids: RelayLockerGridRepository,
     private val userRepository: UserRepository,
+    private val storageFees: RelayStorageFeeAssessmentRecordRepository,
 ) {
     private val now = Instant.parse("2026-09-12T10:00:00Z")
 
@@ -63,6 +67,46 @@ class HubMobileServiceTest @Autowired constructor(
         assertEquals(true, resolved.identityVerificationRequired)
         assertNull(resolved.blockingReason)
         assertTrue(resolved.toString().contains("123456").not())
+    }
+
+    @Test
+    fun pickupResolutionDistinguishesUnavailableAssessmentFromAnAssessedZero() {
+        val parcel = createRelayParcel("hub-scan-storage-fee", "hub-scan-storage-deposit")
+        val credential = "hub-scan-storage-qr"
+        relayService.createPickupCode(
+            parcelId = parcel.id,
+            codeId = "hub-scan-storage-code",
+            rawNumericCode = "253641",
+            rawQrNonce = credential,
+            identityCheckRequired = true,
+            expiresAt = now.plusSeconds(3600),
+            createdAt = now,
+        )
+        val command = HubScanResolveCommand(parcel.relayPointId, credential, HubScanCredentialType.QR_TOKEN)
+
+        val unassessed = hubService.resolveScan(command, now)
+        assertEquals(0, unassessed.feeDueCfa)
+        assertFalse(unassessed.storageFeeAssessed)
+
+        storageFees.saveAndFlush(
+            RelayStorageFeeAssessmentRecord(
+                id = "hub-scan-storage-assessment",
+                relayParcelId = parcel.id,
+                relayPointId = parcel.relayPointId,
+                dailyFeeCfa = 500,
+                chargeableDays = 0,
+                totalFeeCfa = 0,
+                lastIncrementCfa = 0,
+                feeStartsAt = now,
+                measuredUntil = now,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+
+        val assessed = hubService.resolveScan(command, now)
+        assertEquals(0, assessed.feeDueCfa)
+        assertTrue(assessed.storageFeeAssessed)
     }
 
     @Test
