@@ -7,6 +7,7 @@ import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRecord
+import dev.orestegabo.sequo_api.domain.delivery.CourierAvailabilityService
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryVehicleType
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryWorkforceType
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
@@ -24,7 +25,9 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.*
+import org.springframework.web.multipart.MultipartFile
 import org.springframework.web.server.ResponseStatusException
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
@@ -43,7 +46,10 @@ data class PartnerPreviewRequest(val kind: PartnerKind?, val details: PartnerDet
 data class PartnerRegisterRequest(val details: PartnerDetails, val reason: String?, val idempotencyKey: String?,
     val expectedUserUpdatedAt: Instant? = null, val workforceType: DeliveryWorkforceType? = null,
     val expectedApplicationUpdatedAt: Instant? = null)
-data class PartnerRejectRequest(val reason: String?, val idempotencyKey: String?, val expectedApplicationUpdatedAt: Instant?)
+data class PartnerRejectRequest(val reason: String?, val idempotencyKey: String?, val expectedApplicationUpdatedAt: Instant?,
+    val decisionMessage: String? = null)
+data class RiderInformationRequest(val message: String?, val attachmentRequired: Boolean = false,
+    val expectedApplicationUpdatedAt: Instant?, val idempotencyKey: String?)
 data class PartnerMatchedUser(val id: String, val publicReference: String, val displayName: String?, val email: String?, val phoneNumber: String?, val roles: List<RoleCode>, val updatedAt: Instant)
 data class PartnerPreview(val details: PartnerDetails, val existingAccount: PartnerMatchedUser?)
 data class PartnerReceipt(val id: String, val state: String = "RECEIVED")
@@ -81,6 +87,9 @@ data class RiderApplicantStatus(
     val submittedAt: Instant? = null,
     val updatedAt: Instant? = null,
     val vehicleType: DeliveryVehicleType? = null,
+    val reviewRequests: List<RiderApplicationReviewRequestDto> = emptyList(),
+    val decisionMessage: String? = null,
+    val dispatchPaused: Boolean = false,
 )
 
 @Entity
@@ -96,12 +105,17 @@ class PartnerApplicationRecord(@Id val id: String = UUID.randomUUID().toString()
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant = submittedAt,
     @Column(name = "reviewer_user_id") var reviewerUserId: String? = null,
     @Column(name = "review_reason", length = 1000) var reviewReason: String? = null,
+    @Column(name = "applicant_decision_message", length = 1000) var applicantDecisionMessage: String? = null,
     @Column(name = "operation_id") var operationId: String? = null,
     @Version @Column(nullable = false) var version: Long = 0)
 interface PartnerApplicationRepository : JpaRepository<PartnerApplicationRecord, String> {
     @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("select a from PartnerApplicationRecord a where a.id = :id")
     fun lockForReview(id: String): PartnerApplicationRecord?
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from PartnerApplicationRecord a where a.kind = :kind and a.applicantUserId = :applicantUserId")
+    fun lockByApplicant(kind: PartnerKind, applicantUserId: String): PartnerApplicationRecord?
     fun findByKindAndApplicantUserId(kind: PartnerKind, applicantUserId: String): PartnerApplicationRecord?
+    fun existsByIdAndApplicantUserId(id: String, applicantUserId: String): Boolean
     fun findByKindAndStateOrderBySubmittedAtAsc(kind: PartnerKind, state: PartnerApplicationState, page: org.springframework.data.domain.Pageable): List<PartnerApplicationRecord>
 
     @Query("select a.kind as kind, count(a) as total from PartnerApplicationRecord a where a.state = :state group by a.kind")
@@ -134,7 +148,10 @@ data class PartnerOperationDto(val id: String, val kind: PartnerKind, val action
     val rejectionEmailStatus: PartnerRejectionEmailStatus? = null)
 data class PartnerApplicationDto(val id: String, val kind: PartnerKind, val state: PartnerApplicationState, val details: PartnerDetails,
     val submittedAt: Instant, val updatedAt: Instant, val reviewReason: String?, val reviewerUserId: String?, val operation: PartnerOperationDto?,
-    val history: List<PartnerOperationDto>)
+    val history: List<PartnerOperationDto>, val reviewRequests: List<RiderApplicationReviewRequestDto> = emptyList(),
+    val canRequestInformation: Boolean = false, val decisionMessage: String? = null, val signedInRiderApplicant: Boolean = false)
+
+private const val MaxRiderReviewRounds = 10
 
 @Service
 class PartnerOnboardingService(private val applications: PartnerApplicationRepository, private val operations: PartnerOnboardingRepository,
@@ -142,7 +159,8 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     private val enrollment: AdminEnrollmentService, private val relaySetup: AdminRelayAdministrationService,
     private val parties: AdminPartyControlService, private val accessChanges: AdminAccessChangeRepository,
     private val references: PublicReferenceRegistry, private val em: EntityManager,
-    private val rejectionEmails: PartnerRejectionEmailOutbox, private val couriers: SettlementCourierRecordRepository) {
+    private val rejectionEmails: PartnerRejectionEmailOutbox, private val couriers: SettlementCourierRecordRepository,
+    private val courierAvailability: CourierAvailabilityService, private val riderReview: RiderApplicationReviewEvidence) {
     private val json = ObjectMapper()
     private fun hash(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
     private fun key(value: String?) = ApiInputPolicy.requiredIdempotencyKey(value.orEmpty())
@@ -274,6 +292,30 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         return riderStatus(applicant, application)
     }
 
+    @Transactional
+    fun respondToRiderReview(userId: String, requestId: String, responseNote: String?, idempotencyKey: String?,
+        files: List<MultipartFile>): RiderApplicantStatus {
+        val application = applications.lockByApplicant(PartnerKind.RIDER, userId)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        val applicant = requireApplicant(users.lockCheckoutOwner(userId)?.also(em::refresh))
+        val request = riderReview.findRequest(application.id, requestId) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        val retry = key(idempotencyKey)
+        val note = ApiInputPolicy.optionalLongText(reviewText(responseNote), "responseNote", 2000)
+        val attachments = riderReview.prepareAttachments(files)
+        requireApiInput(note != null || attachments.isNotEmpty()) { "Add a response or attach a document." }
+        requireApiInput(!request.attachmentRequired || attachments.isNotEmpty()) { "Attach a document to respond to this request." }
+        val digest = hash(json.writeValueAsString(listOf(note, attachments.map { listOf(it.fileName, it.contentType, it.sha256) })))
+        if (request.respondedAt != null) {
+            if (request.responseIdempotencyKey == retry && request.responseIntentHash == digest) return riderStatus(applicant, application)
+            conflict("rider_review_already_answered", "This request already has a response. Refresh the application.")
+        }
+        requirePending(application)
+        val now = next(application.updatedAt)
+        riderReview.saveResponse(request, note, retry, digest, attachments, now)
+        application.updatedAt = now
+        return riderStatus(applicant, application)
+    }
+
     private fun riderStatus(applicant: User, application: PartnerApplicationRecord?): RiderApplicantStatus {
         val courier = couriers.findByUserId(requireNotNull(applicant.id))
         val state = when {
@@ -292,6 +334,9 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             submittedAt = application?.submittedAt,
             updatedAt = application?.updatedAt,
             vehicleType = vehicle ?: application?.let { details(it.submittedJson).vehicleType },
+            reviewRequests = application?.let { riderReview.list(it.id) }.orEmpty(),
+            decisionMessage = application?.applicantDecisionMessage,
+            dispatchPaused = courier?.let { courierAvailability.isPaused(it.id) } == true,
         )
     }
 
@@ -338,18 +383,69 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         return PartnerKind.entries.associateWith { counts[it] ?: 0L }
     }
 
-    @Transactional(readOnly = true) fun application(id: String) = applications.findById(id).orElse(null)?.let(::dto) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+    @Transactional(readOnly = true) fun application(id: String) = detailedDto(applications.findById(id).orElseThrow { ResponseStatusException(HttpStatus.NOT_FOUND) })
     @Transactional(readOnly = true) fun operation(retry: String) = operations.findByIdempotencyKey("staff:" + key(retry))?.let(::dto)
+
+    @Transactional
+    fun requestRiderInformation(actorId: String, id: String, input: RiderInformationRequest): PartnerApplicationDto {
+        val reviewer = actor(actorId)
+        requireAnotherReviewer(id, actorId)
+        val message = ApiInputPolicy.requiredLongText(reviewText(input.message).orEmpty(), "message", 1000)
+        val retry = key(input.idempotencyKey)
+        val application = applications.lockForReview(id) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        val applicantId = application.applicantUserId?.takeIf { application.kind == PartnerKind.RIDER }
+            ?: conflict("rider_review_unavailable", "Only signed-in Rider applicants can receive an information request here.")
+        val applicant = users.findById(applicantId).orElse(null)
+            ?: conflict("partner_account_unavailable", "The applicant account is unavailable.")
+        requireReviewableAccount(applicant, reviewer)
+        val digest = hash(json.writeValueAsString(listOf(actorId, message, input.attachmentRequired, input.expectedApplicationUpdatedAt?.toString())))
+        riderReview.findByRequestKey(id, retry)?.let { request ->
+            if (request.requestIntentHash == digest) return detailedDto(application)
+            conflict("partner_retry_conflict", "This retry belongs to another reviewed action.")
+        }
+        requirePending(application, input.expectedApplicationUpdatedAt)
+        val requests = riderReview.list(id)
+        if (requests.any { it.respondedAt == null }) conflict("rider_review_request_open", "The previous information request is still open.")
+        if (requests.size >= MaxRiderReviewRounds) conflict("rider_review_limit", "This application has reached its information request limit.")
+        val now = next(application.updatedAt)
+        riderReview.createRequest(id, actorId, message, input.attachmentRequired, retry, digest, now)
+        application.updatedAt = now
+        return detailedDto(application)
+    }
+
+    @Transactional(readOnly = true)
+    fun riderReviewAttachment(id: String, fileId: String): RiderApplicationReviewDownload =
+        riderReview.findAttachment(id, fileId) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+
+    private fun requirePending(application: PartnerApplicationRecord, expectedUpdatedAt: Instant? = application.updatedAt) {
+        if (application.state != PartnerApplicationState.PENDING || application.updatedAt != expectedUpdatedAt) {
+            conflict("partner_application_changed", "This application has already changed. Refresh its current review.")
+        }
+    }
+
+    private fun reviewText(text: String?): String? = text?.replace("\r\n", "\n")?.replace(Regex("[\\r\\n\\t]+"), " ")
+
+    private fun requireAnotherReviewer(applicationId: String, actorId: String) {
+        if (applications.existsByIdAndApplicantUserId(applicationId, actorId)) {
+            conflict("partner_self_approval_denied", "Another authorized reviewer must review your application.")
+        }
+    }
 
     @Transactional fun register(actorId: String, kind: PartnerKind, r: PartnerRegisterRequest, applicationId: String? = null): PartnerOperationDto {
         val actor = actor(actorId); val details = clean(kind, r.details); val reason = why(r.reason); val retry = "staff:" + key(r.idempotencyKey)
         val workforce = r.workforceType ?: DeliveryWorkforceType.Freelancer
         val digest = hash(json.writeValueAsString(listOf(actorId, kind.name, details, reason, r.expectedUserUpdatedAt?.toString(), workforce.name, applicationId, r.expectedApplicationUpdatedAt?.toString())))
         operations.findByIdempotencyKey(retry)?.let { if (it.actorUserId != actorId || it.intentHash != digest) conflict("partner_retry_conflict", "This retry belongs to another reviewed action."); return dto(it) }
-        val application = applicationId?.let { applications.lockForReview(it) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND) }
+        val application = applicationId?.let {
+            requireAnotherReviewer(it, actorId)
+            applications.lockForReview(it)?.also(em::refresh) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        }
         if (application != null) {
             require(application.kind == kind) { "Application type cannot be changed." }
-            if (application.state != PartnerApplicationState.PENDING || application.updatedAt != r.expectedApplicationUpdatedAt) conflict("partner_application_changed", "This application has already changed. Refresh its current review.")
+            requirePending(application, r.expectedApplicationUpdatedAt)
+            if (kind == PartnerKind.RIDER && riderReview.hasOpenRequest(application.id)) {
+                conflict("rider_review_request_open", "Wait for the applicant to respond before approving this application.")
+            }
         }
         val boundRider = application?.applicantUserId?.takeIf { kind == PartnerKind.RIDER }?.let { applicantId ->
             val applicant = users.lockCheckoutOwner(applicantId)?.also(em::refresh)
@@ -412,12 +508,25 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     }
     @Transactional fun reject(actorId: String, id: String, r: PartnerRejectRequest): PartnerOperationDto {
         actor(actorId); val reason = why(r.reason); val retry = "staff:" + key(r.idempotencyKey)
-        val digest = hash(json.writeValueAsString(listOf(actorId, id, "REJECT", reason, r.expectedApplicationUpdatedAt?.toString())))
+        requireAnotherReviewer(id, actorId)
+        val decisionMessage = ApiInputPolicy.optionalLongText(reviewText(r.decisionMessage), "decisionMessage", 1000)
+        val intent = listOf(actorId, id, "REJECT", reason, r.expectedApplicationUpdatedAt?.toString())
+        val digest = hash(json.writeValueAsString(if (decisionMessage == null) intent else intent + decisionMessage))
         operations.findByIdempotencyKey(retry)?.let { if (it.actorUserId != actorId || it.intentHash != digest) conflict("partner_retry_conflict", "This retry belongs to another review."); return dto(it) }
         val application = applications.lockForReview(id) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
-        if (application.state != PartnerApplicationState.PENDING || application.updatedAt != r.expectedApplicationUpdatedAt) conflict("partner_application_changed", "This application has already changed. Refresh its current review.")
+        requirePending(application, r.expectedApplicationUpdatedAt)
+        requireApiInput(decisionMessage == null || application.kind == PartnerKind.RIDER && application.applicantUserId != null) {
+            "An in-app decision message is only available for signed-in Rider applications."
+        }
         val result = operations.saveAndFlush(PartnerOnboardingOperation(actorUserId = actorId, applicationId = id, kind = application.kind, action = "REJECT", userId = null, entityId = null, detailsJson = application.submittedJson, reason = reason, idempotencyKey = retry, intentHash = digest))
-        application.apply { state = PartnerApplicationState.REJECTED; reviewerUserId = actorId; reviewReason = reason; operationId = result.id; updatedAt = next(updatedAt) }
+        application.apply {
+            state = PartnerApplicationState.REJECTED
+            reviewerUserId = actorId
+            reviewReason = reason
+            applicantDecisionMessage = decisionMessage
+            operationId = result.id
+            updatedAt = next(updatedAt)
+        }
         if (!details(application.submittedJson).email.isNullOrBlank()) rejectionEmails.enqueue(result)
         return dto(result)
     }
@@ -435,6 +544,13 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     }
     private fun dto(a: PartnerApplicationRecord) = PartnerApplicationDto(a.id, a.kind, a.state, details(a.submittedJson), a.submittedAt, a.updatedAt, a.reviewReason, a.reviewerUserId,
         a.operationId?.let { operations.findById(it).orElse(null)?.let(::dto) }, operations.findTop50ByApplicationIdOrderByCreatedAtAsc(a.id).map(::dto))
+    private fun detailedDto(a: PartnerApplicationRecord): PartnerApplicationDto {
+        val summary = dto(a)
+        if (a.kind != PartnerKind.RIDER || a.applicantUserId == null) return summary
+        val requests = riderReview.list(a.id)
+        return summary.copy(reviewRequests = requests, decisionMessage = a.applicantDecisionMessage, signedInRiderApplicant = true,
+            canRequestInformation = a.state == PartnerApplicationState.PENDING && requests.size < MaxRiderReviewRounds && requests.none { it.respondedAt == null })
+    }
     private fun conflict(code: String, message: String): Nothing = throw AdminPartyConflict(code, message)
 }
 
@@ -465,6 +581,17 @@ class PartnerOnboardingController(
     fun submitRider(@AuthenticationPrincipal userId: String?, @RequestBody submission: RiderApplicationSubmission): ResponseEntity<Any> =
         userId?.let { ok(service.submitRider(it, submission)) } ?: ResponseEntity.status(401).build()
 
+    @PostMapping("/api/partner-applications/rider/me/review-requests/{requestId}/respond", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun respondToRiderReview(@AuthenticationPrincipal userId: String?, @PathVariable requestId: String,
+        @RequestParam(required = false) responseNote: String?, @RequestParam idempotencyKey: String,
+        @RequestParam("files", required = false) files: List<MultipartFile>?): ResponseEntity<Any> {
+        if (userId == null) return ResponseEntity.status(401).build()
+        val decision = limiter.consume("partner.rider.review.response", userId, RateLimitRule(20, Duration.ofHours(1)))
+        if (!decision.allowed) return ResponseEntity.status(429).header("Retry-After", decision.retryAfterSeconds.toString())
+            .body(dev.orestegabo.sequo_api.api.ApiErrorResponse("rate_limited", "Please wait before retrying your response."))
+        return ok(service.respondToRiderReview(userId, requestId, responseNote, idempotencyKey, files.orEmpty()))
+    }
+
     @PostMapping("/api/admin/web/onboarding/preview") fun preview(a: Authentication?, @RequestBody r: PartnerPreviewRequest) = staff(a) { service.preview(a!!.name, requireNotNull(r.kind), r.details) }
     @PostMapping("/api/admin/web/onboarding/{kind}") fun register(a: Authentication?, @PathVariable kind: PartnerKind, @RequestBody r: PartnerRegisterRequest) = staff(a) { service.register(a!!.name, kind, r) }
     @GetMapping("/api/admin/web/onboarding/operations/{key}") fun operation(a: Authentication?, @PathVariable key: String) = staff(a) { mapOf("operation" to service.operation(key)) }
@@ -475,10 +602,29 @@ class PartnerOnboardingController(
     }
 
     @GetMapping("/api/admin/web/partner-applications/{id}") fun detail(a: Authentication?, @PathVariable id: String) = staff(a) { service.application(id) }
+    @PostMapping("/api/admin/web/partner-applications/{id}/request-information")
+    fun requestRiderInformation(a: Authentication?, @PathVariable id: String, @RequestBody request: RiderInformationRequest) =
+        staff(a) { service.requestRiderInformation(a!!.name, id, request) }
+
+    @GetMapping("/api/admin/web/partner-applications/{id}/review-attachments/{fileId}")
+    fun riderReviewAttachment(a: Authentication?, @PathVariable id: String, @PathVariable fileId: String): ResponseEntity<ByteArray> {
+        staffDenial(a)?.let { return ResponseEntity.status(it).build() }
+        val file = service.riderReviewAttachment(id, fileId)
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .contentType(MediaType.parseMediaType(file.contentType)).contentLength(file.byteSize.toLong())
+            .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(file.fileName, StandardCharsets.UTF_8).build().toString())
+            .header("X-Content-Type-Options", "nosniff").body(file.bytes)
+    }
     @PostMapping("/api/admin/web/partner-applications/{id}/approve") fun approve(a: Authentication?, @PathVariable id: String, @RequestBody r: PartnerRegisterRequest) = staff(a) { service.approve(a!!.name, id, r) }
     @PostMapping("/api/admin/web/partner-applications/{id}/reject") fun reject(a: Authentication?, @PathVariable id: String, @RequestBody r: PartnerRejectRequest) = staff(a) { service.reject(a!!.name, id, r) }
     private fun ok(value: Any): ResponseEntity<Any> = ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(value)
-    private fun staff(a: Authentication?, action: () -> Any): ResponseEntity<Any> = when { a == null -> ResponseEntity.status(401).build(); !a.hasAnyRole(RoleGroups.StaffManagers) || !service.canReview(a.name) -> ResponseEntity.status(403).build(); else -> ok(action()) }
+    private fun staffDenial(a: Authentication?): HttpStatus? = when {
+        a == null -> HttpStatus.UNAUTHORIZED
+        !a.hasAnyRole(RoleGroups.StaffManagers) || !service.canReview(a.name) -> HttpStatus.FORBIDDEN
+        else -> null
+    }
+    private fun staff(a: Authentication?, action: () -> Any): ResponseEntity<Any> =
+        staffDenial(a)?.let { ResponseEntity.status(it).build() } ?: ok(action())
     @ExceptionHandler(AdminPartyConflict::class) fun conflict(e: AdminPartyConflict) = ResponseEntity.status(409).body(dev.orestegabo.sequo_api.api.ApiErrorResponse(e.code, e.message))
     @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException::class, org.springframework.orm.ObjectOptimisticLockingFailureException::class) fun race() = ResponseEntity.status(409).body(dev.orestegabo.sequo_api.api.ApiErrorResponse("partner_write_conflict", "A concurrent submission won. Review the current account and application before retrying."))
 }

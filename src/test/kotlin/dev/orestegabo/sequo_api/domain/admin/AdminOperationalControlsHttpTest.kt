@@ -379,7 +379,7 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
     }
 
     @Test
-    fun unpauseCapturesRealActorReasonAndOneCanonicalRetryWithoutInventingLegacyReasons() {
+    fun pauseAndUnpauseCaptureTheReviewerAndReasonWithoutDuplicatingRetries() {
         assertEquals(200, missionRequest("couriers/pause", """{"courierId":"actual-courier","reason":"Review availability"}""").statusCode())
         val payload = """{"courierId":"actual-courier","reason":"Availability reviewed","idempotencyKey":"reviewed-unpause"}"""
         val response = missionRequest("couriers/unpause", payload)
@@ -388,9 +388,13 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
         assertEquals(200, replay.statusCode())
         assertPersistentJsonEquals(tree(response)["updatedAt"], tree(replay)["updatedAt"])
         val history = tree(missionRequest("couriers/actual-courier/admin-actions", null, method = "GET"))
-        assertEquals(1, history.size())
+        assertEquals(2, history.size())
+        assertEquals("UNPAUSE_COURIER", history[0]["action"].asText())
         assertEquals(admin.id, history[0]["actorUserId"].asText())
         assertEquals("Availability reviewed", history[0]["reason"].asText())
+        assertEquals("PAUSE_COURIER", history[1]["action"].asText())
+        assertEquals(admin.id, history[1]["actorUserId"].asText())
+        assertEquals("Review availability", history[1]["reason"].asText())
         assertEquals(403, missionRequest("couriers/actual-courier/admin-actions", null, token(customer), method = "GET").statusCode())
         assertEquals(409, missionRequest("couriers/unpause", payload.replace("Availability reviewed", "Other reason")).statusCode())
     }

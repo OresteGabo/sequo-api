@@ -160,6 +160,18 @@ class GuardedDeliveryAssignmentService(
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun pause(courierId: String, actor: String, reason: String, pausedUntil: Instant?, key: String?): CourierAvailabilitySnapshot {
+        requireNotNull(couriers.lockForAdministration(courierId)) { "Select an existing courier." }
+        val desired = pausedUntil?.let { "PAUSED until $it" } ?: "PAUSED"
+        val intent = audit.intent("COURIER_AVAILABILITY", courierId, "PAUSE_COURIER", actor, desired, reason, key)
+        if (audit.replay(intent)) return availability.get(courierId)
+        val before = availability.get(courierId).status.name
+        val result = availability.pause(courierId, actor, intent.reason, pausedUntil)
+        audit.record(intent, before, desired)
+        return result
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun unpause(courierId: String, actor: String, reason: String?, key: String?): CourierAvailabilitySnapshot {
         requireNotNull(couriers.lockForAdministration(courierId)) { "Select an existing courier." }
         val intent = audit.intent("COURIER_AVAILABILITY", courierId, "UNPAUSE_COURIER", actor, "ACTIVE", reason, key)

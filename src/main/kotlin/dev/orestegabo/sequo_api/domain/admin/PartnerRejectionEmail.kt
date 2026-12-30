@@ -83,6 +83,7 @@ class ClaimedPartnerRejectionEmail(val operationId: String, val leaseToken: Stri
 class PartnerRejectionEmailOutbox(
     private val emails: PartnerRejectionEmailRepository,
     private val operations: PartnerOnboardingRepository,
+    private val applications: PartnerApplicationRepository,
     private val mailer: PartnerRejectionMailer,
     private val events: ApplicationEventPublisher,
 ) {
@@ -110,7 +111,9 @@ class PartnerRejectionEmailOutbox(
         }
         val payload = email.providerPayload ?: operations.findById(operationId).orElse(null)?.let { operation ->
             try {
-                mailer.prepare(operation)
+                val signedRider = operation.kind == PartnerKind.RIDER &&
+                    applications.findById(email.applicationId).orElse(null)?.applicantUserId != null
+                mailer.prepare(operation, signedRider)
             } catch (_: IllegalArgumentException) {
                 null
             } catch (_: JsonProcessingException) {
@@ -165,18 +168,22 @@ class PartnerRejectionMailer(
 ) {
     private val json = ObjectMapper()
 
-    fun prepare(operation: PartnerOnboardingOperation): String {
+    fun prepare(operation: PartnerOnboardingOperation, signedRider: Boolean = false): String {
         require(operation.action == "REJECT")
         val recipient = requireNotNull(json.readValue(operation.detailsJson, PartnerDetails::class.java).email)
+        val explanation = if (signedRider) {
+            "Consultez votre candidature dans Sequo Rider.\nOpen your application in Sequo Rider for updates."
+        } else operation.reason
+        val textExplanation = if (signedRider) explanation else "Motif / Reason:\n$explanation"
         return json.writeValueAsString(mapOf(
             "from" to "SEQUO <${ApiInputPolicy.normalizedIdentityEmail(from)}>",
             "to" to listOf(ApiInputPolicy.normalizedIdentityEmail(recipient)),
             "subject" to "SEQUO — Décision sur votre candidature / Application decision",
-            "html" to SequoEmail.html(SequoEmail.Template.PARTNER_DECISION, mapOf("REASON" to operation.reason)),
+            "html" to SequoEmail.html(SequoEmail.Template.PARTNER_DECISION, mapOf("REASON" to explanation)),
             "attachments" to SequoEmail.attachments(),
             "text" to "Bonjour,\n\nAprès examen, votre candidature de partenaire SEQUO n’a pas été retenue.\n" +
                 "After review, your SEQUO partner application was declined.\n\n" +
-                "Motif / Reason:\n${operation.reason}\n\nL’équipe SEQUO / The SEQUO team",
+                "$textExplanation\n\nL’équipe SEQUO / The SEQUO team",
         ))
     }
 

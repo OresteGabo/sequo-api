@@ -54,6 +54,7 @@ class DeliveryMissionController(
         val courierId: String,
         val reason: String,
         val pausedUntil: Instant? = null,
+        val idempotencyKey: String? = null,
     )
     data class UnpauseCourierRequest(val courierId: String, val reason: String? = null, val idempotencyKey: String? = null)
     data class ResolveProblemRequest(
@@ -110,11 +111,12 @@ class DeliveryMissionController(
         @RequestBody request: PauseCourierRequest,
     ): ResponseEntity<Any> = adminOnly(authentication) { authenticated ->
         ResponseEntity.ok(
-            courierAvailability.pause(
+            assignments.pause(
                 courierId = request.courierId,
-                actorUserId = authenticated.name,
+                actor = authenticated.name,
                 reason = request.reason,
                 pausedUntil = request.pausedUntil,
+                key = request.idempotencyKey,
             )
         )
     }

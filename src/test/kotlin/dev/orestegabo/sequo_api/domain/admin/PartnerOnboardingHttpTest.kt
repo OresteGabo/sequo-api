@@ -12,6 +12,8 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.context.bean.override.mockito.MockitoBean
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
 import java.net.URI
 import java.net.http.*
 import java.util.UUID
@@ -24,6 +26,22 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
     private val applications: PartnerApplicationRepository, private val operations: PartnerOnboardingRepository,
     private val merchants: CommerceMerchantRepository, private val couriers: SettlementCourierRecordRepository, private val points: RelayPointRepository,
     private val storefronts: MerchantStorefrontRepository, private val access: AdminAccessChangeRepository, private val devices: UserDeviceRepository) {
+    companion object {
+        @JvmStatic
+        @DynamicPropertySource
+        fun disposablePostgres(registry: DynamicPropertyRegistry) {
+            val port = System.getenv("SEQUO_RIDER_ACCEPTANCE_POSTGRES_PORT")?.toInt() ?: return
+            require(port in 1024..65535)
+            registry.add("spring.datasource.url") { "jdbc:postgresql://127.0.0.1:$port/sequo_rider_acceptance" }
+            registry.add("spring.datasource.username") { "sequo_fixture" }
+            registry.add("spring.datasource.password") { "" }
+            registry.add("spring.datasource.driver-class-name") { "org.postgresql.Driver" }
+            registry.add("spring.jpa.database-platform") { "org.hibernate.dialect.PostgreSQLDialect" }
+            registry.add("spring.jpa.hibernate.ddl-auto") { "validate" }
+            registry.add("spring.flyway.enabled") { "true" }
+        }
+    }
+
     @LocalServerPort private var port = 0
     @MockitoBean private lateinit var googleVerifier: GoogleTokenVerifier
     private val client = HttpClient.newHttpClient(); private val json = ObjectMapper()
@@ -48,6 +66,27 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
     private val riderApplication = "partner-applications/rider/me"
     private val riderDetails = mapOf("displayName" to "Fixture rider applicant", "city" to "Lomé", "neighborhood" to "Tokoin",
         "landmark" to "Fixture landmark", "vehicleType" to "Moto", "acknowledged" to true)
+
+    private fun respondToReview(path: String, applicant: User, key: String, note: String?,
+        attachment: ByteArray? = null): HttpResponse<String> {
+        val boundary = UUID.randomUUID().toString()
+        val body = java.io.ByteArrayOutputStream().apply {
+            mapOf("idempotencyKey" to key, "responseNote" to note).forEach { (name, value) ->
+                if (value != null) write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray())
+            }
+            if (attachment != null) {
+                write("--$boundary\r\nContent-Disposition: form-data; name=\"files\"; filename=\"fixture.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".toByteArray())
+                write(attachment)
+                write("\r\n".toByteArray())
+            }
+            write("--$boundary--\r\n".toByteArray())
+        }
+        val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/$path"))
+            .header("Authorization", "Bearer ${jwt.generateAccessToken(auth.accountSession(applicant))}")
+            .header("Content-Type", "multipart/form-data; boundary=$boundary")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build()
+        return client.send(request, HttpResponse.BodyHandlers.ofString())
+    }
 
     @Test
     fun pendingCountsUseTheWholeQueueAndRequireReviewAccess() {
@@ -134,15 +173,17 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         val id = tree(submitted)["applicationId"].asText()
         val pending = applications.findById(id).orElseThrow()
         val privateNote = "Fixture internal review note"
+        val decisionMessage = "Your delivery area is outside the current pilot."
         val rejected = call("admin/web/partner-applications/$id/reject", reviewer, "POST", mapOf(
             "reason" to privateNote, "idempotencyKey" to UUID.randomUUID().toString(),
-            "expectedApplicationUpdatedAt" to pending.updatedAt.toString(),
+            "expectedApplicationUpdatedAt" to pending.updatedAt.toString(), "decisionMessage" to decisionMessage,
         ))
         assertEquals(200, rejected.statusCode())
         val status = call(riderApplication, token = token)
         assertEquals("REJECTED", tree(status)["state"].asText())
         assertFalse(tree(status)["canAccessRiderWorkspace"].asBoolean())
         assertFalse(status.body().contains(privateNote))
+        assertEquals(decisionMessage, tree(status)["decisionMessage"].asText())
         assertFalse(status.body().contains(requireNotNull(reviewer.id)))
         assertEquals(tree(status), tree(call(riderApplication, method = "POST", body = riderDetails, token = token)))
         assertEquals(listOf("SUBMIT", "REJECT"), operations.findTop50ByApplicationIdOrderByCreatedAtAsc(id).map { it.action })
@@ -153,6 +194,82 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         users.saveAndFlush(current)
         assertEquals(401, call(riderApplication, token = token).statusCode())
         assertEquals(401, call(riderApplication, method = "POST", body = riderDetails, token = token).statusCode())
+    }
+
+    @Test
+    fun signedRiderCanRespondToReviewWithScopedPrivateEvidenceBeforeApproval() {
+        val applicant = user(RoleCode.CUSTOMER)
+        val other = user(RoleCode.CUSTOMER)
+        val reviewer = user(RoleCode.STAFF_MANAGER)
+        val operator = user(RoleCode.ADMIN)
+        val firstSubmission = call(riderApplication, applicant, "POST", riderDetails)
+        assertEquals(200, firstSubmission.statusCode(), firstSubmission.body())
+        val firstStatus = tree(firstSubmission)
+        val id = firstStatus["applicationId"].asText()
+        val path = "admin/web/partner-applications/$id"
+        val otherId = tree(call(riderApplication, other, "POST", riderDetails))["applicationId"].asText()
+        val initialDetail = tree(call(path, reviewer))
+        assertTrue(initialDetail["canRequestInformation"].asBoolean())
+        val request = mapOf("message" to "Please explain your delivery area and attach the requested example document.",
+            "attachmentRequired" to true, "expectedApplicationUpdatedAt" to firstStatus["updatedAt"].asText(),
+            "idempotencyKey" to UUID.randomUUID().toString())
+        assertEquals(403, call("$path/request-information", operator, "POST", request).statusCode())
+        val requested = call("$path/request-information", reviewer, "POST", request)
+        assertEquals(200, requested.statusCode(), requested.body())
+        val requestedDetail = tree(requested)
+        val review = requestedDetail["reviewRequests"].single()
+        assertEquals(tree(requested), tree(call("$path/request-information", reviewer, "POST", request)))
+        assertFalse(requestedDetail["canRequestInformation"].asBoolean())
+        assertEquals(review, tree(call(riderApplication, applicant))["reviewRequests"].single())
+        assertTrue(tree(call(riderApplication, other))["reviewRequests"].isEmpty)
+        val applicantDetails = json.convertValue(initialDetail["details"], Map::class.java)
+        val approval = mapOf("details" to applicantDetails, "reason" to "Verified applicant details", "idempotencyKey" to UUID.randomUUID().toString(),
+            "expectedUserUpdatedAt" to applicant.updatedAt.toString(), "expectedApplicationUpdatedAt" to requestedDetail["updatedAt"].asText())
+        val blocked = call("$path/approve", reviewer, "POST", approval)
+        assertEquals(409, blocked.statusCode())
+        assertEquals("rider_review_request_open", tree(blocked)["code"].asText())
+        val replyPath = "$riderApplication/review-requests/${review["id"].asText()}/respond"
+        val replyKey = UUID.randomUUID().toString()
+        assertEquals(404, respondToReview(replyPath, other, replyKey, "Different applicant").statusCode())
+        assertEquals(400, respondToReview(replyPath, applicant, replyKey, "Tokoin").statusCode())
+        val fixture = "%PDF-1.7\nSynthetic fixture\n%%EOF".toByteArray()
+        val note = "I can deliver in Tokoin. " + "a".repeat(1050)
+        val reply = respondToReview(replyPath, applicant, replyKey, note, fixture)
+        assertEquals(200, reply.statusCode(), reply.body())
+        assertEquals(tree(reply), tree(respondToReview(replyPath, applicant, replyKey, note, fixture)))
+        assertEquals(409, respondToReview(replyPath, applicant, replyKey, "Changed response", fixture).statusCode())
+        val answered = tree(call(path, reviewer))
+        assertTrue(answered["canRequestInformation"].asBoolean())
+        val answer = answered["reviewRequests"].single()
+        assertNotNull(answer["respondedAt"].asText(null))
+        assertEquals(note, answer["responseNote"].asText())
+        val file = answer["attachments"].single()
+        assertEquals(fixture.size, file["byteSize"].asInt())
+        val fileId = file["id"].asText()
+        val filePath = "$path/review-attachments/$fileId"
+        assertEquals(403, call(filePath, applicant).statusCode())
+        assertEquals(403, call(filePath, operator).statusCode())
+        assertEquals(404, call("admin/web/partner-applications/$otherId/review-attachments/$fileId", reviewer).statusCode())
+        val download = call(filePath, reviewer)
+        assertEquals(200, download.statusCode())
+        assertEquals("application/pdf", download.headers().firstValue("Content-Type").orElseThrow())
+        assertTrue(download.headers().firstValue("Content-Disposition").orElseThrow().startsWith("attachment;"))
+        assertEquals("no-store", download.headers().firstValue("Cache-Control").orElseThrow())
+        assertEquals(fixture.decodeToString(), download.body())
+        assertEquals(409, call("$path/approve", reviewer, "POST", approval).statusCode())
+        val followUp = call("$path/request-information", reviewer, "POST", mapOf(
+            "message" to "Which days can you deliver?", "attachmentRequired" to false,
+            "idempotencyKey" to UUID.randomUUID().toString(), "expectedApplicationUpdatedAt" to answered["updatedAt"].asText(),
+        ))
+        assertEquals(200, followUp.statusCode(), followUp.body())
+        val followUpId = tree(followUp)["reviewRequests"].last()["id"].asText()
+        val finalAnswer = respondToReview("$riderApplication/review-requests/$followUpId/respond", applicant,
+            UUID.randomUUID().toString(), "Monday to Friday")
+        assertEquals(200, finalAnswer.statusCode(), finalAnswer.body())
+        val approved = call("$path/approve", reviewer, "POST", approval + ("expectedApplicationUpdatedAt" to tree(finalAnswer)["updatedAt"].asText()))
+        assertEquals(200, approved.statusCode(), approved.body())
+        val freshApplicant = users.findById(applicant.id!!).orElseThrow()
+        assertEquals("APPROVED", tree(call(riderApplication, freshApplicant))["state"].asText())
     }
 
     @Test
@@ -209,6 +326,19 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         assertEquals("APPROVED", status["state"].asText())
         assertTrue(status["canAccessRiderWorkspace"].asBoolean())
         assertEquals(200, call("rider/missions", token = freshToken).statusCode())
+
+        val dispatch = "delivery/missions/couriers"
+        val reason = mapOf("courierId" to courier.id, "reason" to "Review fixture complaints", "idempotencyKey" to UUID.randomUUID().toString())
+        assertEquals(403, call("$dispatch/pause", method = "POST", body = reason, token = freshToken).statusCode())
+        assertEquals(200, call("$dispatch/pause", reviewer, "POST", reason).statusCode())
+        val paused = tree(call(riderApplication, token = freshToken))
+        assertTrue(paused["dispatchPaused"].asBoolean())
+        assertTrue(paused["canAccessRiderWorkspace"].asBoolean())
+        assertEquals(200, call("$dispatch/unpause", reviewer, "POST", reason + ("idempotencyKey" to UUID.randomUUID().toString())).statusCode())
+        assertEquals(200, call("$dispatch/pause", reviewer, "POST", reason).statusCode())
+        assertFalse(tree(call(riderApplication, token = freshToken))["dispatchPaused"].asBoolean())
+        val dispatchHistory = tree(call("$dispatch/${courier.id}/admin-actions", reviewer))
+        assertEquals(setOf("PAUSE_COURIER", "UNPAUSE_COURIER"), dispatchHistory.map { it["action"].asText() }.toSet())
 
         courier.status = "INACTIVE"
         couriers.saveAndFlush(courier)
