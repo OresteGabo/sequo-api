@@ -11,6 +11,7 @@ import com.sun.net.httpserver.HttpServer
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
+import dev.orestegabo.sequo_api.domain.catalog.catalogProductImagePath
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.commerce.CommerceProductRepository
 import dev.orestegabo.sequo_api.domain.commerce.CustomerCartItemRecord
@@ -35,6 +36,8 @@ import dev.orestegabo.sequo_api.domain.deliveryrequest.CustomerDeliveryRequestSe
 import dev.orestegabo.sequo_api.domain.hub.HubLockerStatus
 import dev.orestegabo.sequo_api.domain.hub.HubOpeningHourExceptionRecord
 import dev.orestegabo.sequo_api.domain.hub.HubOpeningHourExceptionRepository
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.URI
 import java.net.http.HttpClient
@@ -45,6 +48,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import javax.imageio.ImageIO
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -1138,9 +1142,9 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         val otherMerchantId = requireNotNull(products.findById(otherFixture.productId).orElseThrow().merchantId)
         val otherMerchant = fixtureToken("other-preparer", RoleCode.MERCHANT_STAFF, otherMerchantId)
         val foodId = "food-${fixture.userId}"
-        products.save(ProductRecord(
+        saveFixtureCameraPhoto(ProductRecord(
             id = foodId, merchantId = merchantId, name = "Rice plate", category = "food", basePriceCfa = 1500,
-            photoRequired = true, cameraVerified = true, capturedAtLabel = Instant.now().toString(),
+            photoRequired = true,
         ))
         val options = call("PUT", "/api/merchant/catalog/products/$foodId/customizations?merchantId=$merchantId", merchant,
             """{"groups":[{"name":"Side","minChoices":1,"maxChoices":1,"options":[{"name":"Plantain","priceDeltaCfa":500}]}]}""")
@@ -3540,8 +3544,7 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         }
         if (category != null) products.findById(fixture.productId).orElseThrow().also {
             it.category = category
-            if (category in listOf("food", "perishable")) { it.cameraVerified = true; it.capturedAtLabel = Instant.now().toString() }
-            products.save(it)
+            if (category in listOf("food", "perishable")) saveFixtureCameraPhoto(it) else products.save(it)
         }
         fun account(role: RoleCode): Pair<String, String> {
             val user = users.save(User(email = "${UUID.randomUUID()}@fixture.invalid", provider = AuthProvider.EMAIL, roles = mutableSetOf(role)))
@@ -3951,6 +3954,18 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
     private fun fixtureToken(id: String, role: RoleCode, merchantId: String? = null): String {
         jdbc.ensureActiveFixtureActor(id, role)
         return jwt.generateAccessToken(UserSession(id, null, AuthProvider.EMAIL, setOf(role), setOfNotNull(merchantId)))
+    }
+
+    private fun saveFixtureCameraPhoto(product: ProductRecord) {
+        val jpeg = ByteArrayOutputStream().use { buffer ->
+            check(ImageIO.write(BufferedImage(36, 24, BufferedImage.TYPE_INT_RGB), "jpeg", buffer))
+            buffer.toByteArray()
+        }
+        product.cameraVerified = true
+        product.capturedAtLabel = Instant.now().toString()
+        product.imageUrl = catalogProductImagePath(product.id)
+        products.saveAndFlush(product)
+        jdbc.update("insert into catalog_camera_payloads (product_id, jpeg) values (?, ?)", product.id, jpeg)
     }
 
     private fun fixture(): Fixture {
