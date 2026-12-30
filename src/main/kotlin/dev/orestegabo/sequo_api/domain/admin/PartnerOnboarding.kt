@@ -4,12 +4,14 @@ import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
+import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRecord
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryVehicleType
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryWorkforceType
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
+import dev.orestegabo.sequo_api.domain.settlement.SettlementCourierRecordRepository
 import jakarta.persistence.*
 import jakarta.servlet.http.HttpServletRequest
 import org.springframework.data.domain.PageRequest
@@ -32,6 +34,7 @@ import java.util.UUID
 enum class PartnerKind { VENDOR, RIDER, HUB }
 enum class PartnerApplicationState { PENDING, APPROVED, REJECTED }
 enum class VendorApplicantState { NEW, PENDING, APPROVED, REJECTED, ALREADY_PROVISIONED }
+enum class RiderApplicantState { NEW, PENDING, APPROVED, REJECTED, ALREADY_PROVISIONED }
 data class PartnerDetails(val displayName: String = "", val email: String? = null, val phoneNumber: String? = null,
     val businessName: String? = null, val city: String = "", val neighborhood: String = "", val landmark: String? = null,
     val latitude: Double? = null, val longitude: Double? = null, val vehicleType: DeliveryVehicleType? = null)
@@ -61,6 +64,23 @@ data class VendorApplicantStatus(
     val approvedMerchantId: String? = null,
     val businessName: String? = null,
     val area: String? = null,
+)
+data class RiderApplicationSubmission(
+    val displayName: String = "",
+    val city: String = "",
+    val neighborhood: String = "",
+    val landmark: String? = null,
+    val vehicleType: DeliveryVehicleType? = null,
+    val acknowledged: Boolean = false,
+)
+data class RiderApplicantStatus(
+    val state: RiderApplicantState,
+    val contactAvailable: Boolean,
+    val canAccessRiderWorkspace: Boolean,
+    val applicationId: String? = null,
+    val submittedAt: Instant? = null,
+    val updatedAt: Instant? = null,
+    val vehicleType: DeliveryVehicleType? = null,
 )
 
 @Entity
@@ -122,7 +142,7 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     private val enrollment: AdminEnrollmentService, private val relaySetup: AdminRelayAdministrationService,
     private val parties: AdminPartyControlService, private val accessChanges: AdminAccessChangeRepository,
     private val references: PublicReferenceRegistry, private val em: EntityManager,
-    private val rejectionEmails: PartnerRejectionEmailOutbox) {
+    private val rejectionEmails: PartnerRejectionEmailOutbox, private val couriers: SettlementCourierRecordRepository) {
     private val json = ObjectMapper()
     private fun hash(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
     private fun key(value: String?) = ApiInputPolicy.requiredIdempotencyKey(value.orEmpty())
@@ -152,12 +172,20 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     private fun match(details: PartnerDetails, actor: User): User? {
         val candidates = listOfNotNull(details.email?.let(users::findByEmailIgnoreCase), details.phoneNumber?.let(users::findByPhoneNumber)).distinctBy { it.id }
         if (candidates.size > 1) conflict("partner_identity_conflict", "These contacts belong to different accounts. They cannot be merged here.")
-        return candidates.singleOrNull()?.also {
-            if ((details.email != null && it.email?.let(ApiInputPolicy::normalizedIdentityEmail) != details.email) ||
-                (details.phoneNumber != null && it.phoneNumber != details.phoneNumber)) conflict("partner_contact_change_requires_verification", "Use the existing account's verified contact details. A new login contact must be verified through the identity flow.")
-            if (it.id == actor.id) conflict("partner_self_approval_denied", "Another authorized reviewer must register your own partner profile.")
-            if (!it.active || it.status != UserStatus.ACTIVE) conflict("partner_account_unavailable", "This account needs an access or identity review before partner onboarding.")
-            if (RoleCode.SUPER_ADMIN !in actor.roles && it.roles.any { r -> r in RoleGroups.ProtectedAdministrators }) throw ResponseStatusException(HttpStatus.FORBIDDEN, "An Owner must review this administrator account.")
+        return candidates.singleOrNull()?.also { candidate ->
+            if (!matchesContact(details, candidate)) conflict("partner_contact_change_requires_verification", "Use the existing account's verified contact details. A new login contact must be verified through the identity flow.")
+            requireReviewableAccount(candidate, actor)
+        }
+    }
+    private fun matchesContact(details: PartnerDetails, account: User): Boolean =
+        (details.email == null || account.email?.let(ApiInputPolicy::normalizedIdentityEmail) == details.email) &&
+            (details.phoneNumber == null || account.phoneNumber == details.phoneNumber)
+
+    private fun requireReviewableAccount(account: User, actor: User) {
+        if (account.id == actor.id) conflict("partner_self_approval_denied", "Another authorized reviewer must register your own partner profile.")
+        if (!account.active || account.status != UserStatus.ACTIVE) conflict("partner_account_unavailable", "This account needs an access or identity review before partner onboarding.")
+        if (RoleCode.SUPER_ADMIN !in actor.roles && account.roles.any { it in RoleGroups.ProtectedAdministrators }) {
+            throw ResponseStatusException(HttpStatus.FORBIDDEN, "An Owner must review this administrator account.")
         }
     }
     @Transactional(readOnly = true) fun canReview(id: String): Boolean = users.findById(id).orElse(null)?.let { it.active && it.status.canAuthenticate() && it.roles.any { role -> role in RoleGroups.StaffManagers } } == true
@@ -209,6 +237,62 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             userId,
         )
         return vendorStatus(applicant, application)
+    }
+
+    @Transactional(readOnly = true)
+    fun riderStatus(userId: String): RiderApplicantStatus {
+        val applicant = requireApplicant(users.findById(userId).orElse(null))
+        return riderStatus(applicant, applications.findByKindAndApplicantUserId(PartnerKind.RIDER, userId))
+    }
+
+    @Transactional
+    fun submitRider(userId: String, submission: RiderApplicationSubmission): RiderApplicantStatus {
+        val applicant = requireApplicant(users.lockCheckoutOwner(userId)?.also(em::refresh))
+        val existing = applications.findByKindAndApplicantUserId(PartnerKind.RIDER, userId)
+        val current = riderStatus(applicant, existing)
+        if (current.state != RiderApplicantState.NEW) return current
+
+        requireApiInput(submission.acknowledged) { "Confirm that SEQUO may review and contact you about your application." }
+        requireApiInput(submission.vehicleType != null) { "Select the rider vehicle." }
+        if (!current.contactAvailable) conflict("partner_applicant_contact_required", "This account needs a contact before applying.")
+        val details = clean(PartnerKind.RIDER, PartnerDetails(
+            displayName = submission.displayName,
+            email = applicant.email,
+            phoneNumber = applicant.phoneNumber,
+            city = submission.city,
+            neighborhood = submission.neighborhood,
+            landmark = submission.landmark,
+            vehicleType = submission.vehicleType,
+        ))
+        val application = createApplication(
+            PartnerKind.RIDER,
+            details,
+            "rider-applicant:" + hash(userId),
+            hash(PartnerKind.RIDER.name + json.writeValueAsString(details)),
+            userId,
+        )
+        return riderStatus(applicant, application)
+    }
+
+    private fun riderStatus(applicant: User, application: PartnerApplicationRecord?): RiderApplicantStatus {
+        val courier = couriers.findByUserId(requireNotNull(applicant.id))
+        val state = when {
+            application?.state == PartnerApplicationState.APPROVED -> RiderApplicantState.APPROVED
+            courier != null -> RiderApplicantState.ALREADY_PROVISIONED
+            application?.state == PartnerApplicationState.PENDING -> RiderApplicantState.PENDING
+            application?.state == PartnerApplicationState.REJECTED -> RiderApplicantState.REJECTED
+            else -> RiderApplicantState.NEW
+        }
+        val vehicle = courier?.vehicleType?.let { type -> DeliveryVehicleType.entries.firstOrNull { it.name.equals(type, ignoreCase = true) } }
+        return RiderApplicantStatus(
+            state = state,
+            contactAvailable = !applicant.email.isNullOrBlank() || !applicant.phoneNumber.isNullOrBlank(),
+            canAccessRiderWorkspace = courier?.status == "ACTIVE" && RoleCode.COURIER in applicant.roles,
+            applicationId = application?.id,
+            submittedAt = application?.submittedAt,
+            updatedAt = application?.updatedAt,
+            vehicleType = vehicle ?: application?.let { details(it.submittedJson).vehicleType },
+        )
     }
 
     private fun requireApplicant(user: User?): User = user?.takeIf { it.active && it.status.canAuthenticate() }
@@ -267,15 +351,29 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             require(application.kind == kind) { "Application type cannot be changed." }
             if (application.state != PartnerApplicationState.PENDING || application.updatedAt != r.expectedApplicationUpdatedAt) conflict("partner_application_changed", "This application has already changed. Refresh its current review.")
         }
-        val matched = match(details, actor)
+        val boundRider = application?.applicantUserId?.takeIf { kind == PartnerKind.RIDER }?.let { applicantId ->
+            val applicant = users.lockCheckoutOwner(applicantId)?.also(em::refresh)
+                ?: conflict("partner_account_unavailable", "This account needs an access or identity review before partner onboarding.")
+            if (!matchesContact(details, applicant)) {
+                conflict("partner_applicant_mismatch", "Approve this application using the authenticated applicant's current account contact.")
+            }
+            requireReviewableAccount(applicant, actor)
+            applicant
+        }
+        val matched = boundRider ?: match(details, actor)
         if (application?.applicantUserId != null && application.applicantUserId != matched?.id) {
             conflict("partner_applicant_mismatch", "Approve this application using the authenticated applicant's current account contact.")
         }
         if (matched?.updatedAt != r.expectedUserUpdatedAt) conflict("partner_account_changed", "The account match changed. Review the current preview before confirming.")
-        val target = if (matched != null) users.lockCheckoutOwner(matched.id!!)!!.also { em.refresh(it); if (it.updatedAt != r.expectedUserUpdatedAt) conflict("partner_account_changed", "The account changed. Refresh the preview.") }
+        val target = boundRider ?: if (matched != null) users.lockCheckoutOwner(matched.id!!)!!.also { em.refresh(it); if (it.updatedAt != r.expectedUserUpdatedAt) conflict("partner_account_changed", "The account changed. Refresh the preview.") }
             else users.saveAndFlush(User(email = details.email, phoneNumber = details.phoneNumber, name = details.displayName, authorizationVersion = UUID.randomUUID().toString()))
-        if (application?.applicantUserId != null && auth.accountSession(target).merchantScopeIds.isNotEmpty()) {
-            conflict("partner_applicant_already_provisioned", "This applicant already has merchant access. Review the existing shop before closing the application.")
+        if (application?.applicantUserId != null) {
+            if (kind == PartnerKind.VENDOR && auth.accountSession(target).merchantScopeIds.isNotEmpty()) {
+                conflict("partner_applicant_already_provisioned", "This applicant already has merchant access. Review the existing shop before closing the application.")
+            }
+            if (kind == PartnerKind.RIDER && couriers.findByUserId(requireNotNull(target.id)) != null) {
+                conflict("partner_applicant_already_provisioned", "This applicant already has a courier profile. Review the existing profile before closing the application.")
+            }
         }
         val uid = target.id!!; val neededRole = role(kind)
         if (neededRole !in target.roles) {
@@ -358,6 +456,14 @@ class PartnerOnboardingController(
     @PostMapping("/api/partner-applications/vendor/me")
     fun submitVendor(@AuthenticationPrincipal userId: String?, @RequestBody submission: VendorApplicationSubmission): ResponseEntity<Any> =
         userId?.let { ok(service.submitVendor(it, submission)) } ?: ResponseEntity.status(401).build()
+
+    @GetMapping("/api/partner-applications/rider/me")
+    fun riderStatus(@AuthenticationPrincipal userId: String?): ResponseEntity<Any> =
+        userId?.let { ok(service.riderStatus(it)) } ?: ResponseEntity.status(401).build()
+
+    @PostMapping("/api/partner-applications/rider/me")
+    fun submitRider(@AuthenticationPrincipal userId: String?, @RequestBody submission: RiderApplicationSubmission): ResponseEntity<Any> =
+        userId?.let { ok(service.submitRider(it, submission)) } ?: ResponseEntity.status(401).build()
 
     @PostMapping("/api/admin/web/onboarding/preview") fun preview(a: Authentication?, @RequestBody r: PartnerPreviewRequest) = staff(a) { service.preview(a!!.name, requireNotNull(r.kind), r.details) }
     @PostMapping("/api/admin/web/onboarding/{kind}") fun register(a: Authentication?, @PathVariable kind: PartnerKind, @RequestBody r: PartnerRegisterRequest) = staff(a) { service.register(a!!.name, kind, r) }

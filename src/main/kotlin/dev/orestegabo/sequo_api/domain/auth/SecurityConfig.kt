@@ -74,6 +74,7 @@ class SecurityConfig(
             paths.matcher("/api/admin-auth/mobile/**"),
             paths.matcher(HttpMethod.POST, "/api/admin-auth/apple-link"),
             paths.matcher("/api/partner-applications/vendor/me"),
+            paths.matcher("/api/partner-applications/rider/me"),
             paths.matcher("/api/merchant/storefront/profile/**"),
             paths.matcher("/api/merchant/moderation/**"),
             paths.matcher(HttpMethod.POST, "/api/shop-reports"),
