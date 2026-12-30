@@ -1,6 +1,10 @@
 alter table partner_applications
-    add column document_review_required boolean not null default false,
-    add column document_access_key_hash varchar(64),
+    add column document_review_required boolean not null default false;
+
+alter table partner_applications
+    add column document_access_key_hash varchar(64);
+
+alter table partner_applications
     add constraint ck_partner_application_document_access check (
         (not document_review_required and document_access_key_hash is null)
         or (document_review_required and kind in ('VENDOR', 'HUB')
