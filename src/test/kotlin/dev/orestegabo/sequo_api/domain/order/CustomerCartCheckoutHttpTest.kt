@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.sun.net.httpserver.HttpServer
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductKind
+import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.catalog.catalogProductImagePath
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
@@ -2143,6 +2144,15 @@ class CustomerCartCheckoutHttpTest @Autowired constructor(
         val cartPath = "/api/cart"
         val pointsPath = "$cartPath/relay-points"
         val quotePath = "$cartPath/quote?relayPointId=${site.id}"
+
+        // The seed cleanup hides untouched listings. Simulate seller publication in this disposable fixture.
+        for (productId in listOf(wax, grocery)) {
+            assertEquals(404, call("GET", "/api/catalog/products/$productId", customer.token).statusCode())
+            val product = products.findById(productId).orElseThrow()
+            assertEquals(CatalogProductStatus.INACTIVE, product.status)
+            product.status = CatalogProductStatus.ACTIVE
+            products.saveAndFlush(product)
+        }
 
         assertEquals("fashion", read("GET", "/api/catalog/products/$wax", customer.token)["category"].asText())
         val references = read("GET", "/api/catalog/product-references?q=Pagne%20wax%206%20yards", customer.token)
