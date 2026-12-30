@@ -288,6 +288,8 @@ interface DeliveryMissionRepository : JpaRepository<DeliveryMission, String> {
         courierId: String,
         statuses: Collection<DeliveryMissionRecordStatus>,
     ): List<DeliveryMission>
+    @Query("select m.id from DeliveryMission m where m.courierId = :courierId and m.status in :statuses order by m.id")
+    fun findIdsByCourierAndStatuses(courierId: String, statuses: Collection<DeliveryMissionRecordStatus>): List<String>
     fun findByStatusInOrderByUpdatedAtDesc(statuses: Collection<DeliveryMissionRecordStatus>): List<DeliveryMission>
     @Query("""
         select m from DeliveryMission m
@@ -538,6 +540,7 @@ class DeliveryMissionService(
     private val relayPoints: RelayPointRepository,
     private val administrativeUsers: dev.orestegabo.sequo_api.domain.auth.UserRepository,
     private val eligibility: CourierDispatchEligibility,
+    private val pickupLookup: DeliveryMissionPickupLookup,
     private val offerDeclines: DeliveryOfferDeclineRepository,
     private val administrativeAudit: DeliveryAdminAudit,
     private val deliveryPins: DeliveryPinService,
@@ -594,7 +597,7 @@ class DeliveryMissionService(
         val part = merchantPart(mission)
         val order = orders.findById(mission.orderId).orElse(null)
         val consolidation = part == null && mission.merchantSubOrderId == null &&
-            finalConsolidationFor(mission.orderId, mission.deliveryCode) != null
+            pickupLookup.finalConsolidationFor(mission.orderId, mission.deliveryCode) != null
         val sequoCheckpoint = deliveryJourneyPlace("SEQUO")
         val pickup = when {
             part != null -> {
@@ -603,7 +606,7 @@ class DeliveryMissionService(
             }
             consolidation -> consolidationReceivingSite.finalPickupSite()
                 ?.let { deliveryJourneyPlace(it.name, it.neighborhood, it.city) } ?: sequoCheckpoint
-            else -> relayPickupFor(snapshot.id, mission.orderId)?.relayPoint?.journeyPlace()
+            else -> pickupLookup.relayPickupFor(snapshot.id, mission.orderId)?.relayPoint?.journeyPlace()
         }
         val parcel = relayParcels.findByDeliveryMissionId(snapshot.id).singleOrNull()?.takeIf {
             (it.orderId == null || it.orderId == mission.orderId) &&
@@ -708,6 +711,25 @@ class DeliveryMissionService(
         return riderWorkAvailability(courier)
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun releaseExcludedPendingAssignments(actorId: String) {
+        val courierId = couriers.findByUserId(actorId)?.id ?: return
+        val pending = repository.findIdsByCourierAndStatuses(courierId, pendingAssignmentStatuses)
+            .mapNotNull(repository::lockForAction)
+        if (pending.isEmpty()) return
+        // Preference writes have committed. Match the mission-first lock order used to assign and accept.
+        if (couriers.lockByUserId(actorId)?.id != courierId) return
+        val at = Instant.now().truncatedTo(ChronoUnit.MICROS)
+        pending.forEach { mission ->
+            if (mission.courierId == courierId && mission.status in pendingAssignmentStatuses &&
+                mission.acceptedAt == null && !mission.hasRecordedCustody() &&
+                !eligibility.matchesPickup(courierId, mission) && merchantPart(mission)?.hasRecordedHandoff() != true
+            ) {
+                requeueForDispatch(mission, null, at)
+            }
+        }
+    }
+
     private fun riderWorkAvailability(courier: CourierRecord?): RiderWorkAvailability {
         eligibility.profileReason(courier)?.let { reason ->
             return RiderWorkAvailability(
@@ -722,7 +744,8 @@ class DeliveryMissionService(
         )
         // A rider can still accept their own single reserved offer, but cannot take another assignment.
         val reservedOffer = reservations.singleOrNull()?.takeIf {
-            it.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER && testBoundaryAllows(it.orderId, courier.id)
+            it.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER && testBoundaryAllows(it.orderId, courier.id) &&
+                eligibility.matchesPickup(courier.id, it)
         }
         val atCapacity = reservations.isNotEmpty() && reservedOffer == null
         return RiderWorkAvailability(
@@ -738,20 +761,26 @@ class DeliveryMissionService(
         require(actorId.isNotBlank()) { "actorId cannot be blank." }
         val courier = couriers.findByUserId(actorId)
         val resolvedCourierId = courier?.id ?: courierIdForActor(actorId) ?: return emptyList()
-        val assigned = listForCourier(resolvedCourierId, emptySet())
+        val assigned = repository.findByCourierIdOrderByUpdatedAtDesc(resolvedCourierId)
         val profileAvailable = eligibility.profileReason(courier) == null
         val reservations = assigned.count { it.status in eligibility.reservedStatuses }
-        val visibleAssigned = assigned.filter { it.status !in pendingAssignmentStatuses || (profileAvailable && reservations == 1) }
+        val visibleAssigned = assigned.filter {
+            it.status !in pendingAssignmentStatuses ||
+                (profileAvailable && reservations == 1 && eligibility.matchesPickup(resolvedCourierId, it))
+        }
         val availableOffers = if (courier != null && profileAvailable && reservations == 0) {
             repository.findSharedOffersForRider(DeliveryMissionRecordStatus.OFFERED_TO_COURIER, courier.id)
-                .filter { eligibility.matchesOpenOffer(courier, it.deliveryMode, it.subscriberPriority) }
-                .map(::missionSnapshot)
+                .filter {
+                    eligibility.matchesOpenOffer(courier, it.deliveryMode, it.subscriberPriority) &&
+                        eligibility.matchesPickup(courier.id, it)
+                }
         } else emptyList()
         val now = Instant.now()
         return (visibleAssigned + availableOffers)
             .filter { testBoundaryAllows(it.orderId, resolvedCourierId) }
             .filter { it.status != DeliveryMissionRecordStatus.OFFERED_TO_COURIER || now.isBefore(offerDeadline(it.updatedAt)) }
             .sortedByDescending { it.updatedAt }
+            .map(::missionSnapshot)
             .map { riderRoute(it, actorId, includeRecipientDetails = !summary, offerServerTime = now) }
     }
 
@@ -767,7 +796,8 @@ class DeliveryMissionService(
             } == true
         ) return false
         val courier = couriers.findByUserId(actorId) ?: return false
-        return eligibility.rejection(courier, mission.id) == null &&
+        val record = find(mission.id) ?: return false
+        return eligibility.rejection(courier, record) == null &&
             (!openOffer || eligibility.matchesOpenOffer(courier, mission.deliveryMode, mission.subscriberPriority))
     }
 
@@ -817,8 +847,8 @@ class DeliveryMissionService(
             ?.takeIf { it.active }
         val storefrontArea = storefront?.area?.trim()?.takeIf(String::isNotBlank)
         val operatorOrigin = mission.merchantSubOrderId == null && mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS
-        val finalConsolidation = if (operatorOrigin) finalConsolidationFor(order.id, mission.deliveryCode) else null
-        val relayPickup = if (operatorOrigin && finalConsolidation == null) relayPickupFor(mission.id, order.id) else null
+        val finalConsolidation = if (operatorOrigin) pickupLookup.finalConsolidationFor(order.id, mission.deliveryCode) else null
+        val relayPickup = if (operatorOrigin && finalConsolidation == null) pickupLookup.relayPickupFor(mission.id, order.id) else null
         val pickupSite = relayPickup?.relayPoint
         val pickupDetailsAllowed = includePickupContact && assigned && mission.status == DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER
         val finalPickupSite = if (pickupDetailsAllowed && finalConsolidation != null) {
@@ -1114,7 +1144,7 @@ class DeliveryMissionService(
         }
         val courier = linkedCourier
             ?: return rejected("courier_unavailable", "An active linked courier account is required for a new assignment.")
-        eligibility.rejection(courier, missionId, evaluatedAt)?.let { return it }
+        eligibility.rejection(courier, mission, evaluatedAt)?.let { return it }
         if (mission.courierId == null && !eligibility.matchesOpenOffer(courier, mission.deliveryMode, mission.subscriberPriority)) {
             return rejected("courier_fleet_mismatch", "This courier is not eligible for this delivery mode.")
         }
@@ -1157,7 +1187,7 @@ class DeliveryMissionService(
         val targetedCourier = mission.courierId
         if (targetedCourier == null) {
             val courier = linkedCourier ?: return false
-            if (eligibility.rejection(courier, missionId, evaluatedAt) != null ||
+            if (eligibility.rejection(courier, mission, evaluatedAt) != null ||
                 !eligibility.matchesOpenOffer(courier, mission.deliveryMode, mission.subscriberPriority)
             ) return false
         } else if (targetedCourier != courierId) {
@@ -1761,21 +1791,11 @@ class DeliveryMissionService(
         return objectMapper.readTree(manifest.sellerPackagesJson).any { it.path("subOrderId").asText() == subOrderId }
     }
 
-    private fun finalConsolidationFor(orderId: String, deliveryCode: String): ConsolidationManifestRecord? {
-        if (!deliveryCode.startsWith("SEQ-FINAL-")) return null
-        return consolidationManifests.findByOrderId(orderId)?.takeIf {
-            !it.finalPackageId.isNullOrBlank() && deliveryCode == finalDeliveryCode(it.id)
-        }
-    }
-
-    private fun relayPickupFor(missionId: String, orderId: String): RelayParcelRecord? =
-        relayParcels.findByRiderPickupMissionId(missionId)?.takeIf { it.orderId == orderId }
-
     private fun operatorPickupSource(mission: DeliveryMission): OperatorPickupSource? {
         if (mission.merchantSubOrderId != null || mission.destinationType != DeliveryMissionRecordDestination.CUSTOMER_ADDRESS) return null
         return when {
-            finalConsolidationFor(mission.orderId, mission.deliveryCode) != null -> OperatorPickupSource.SEQUO_CONSOLIDATION
-            relayPickupFor(requireNotNull(mission.id), mission.orderId) != null -> OperatorPickupSource.RELAY_POINT
+            pickupLookup.finalConsolidationFor(mission.orderId, mission.deliveryCode) != null -> OperatorPickupSource.SEQUO_CONSOLIDATION
+            pickupLookup.relayPickupFor(requireNotNull(mission.id), mission.orderId) != null -> OperatorPickupSource.RELAY_POINT
             else -> null
         }
     }
@@ -1933,14 +1953,14 @@ class DeliveryMissionService(
         if (mission.destinationType == DeliveryMissionRecordDestination.SEQUO_CONSOLIDATION &&
             mission.dropoffProofActorId != null && !mission.dropoffProofMetadata.isNullOrBlank()
         ) return DeliveryParcelHolder.SEQUO
-        val reserved = relayPickupFor(missionId, mission.orderId)
+        val reserved = pickupLookup.relayPickupFor(missionId, mission.orderId)
         if (reserved?.status?.awaitingPickup == true) return DeliveryParcelHolder.RELAY
         if (reserved?.status == RelayParcelStatus.CollectedByCourier ||
             mission.status == DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER ||
             mission.pickupAt != null || mission.pickupProofActorId != null || !mission.pickupProofMetadata.isNullOrBlank() ||
             part?.hasRecordedHandoff() == true
         ) return DeliveryParcelHolder.RIDER
-        if (finalConsolidationFor(mission.orderId, mission.deliveryCode)?.sequoCustodyAt != null) return DeliveryParcelHolder.SEQUO
+        if (pickupLookup.finalConsolidationFor(mission.orderId, mission.deliveryCode)?.sequoCustodyAt != null) return DeliveryParcelHolder.SEQUO
         return if (part != null) DeliveryParcelHolder.MERCHANT else DeliveryParcelHolder.UNKNOWN
     }
 
@@ -1979,7 +1999,7 @@ class DeliveryMissionService(
         val subOrder = merchantPart(mission)
         val finalPackage = mission.merchantSubOrderId == null &&
             mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS &&
-            finalConsolidationFor(mission.orderId, mission.deliveryCode) != null
+            pickupLookup.finalConsolidationFor(mission.orderId, mission.deliveryCode) != null
         val snapshot = mission.toSnapshot(references)
         return snapshot.copy(
             packageCount = subOrder?.packageCount ?: if (finalPackage) 1 else 0,
@@ -2166,7 +2186,7 @@ internal fun DeliveryMission.hasRecordedCustody(): Boolean =
 private fun MerchantSubOrder.hasRecordedHandoff(): Boolean =
     handedToCourierAt != null || status == MerchantSubOrderStatus.HANDED_TO_COURIER
 
-private fun RelayPointRecord.toPickupSiteSnapshot(): RiderPickupSiteSnapshot {
+internal fun RelayPointRecord.toPickupSiteSnapshot(): RiderPickupSiteSnapshot {
     val lat = latitude
     val lon = longitude
     val validPin = lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0

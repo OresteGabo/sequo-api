@@ -13,6 +13,8 @@ import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
 import dev.orestegabo.sequo_api.domain.auth.UserSession
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
+import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRecord
+import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
@@ -71,6 +73,7 @@ class RiderAvailabilityHttpTest @Autowired constructor(
     private val couriers: SettlementCourierRecordRepository,
     private val orders: CustomerOrderRecordRepository,
     private val merchants: CommerceMerchantRepository,
+    private val storefronts: MerchantStorefrontRepository,
     private val subOrders: MerchantSubOrderRepository,
     private val missions: DeliveryMissionRepository,
     private val delivery: DeliveryMissionService,
@@ -90,6 +93,91 @@ class RiderAvailabilityHttpTest @Autowired constructor(
 
     @BeforeTest
     fun clearSharedLoopbackRateBudget() = rateLimiter.resetForTests()
+
+    @Test
+    fun pickupZoneOptOutRequeuesUnacceptedTargetedWorkAndBlocksNewAllocations() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val eligibleAccount = user(RoleCode.COURIER)
+        val eligibleCourier = profile(eligibleAccount)
+        val eligibleRider = token(eligibleAccount)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission(packed = true, pickupArea = "Lomé · Tokoin")
+        val adminPath = "$operationsPath/${mission.id}"
+        val riderPath = "$missionsPath/${mission.id}"
+        read(call("POST", "$adminPath/assign", admin, mapOf("courierId" to courier.id)))
+        read(call("POST", "$adminPath/offer", admin))
+        val attempt = offerAttempt(mission.id, rider)
+
+        disableTokoin(rider)
+        val stored = missions.findById(mission.id).orElseThrow()
+        assertEquals(DeliveryMissionRecordStatus.CREATED, stored.status)
+        assertNull(stored.courierId)
+        assertNull(stored.acceptedAt)
+        assertNull(stored.pickupAt)
+        assertEquals(attempt, stored.offerAttempt)
+        assertEquals(403, call("GET", riderPath, rider).statusCode())
+        val stale = call("POST", "$riderPath/accept", rider, mapOf("offerAttempt" to attempt))
+        assertEquals(409, stale.statusCode(), stale.body())
+        assertEquals("offer_unavailable", json.readTree(stale.body())["code"].asText())
+        assertStatus(rider)
+        assertRejected("courier_pickup_zone_disabled", call("POST", "$adminPath/assign", admin, mapOf("courierId" to courier.id)))
+
+        read(call("POST", "$adminPath/assign", admin, mapOf("courierId" to eligibleCourier.id)))
+        read(call("POST", "$adminPath/offer", admin))
+        assertTrue(offerAttempt(mission.id, eligibleRider) > attempt)
+        profile(user(RoleCode.COURIER))
+        val policyMission = newPaidMission(packed = true, pickupArea = "Tokoin")
+        val policy = read(call("POST", "$operationsPath/${policyMission.id}/assign-policy", admin))
+        assertTrue(policy["courierId"].asText().isNotBlank())
+        assertFalse(policy["courierId"].asText() == courier.id)
+    }
+
+    @Test
+    fun pickupOptOutFiltersSharedOffersByOriginAndLeavesAcceptedMissionsAlone() {
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        profile(account)
+        val workingAccount = user(RoleCode.COURIER)
+        val workingCourier = profile(workingAccount)
+        val workingRider = token(workingAccount)
+        val admin = token(user(RoleCode.ADMIN))
+        fun shared(area: String?): DeliveryMissionSnapshot {
+            val mission = newPaidMission(packed = true, pickupArea = area)
+            return (delivery.transition(mission.id, "fixture-dispatch", DeliveryMissionEvent.OfferToCourier)
+                as DeliveryMissionServiceResult.Success).mission
+        }
+
+        val blocked = shared("Wuiti")
+        val otherZone = shared("Bè-Plage")
+        val unknownPickup = shared("Unclassified pickup area")
+        saveHomeDestination(unknownPickup, HomeDeliveryDestination(
+            "fixture-home", "Fixture destination", "Fixture recipient", "+22890000000", "Lomé", "Tokoin", null, 6.1774, 1.2294,
+        ))
+        assertTrue(blocked.id in missionIds(rider))
+        val attempt = offerAttempt(blocked.id, rider)
+        disableTokoin(rider)
+        val visible = missionIds(rider)
+        assertFalse(blocked.id in visible)
+        assertTrue(otherZone.id in visible)
+        assertTrue(unknownPickup.id in visible)
+        assertEquals(403, call("GET", "$missionsPath/${blocked.id}", rider).statusCode())
+        val rejected = call("POST", "$missionsPath/${blocked.id}/accept", rider, mapOf("offerAttempt" to attempt))
+        assertEquals(409, rejected.statusCode(), rejected.body())
+        assertEquals("courier_pickup_zone_disabled", json.readTree(rejected.body())["code"].asText())
+        assertTrue(blocked.id in missionIds(workingRider))
+
+        val active = newPaidMission(packed = true, pickupArea = "Tokoin")
+        val accepted = dispatchAndAccept(active.id, admin, workingCourier.id, workingRider)
+        val acceptedAttempt = missions.findById(active.id).orElseThrow().offerAttempt
+        disableTokoin(workingRider)
+        assertTrue(active.id in missionIds(workingRider))
+        val replay = read(call("POST", "$missionsPath/${active.id}/accept", workingRider,
+            mapOf("offerAttempt" to acceptedAttempt)))
+        assertEquals(accepted["acceptedAt"].asText(), replay["acceptedAt"].asText())
+        assertEquals(workingCourier.id, replay["courierId"].asText())
+    }
 
     @Test
     fun newlyEnrolledIndependentAndSalariedRidersReadOnlyTheirOwnStatus() {
@@ -1318,7 +1406,7 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         )).statusCode())
     }
 
-    private fun newPaidMission(packed: Boolean = false, courierFeeCfa: Int = 0): DeliveryMissionSnapshot {
+    private fun newPaidMission(packed: Boolean = false, courierFeeCfa: Int = 0, pickupArea: String? = null): DeliveryMissionSnapshot {
         val customer = user(RoleCode.CUSTOMER)
         val orderId = "availability-${UUID.randomUUID()}"
         val at = Instant.now()
@@ -1333,6 +1421,7 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         ))
         val parcelId = if (packed) {
             val merchant = merchants.saveAndFlush(MerchantRecord("$orderId-merchant", name = "Fixture merchant"))
+            pickupArea?.let { storefronts.saveAndFlush(MerchantStorefrontRecord(merchant.id, area = it)) }
             subOrders.saveAndFlush(MerchantSubOrder(
                 subOrderCode = "$orderId-packed", orderId = orderId, merchantId = merchant.id,
                 status = MerchantSubOrderStatus.PACKED_READY, packageCount = 2, packedReadyAt = at,
@@ -1391,6 +1480,15 @@ class RiderAvailabilityHttpTest @Autowired constructor(
 
     private fun offerAttempt(missionId: String, rider: String): Long =
         read(call("GET", "$missionsPath/$missionId", rider)).path("offerAttempt").asLong().also { assertTrue(it > 0) }
+
+    private fun disableTokoin(rider: String) {
+        val path = "/api/rider/zones/preferences"
+        val previous = read(call("GET", path, rider))
+        val changed = read(call("PUT", path, rider, mapOf(
+            "expectedVersion" to previous["version"].asLong(), "disabledZoneIds" to listOf("tokoin-universite"),
+        )))
+        assertEquals(listOf("tokoin-universite"), changed["disabledZoneIds"].map { it.asText() })
+    }
 
     private fun dispatchAndAccept(missionId: String, admin: String, courierId: String, rider: String): JsonNode {
         val dispatchPath = "$operationsPath/$missionId"

@@ -534,7 +534,7 @@ class RiderMissionController(
         requireApiInput(attempt == null || attempt > 0) { "offerAttempt must be positive." }
         when (val result = service.acceptForCourier(missionId, riderId, expectedOfferAttempt = attempt)) {
             is DeliveryMissionServiceResult.Rejected -> {
-                if (result.code in setOf("offer_unavailable", "offer_expired")) {
+                if (result.code in setOf("offer_unavailable", "offer_expired", "courier_pickup_zone_disabled")) {
                     ResponseEntity.status(409).body(DeliveryMissionController.ErrorResponse(result.code, result.message))
                 } else result.toResponse()
             }

@@ -98,6 +98,7 @@ class SecurityConfig(
             paths.matcher(HttpMethod.PATCH, "/api/merchant/catalog/products/{productId}"),
             paths.matcher("/api/rider/missions/**"),
             paths.matcher("/api/rider/payouts/account"),
+            paths.matcher("/api/rider/zones/preferences"),
             paths.matcher("/api/notifications/inbox/**"),
             paths.matcher("/api/admin/web/notifications/**"),
             paths.matcher(HttpMethod.POST, "/api/admin/web/merchants/{merchantId}/catalog/offers"),
@@ -165,7 +166,7 @@ class SecurityConfig(
                     ).hasAnyRole(*RoleGroups.AdminOnly.map { it.name }.toTypedArray())
                     .requestMatchers("/api/merchant/catalog/packaged-item-requests")
                     .hasAnyRole(RoleCode.MERCHANT_OWNER.name, RoleCode.MERCHANT_STAFF.name)
-                    .requestMatchers("/api/rider/payouts/account").hasRole(RoleCode.COURIER.name)
+                    .requestMatchers("/api/rider/payouts/account", "/api/rider/zones/preferences").hasRole(RoleCode.COURIER.name)
                     .requestMatchers(
                         "/api/shop-reports",
                         "/api/cart/**",

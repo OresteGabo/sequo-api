@@ -5,6 +5,7 @@ import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
+import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.party.CourierRecord
@@ -39,7 +40,9 @@ class CourierDispatchEligibility(
     private val users: UserRepository,
     private val availability: CourierAvailabilityService,
     private val missions: DeliveryMissionRepository,
-    private val orders: CustomerOrderRecordRepository? = null,
+    private val orders: CustomerOrderRecordRepository,
+    private val pickup: DeliveryMissionPickupLookup,
+    private val zonePreferences: RiderZonePreferencesService,
 ) {
     internal val reservedStatuses = setOf(DeliveryMissionRecordStatus.CREATED, DeliveryMissionRecordStatus.OFFERED_TO_COURIER,
         DeliveryMissionRecordStatus.ACCEPTED_BY_COURIER, DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER, DeliveryMissionRecordStatus.PROBLEM_REPORTED)
@@ -60,24 +63,40 @@ class CourierDispatchEligibility(
         return null
     }
 
-    fun rejection(courier: CourierRecord?, missionId: String, at: Instant = Instant.now()): DeliveryMissionServiceResult.Rejected? {
+    fun rejection(courier: CourierRecord?, mission: DeliveryMission, at: Instant = Instant.now()): DeliveryMissionServiceResult.Rejected? {
         if (courier == null) return reject("courier_not_found", "Select an existing courier.")
+        return dispatchRejection(courier, mission, orders.findById(mission.orderId).orElse(null), at) {
+            matchesPickup(courier.id, mission)
+        }
+    }
+
+    private fun dispatchRejection(
+        courier: CourierRecord,
+        mission: DeliveryMission,
+        order: CustomerOrderRecord?,
+        at: Instant,
+        allowsPickup: () -> Boolean,
+    ): DeliveryMissionServiceResult.Rejected? {
         profileReason(courier, at)?.let { return reject(it.code, it.message) }
-        val order = missions.findById(missionId).orElse(null)?.let { orders?.findById(it.orderId)?.orElse(null) }
+        if (!allowsPickup()) return reject("courier_pickup_zone_disabled", "This pickup zone is turned off in the rider's delivery preferences.")
         if (order != null && dev.orestegabo.sequo_api.domain.testaccess.isNoFundsTestOrder(order.paymentReference) != dev.orestegabo.sequo_api.domain.testaccess.isSeededTestRider(courier.id))
             return reject("test_order_rider_boundary", "Test orders require seeded test riders; ordinary orders require ordinary riders.")
-        if (missions.countByCourierIdAndStatusInAndIdNot(courier.id, reservedStatuses, missionId) != 0L) {
+        if (missions.countByCourierIdAndStatusInAndIdNot(courier.id, reservedStatuses, requireNotNull(mission.id)) != 0L) {
             return RiderUnavailableReason.AT_CAPACITY.let { reject(it.code, it.message) }
         }
         return null
     }
 
+    fun matchesPickup(courierId: String, mission: DeliveryMission): Boolean =
+        zonePreferences.allowsPickup(courierId, pickup.zoneFor(mission))
+
     fun matchesOpenOffer(courier: CourierRecord, mode: DeliveryMissionRecordMode, subscriberPriority: Boolean): Boolean =
         DeliveryAssignmentPolicy().canAssign(mode.assignmentChannel(), subscriberPriority, configuredCourier(courier))
 
-    fun candidate(courier: CourierRecord, missionId: String, at: Instant = Instant.now()): AvailableCourier? {
-        if (rejection(courier, missionId, at) != null) return null
-        return configuredCourier(courier)
+    fun candidates(couriers: List<CourierRecord>, mission: DeliveryMission, order: CustomerOrderRecord, at: Instant): List<AvailableCourier> {
+        val matchingZones = zonePreferences.allowedCouriers(couriers.map { it.id }, pickup.zoneFor(mission))
+        return couriers.filter { courier -> dispatchRejection(courier, mission, order, at) { courier.id in matchingZones } == null }
+            .map(::configuredCourier)
     }
 
     private fun configuredCourier(courier: CourierRecord): AvailableCourier =
@@ -116,7 +135,7 @@ class GuardedDeliveryAssignmentService(
         paidOrderRejection(mission)?.let { return it }
         // Same courier-row lock is used by policy selection and administrator workforce updates.
         val courier = couriers.lockForAdministration(courierId)
-        eligibility.rejection(courier, missionId)?.let { return it }
+        eligibility.rejection(courier, mission)?.let { return it }
         val before = mission.courierId
         val result = if (reassign) delivery.reassignCourier(missionId, courierId) else delivery.assignCourier(missionId, courierId)
         if (result is DeliveryMissionServiceResult.Success) audit.record(intent, before, result.mission.courierId)
@@ -143,9 +162,8 @@ class GuardedDeliveryAssignmentService(
     private fun offerAssignedMission(mission: DeliveryMission, actor: String, at: Instant): DeliveryMissionServiceResult {
         paidOrderRejection(mission)?.let { return it }
         val courierId = mission.courierId ?: return reject("courier_assignment_required", "Assign an eligible courier before offering this mission.")
-        val missionId = requireNotNull(mission.id)
-        eligibility.rejection(couriers.lockForAdministration(courierId), missionId, at)?.let { return it }
-        return delivery.transition(missionId, actor, DeliveryMissionEvent.OfferToCourier, at = at)
+        eligibility.rejection(couriers.lockForAdministration(courierId), mission, at)?.let { return it }
+        return delivery.transition(requireNotNull(mission.id), actor, DeliveryMissionEvent.OfferToCourier, at = at)
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -187,7 +205,7 @@ class GuardedDeliveryAssignmentService(
         val mission = missions.lockForAction(missionId) ?: return reject("mission_not_found", "Delivery mission was not found.")
         if (action == DeliveryProblemResolutionAction.REQUEUE_FOR_DISPATCH) {
             paidOrderRejection(mission)?.let { return it }
-            replacement?.let { eligibility.rejection(couriers.lockForAdministration(it), missionId)?.let { rejection -> return rejection } }
+            replacement?.let { eligibility.rejection(couriers.lockForAdministration(it), mission)?.let { rejection -> return rejection } }
         }
         return delivery.resolveProblem(missionId, actor, action, reason, replacement)
     }

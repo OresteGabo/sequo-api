@@ -29,7 +29,7 @@ class PersistedDeliveryAssignmentService(private val missions: DeliveryMissionRe
         val order = requireNotNull(orders.findById(mission.orderId).orElse(null)) { "Order is unavailable." }
         require(order.paymentStatus == PaymentValidationStatus.Validated && order.orderStatus == CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT) { "Order is not paid and active." }
         // Lock the authoritative candidates in a stable order; two missions cannot consume the same last capacity.
-        val candidates = couriers.lockActiveForDispatch().mapNotNull { eligibility.candidate(it, missionId, at) }
+        val candidates = eligibility.candidates(couriers.lockActiveForDispatch(), mission, order, at)
         val result = DeliveryAssignmentPolicy().assign(DeliveryAssignmentRequest(
             channel = mission.deliveryMode.assignmentChannel(),
             subscriberOrder = mission.subscriberPriority, customerDeliveryFeeCfa = mission.customerDeliveryFeeCfa,
