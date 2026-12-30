@@ -32,6 +32,7 @@ class ApiRequestRateLimitFilter(
             path == "/payments/kkiapay" || path == "/api/payments/kkiapay/complete" -> paymentPage
             !path.startsWith("/api/") -> null
             isWrite(method) && path.startsWith("/api/delivery-requests/link/") -> deliveryLinkByOrigin
+            method == HttpMethod.POST.name() && partnerDocumentUpload.matches(path) -> partnerDocumentByOrigin
             path.startsWith("/api/payments/webhooks/") || path == "/api/payments/kkiapay/webhook" -> paymentWebhook
             isWrite(method) && authPrefixes.any(path::startsWith) -> authWrite
             isSearch(method, path) -> searchByOrigin
@@ -51,6 +52,8 @@ class ApiRequestRateLimitFilter(
         val realtimeUpgrade = ApiRateBudget("api.realtime.upgrade.ip", 120)
         val searchByOrigin = ApiRateBudget("api.search.ip", 180)
         val deliveryLinkByOrigin = ApiRateBudget("api.delivery-request.link.ip", 30)
+        val partnerDocumentByOrigin = ApiRateBudget("api.partner-document.ip", 30)
+        val partnerDocumentUpload = Regex("/api/partner-applications/(?:vendor/me|[a-f0-9-]{36})/documents/[^/]+")
     }
 }
 

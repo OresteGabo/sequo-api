@@ -81,6 +81,7 @@ class ApiContentTypeFilter : OncePerRequestFilter() {
             Regex("/api/admin/web/catalog/products/[^/]+/media/photos/(camera|generic)"),
             Regex("/api/merchant/storefront/profile/images/(logo|cover)"),
             Regex("/api/partner-applications/rider/me/review-requests/[^/]+/respond"),
+            Regex("/api/partner-applications/(?:vendor/me|[a-f0-9-]{36})/documents/[^/]+"),
             Regex("/api/rider/missions/[^/]+/problem"),
         )
         val BODY_METHODS = setOf(

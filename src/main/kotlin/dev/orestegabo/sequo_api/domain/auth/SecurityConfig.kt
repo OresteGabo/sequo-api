@@ -74,6 +74,7 @@ class SecurityConfig(
             paths.matcher("/api/admin-auth/mobile/**"),
             paths.matcher(HttpMethod.POST, "/api/admin-auth/apple-link"),
             paths.matcher("/api/partner-applications/vendor/me"),
+            paths.matcher(HttpMethod.POST, "/api/partner-applications/vendor/me/documents/{kind}"),
             paths.matcher("/api/partner-applications/rider/me"),
             paths.matcher(HttpMethod.POST, "/api/partner-applications/rider/me/verification-method"),
             paths.matcher(HttpMethod.POST, "/api/partner-applications/rider/me/review-requests/{requestId}/respond"),
@@ -144,6 +145,8 @@ class SecurityConfig(
                         HttpMethod.POST, "/api/auth/development-session", "/api/auth/demo/session", "/api/auth/test-accounts/session",
                     ).permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/partner-applications").permitAll()
+                    .requestMatchers(HttpMethod.GET, "/api/partner-applications/{id}/documents").permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/partner-applications/{id}/documents/{kind}").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/admin-auth/login-requests").permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/admin-auth/login-requests/*").permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/admin-auth/login-requests/*/exchange").permitAll()

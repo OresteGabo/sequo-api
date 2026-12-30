@@ -82,6 +82,9 @@ internal data class AdminKycRecord(
     val siteLatitude: Double?,
     val siteLongitude: Double?,
     val verifiedAt: Instant?,
+    val documentReviewRequired: Boolean,
+    val missingDocument: Boolean,
+    val requestedReplacement: Boolean,
 )
 
 internal interface AdminKycPendingCount {
@@ -91,7 +94,7 @@ internal interface AdminKycPendingCount {
     val inApp: Long
 }
 
-// An initial review request is the authoritative distinction between an in-app check and an ordinary application.
+// Rider photo requests and required Vendor/Hub documents share the online document filter.
 private const val KycJoins = """
     from PartnerApplicationRecord a
     left join RiderApplicationReviewRequestRecord initial
@@ -108,13 +111,18 @@ private const val KycFilters = """
     where (:kind is null or a.kind = :kind) and (:state is null or a.state = :state)
         and (:siteId is null or visit.siteId = :siteId)
         and (:mode is null or :mode = case when visit.applicationId is not null then 'IN_PERSON'
-            when initial.id is not null then 'IN_APP' else 'APPLICATION_ONLY' end)
+            when initial.id is not null or a.documentReviewRequired then 'IN_APP' else 'APPLICATION_ONLY' end)
 """
 private const val KycColumns = """
     select new dev.orestegabo.sequo_api.domain.admin.AdminKycRecord(
         a.id, a.kind, a.state, a.submittedJson, a.submittedAt, a.updatedAt,
         initial.id, initial.respondedAt, pendingRequest.id,
-        visit.siteId, visit.siteName, visit.siteAddress, visit.siteLatitude, visit.siteLongitude, visit.verifiedAt
+        visit.siteId, visit.siteName, visit.siteAddress, visit.siteLatitude, visit.siteLongitude, visit.verifiedAt,
+        a.documentReviewRequired,
+        case when exists (select d.id from PartnerApplicationDocumentRecord d
+            where d.applicationId = a.id and d.fileId is null) then true else false end,
+        case when exists (select d.id from PartnerApplicationDocumentRecord d
+            where d.applicationId = a.id and d.replacementReason is not null) then true else false end
     )
 """
 private const val KycOrder = """
@@ -148,7 +156,7 @@ internal interface AdminKycQueueRepository : Repository<PartnerApplicationRecord
     @Query("""
         select a.kind as kind, count(a.id) as total,
             sum(case when visit.applicationId is not null then 1 else 0 end) as inPerson,
-            sum(case when initial.id is not null and visit.applicationId is null then 1 else 0 end) as inApp
+            sum(case when (initial.id is not null or a.documentReviewRequired) and visit.applicationId is null then 1 else 0 end) as inApp
     """ + KycJoins + """
         where a.state = dev.orestegabo.sequo_api.domain.admin.PartnerApplicationState.PENDING
         group by a.kind
@@ -251,13 +259,15 @@ class AdminKycQueueService internal constructor(
         } else null
         val mode = when {
             site != null -> AdminKycMode.IN_PERSON
-            row.initialId != null -> AdminKycMode.IN_APP
+            row.initialId != null || row.documentReviewRequired -> AdminKycMode.IN_APP
             else -> AdminKycMode.APPLICATION_ONLY
         }
         val stage = if (row.state != PartnerApplicationState.PENDING) null else when {
             row.openRequestId != null && row.openRequestId != row.initialId -> AdminKycStage.AWAITING_INFORMATION
             mode == AdminKycMode.IN_PERSON && row.verifiedAt == null -> AdminKycStage.AWAITING_VISIT
-            mode == AdminKycMode.IN_APP && row.initialResponseAt == null -> AdminKycStage.AWAITING_DOCUMENTS
+            row.requestedReplacement -> AdminKycStage.AWAITING_INFORMATION
+            row.missingDocument || (row.initialId != null && mode == AdminKycMode.IN_APP && row.initialResponseAt == null) ->
+                AdminKycStage.AWAITING_DOCUMENTS
             mode == AdminKycMode.IN_PERSON -> AdminKycStage.VERIFIED_IN_PERSON
             else -> AdminKycStage.READY_FOR_REVIEW
         }

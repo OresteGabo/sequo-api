@@ -43,7 +43,8 @@ enum class RiderApplicantState { NEW, PENDING, APPROVED, REJECTED, ALREADY_PROVI
 data class PartnerDetails(val displayName: String = "", val email: String? = null, val phoneNumber: String? = null,
     val businessName: String? = null, val city: String? = "", val neighborhood: String? = "", val landmark: String? = null,
     val latitude: Double? = null, val longitude: Double? = null, val vehicleType: DeliveryVehicleType? = null)
-data class PartnerSubmission(val kind: PartnerKind?, val details: PartnerDetails, val acknowledged: Boolean = false, val idempotencyKey: String?)
+data class PartnerSubmission(val kind: PartnerKind?, val details: PartnerDetails, val acknowledged: Boolean = false,
+    val idempotencyKey: String?, val documentAccessKey: String? = null)
 data class PartnerPreviewRequest(val kind: PartnerKind?, val details: PartnerDetails, val applicationId: String? = null)
 data class PartnerRegisterRequest(val details: PartnerDetails, val reason: String?, val idempotencyKey: String?,
     val expectedUserUpdatedAt: Instant? = null, val workforceType: DeliveryWorkforceType? = null,
@@ -58,7 +59,9 @@ data class RiderInPersonVerificationRequest(val visitReference: String?, val che
     val expectedApplicationUpdatedAt: Instant?, val idempotencyKey: String?)
 data class PartnerMatchedUser(val id: String, val publicReference: String, val displayName: String?, val email: String?, val phoneNumber: String?, val roles: List<RoleCode>, val updatedAt: Instant)
 data class PartnerPreview(val details: PartnerDetails, val existingAccount: PartnerMatchedUser?)
-data class PartnerReceipt(val id: String, val state: String = "RECEIVED")
+data class PartnerReceipt(val id: String, val state: String = "RECEIVED",
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val documentReview: PartnerDocumentReview? = null)
 data class VendorApplicationSubmission(
     val displayName: String = "",
     val businessName: String = "",
@@ -66,6 +69,7 @@ data class VendorApplicationSubmission(
     val neighborhood: String = "",
     val landmark: String? = null,
     val acknowledged: Boolean = false,
+    val documentsRequired: Boolean? = null,
 )
 data class VendorApplicantStatus(
     val state: VendorApplicantState,
@@ -76,6 +80,8 @@ data class VendorApplicantStatus(
     val approvedMerchantId: String? = null,
     val businessName: String? = null,
     val area: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val documentReview: PartnerDocumentReview? = null,
 )
 data class RiderApplicationSubmission(
     val displayName: String = "",
@@ -115,6 +121,8 @@ class PartnerApplicationRecord(@Id val id: String = UUID.randomUUID().toString()
     @Column(name = "review_reason", length = 1000) var reviewReason: String? = null,
     @Column(name = "applicant_decision_message", length = 1000) var applicantDecisionMessage: String? = null,
     @Column(name = "operation_id") var operationId: String? = null,
+    @Column(name = "document_review_required", nullable = false, updatable = false) val documentReviewRequired: Boolean = false,
+    @Column(name = "document_access_key_hash", updatable = false, length = 64) val documentAccessKeyHash: String? = null,
     @Version @Column(nullable = false) var version: Long = 0)
 interface PartnerApplicationRepository : JpaRepository<PartnerApplicationRecord, String> {
     @Lock(LockModeType.PESSIMISTIC_WRITE) @Query("select a from PartnerApplicationRecord a where a.id = :id")
@@ -159,7 +167,9 @@ data class PartnerApplicationDto(val id: String, val kind: PartnerKind, val stat
     val submittedAt: Instant, val updatedAt: Instant, val reviewReason: String?, val reviewerUserId: String?, val operation: PartnerOperationDto?,
     val history: List<PartnerOperationDto>, val reviewRequests: List<RiderApplicationReviewRequestDto> = emptyList(),
     val canRequestInformation: Boolean = false, val decisionMessage: String? = null, val signedInRiderApplicant: Boolean = false,
-    val verification: RiderVerificationDto? = null)
+    val verification: RiderVerificationDto? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val documentReview: PartnerDocumentReview? = null)
 
 private const val MaxRiderReviewRounds = 10
 private const val InitialRiderVerificationRequest = "rider-initial-verification"
@@ -172,7 +182,8 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     private val references: PublicReferenceRegistry, private val em: EntityManager,
     private val rejectionEmails: PartnerRejectionEmailOutbox, private val couriers: SettlementCourierRecordRepository,
     private val courierAvailability: CourierAvailabilityService, private val riderReview: RiderApplicationReviewEvidence,
-    private val riderVerificationSites: RiderVerificationSites, private val riderVerificationVisits: RiderVerificationVisitRepository) {
+    private val riderVerificationSites: RiderVerificationSites, private val riderVerificationVisits: RiderVerificationVisitRepository,
+    private val partnerDocuments: PartnerApplicationDocuments) {
     private val json = ObjectMapper()
     private fun hash(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
     private fun key(value: String?) = ApiInputPolicy.requiredIdempotencyKey(value.orEmpty())
@@ -240,13 +251,52 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     @Transactional fun submit(r: PartnerSubmission): PartnerReceipt {
         require(r.acknowledged) { "Confirm that SEQUO may review and contact you about your application." }
         val kind = requireNotNull(r.kind) { "Choose a partner type." }; val details = clean(kind, r.details)
-        val retry = "public:" + key(r.idempotencyKey); val digest = hash(kind.name + json.writeValueAsString(details))
+        val accessKey = r.documentAccessKey
+        requireApiInput(accessKey == null || (kind != PartnerKind.RIDER && PartnerDocumentAccessKey.matches(accessKey))) {
+            "Use a valid private document access code for this application."
+        }
+        val accessHash = accessKey?.let(::hash)
+        val retry = "public:" + key(r.idempotencyKey)
+        val digest = hash(kind.name + json.writeValueAsString(details) + accessHash.orEmpty())
         operations.findByIdempotencyKey(retry)?.let {
             if (it.action != "SUBMIT" || it.intentHash != digest) conflict("partner_retry_conflict", "This saved submission differs. Use the original details for a retry.")
-            return PartnerReceipt(requireNotNull(it.applicationId))
+            val id = requireNotNull(it.applicationId)
+            val review = if (accessHash != null) applications.findById(id).orElseThrow().let { application -> partnerDocuments.status(application) } else null
+            return PartnerReceipt(id, documentReview = review)
         }
-        return PartnerReceipt(createApplication(kind, details, retry, digest).id)
+        val application = createApplication(kind, details, retry, digest,
+            documentsRequired = accessHash != null, documentAccessKeyHash = accessHash)
+        return PartnerReceipt(application.id, documentReview = partnerDocuments.status(application))
     }
+
+    @Transactional(readOnly = true)
+    fun portalDocuments(id: String, authorization: String?): PartnerPortalDocumentStatus =
+        portalDocumentStatus(portalApplication(id, authorization))
+
+    @Transactional
+    fun uploadPortalDocument(id: String, authorization: String?, kind: PartnerDocumentKind,
+        expectedRevision: String, file: MultipartFile): PartnerPortalDocumentStatus {
+        val authorized = portalApplication(id, authorization)
+        val application = applications.lockForReview(authorized.id)?.also(em::refresh)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        if (partnerDocuments.receive(application, kind, expectedRevision, file)) application.updatedAt = next(application.updatedAt)
+        return portalDocumentStatus(application)
+    }
+
+    private fun portalApplication(id: String, authorization: String?): PartnerApplicationRecord {
+        val prefix = "Application "
+        val accessKey = authorization?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)
+        val denied = ResponseStatusException(HttpStatus.NOT_FOUND)
+        if (accessKey == null || !PartnerDocumentAccessKey.matches(accessKey) || !PartnerDocumentRevision.matches(id)) throw denied
+        val application = applications.findById(id).orElseThrow { denied }
+        val stored = application.documentAccessKeyHash ?: throw denied
+        if (!MessageDigest.isEqual(stored.toByteArray(StandardCharsets.US_ASCII),
+                hash(accessKey).toByteArray(StandardCharsets.US_ASCII))) throw denied
+        return application
+    }
+
+    private fun portalDocumentStatus(application: PartnerApplicationRecord) =
+        PartnerPortalDocumentStatus(application.state, checkNotNull(partnerDocuments.status(application)))
 
     @Transactional(readOnly = true)
     fun vendorStatus(userId: String): VendorApplicantStatus {
@@ -279,7 +329,18 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             "vendor-applicant:" + hash(userId),
             hash(PartnerKind.VENDOR.name + json.writeValueAsString(details)),
             userId,
+            documentsRequired = submission.documentsRequired == true,
         )
+        return vendorStatus(applicant, application)
+    }
+
+    @Transactional
+    fun uploadVendorDocument(userId: String, kind: PartnerDocumentKind,
+        expectedRevision: String, file: MultipartFile): VendorApplicantStatus {
+        val application = applications.lockByApplicant(PartnerKind.VENDOR, userId)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        val applicant = requireApplicant(users.lockCheckoutOwner(userId)?.also(em::refresh))
+        if (partnerDocuments.receive(application, kind, expectedRevision, file)) application.updatedAt = next(application.updatedAt)
         return vendorStatus(applicant, application)
     }
 
@@ -467,15 +528,19 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             approvedMerchantId = merchant?.id,
             businessName = merchant?.name,
             area = merchant?.let { em.find(MerchantStorefrontRecord::class.java, it.id)?.area },
+            documentReview = application?.let { partnerDocuments.status(it) },
         )
     }
 
-    private fun createApplication(kind: PartnerKind, details: PartnerDetails, retry: String, digest: String, applicantId: String? = null): PartnerApplicationRecord {
+    private fun createApplication(kind: PartnerKind, details: PartnerDetails, retry: String, digest: String,
+        applicantId: String? = null, documentsRequired: Boolean = false, documentAccessKeyHash: String? = null): PartnerApplicationRecord {
         val application = applications.saveAndFlush(PartnerApplicationRecord(
             kind = kind, submittedJson = json.writeValueAsString(details), applicantUserId = applicantId,
+            documentReviewRequired = documentsRequired, documentAccessKeyHash = documentAccessKeyHash,
         ))
         operations.saveAndFlush(PartnerOnboardingOperation(actorUserId = applicantId, applicationId = application.id, kind = kind, action = "SUBMIT", userId = applicantId, entityId = null,
             detailsJson = application.submittedJson, reason = "Applicant submitted details for review; no account authority granted. Privacy notice 2026-11-09 acknowledged.", idempotencyKey = retry, intentHash = digest))
+        if (documentsRequired) partnerDocuments.start(application)
         return application
     }
     @Transactional(readOnly = true) fun list(kind: PartnerKind, state: PartnerApplicationState, limit: Int) = applications.findByKindAndStateOrderBySubmittedAtAsc(kind, state, PageRequest.of(0, limit.coerceIn(1, 100))).map(::dto)
@@ -576,9 +641,41 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         return detailedDto(application)
     }
 
+    @Transactional
+    fun requestPartnerDocumentReplacement(actorId: String, id: String, kind: PartnerDocumentKind,
+        input: PartnerDocumentReplacementRequest): PartnerApplicationDto {
+        val reviewer = actor(actorId)
+        requireAnotherReviewer(id, actorId)
+        val reason = why(reviewText(input.message))
+        val retry = "partner-document:" + key(input.idempotencyKey)
+        val digest = hash(json.writeValueAsString(listOf(actorId, id, kind.name, reason, input.expectedApplicationUpdatedAt?.toString())))
+        val application = applications.lockForReview(id)?.also(em::refresh) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        application.applicantUserId?.let { userId ->
+            val applicant = users.findById(userId).orElse(null)
+                ?: conflict("partner_account_unavailable", "The applicant account is unavailable.")
+            requireReviewableAccount(applicant, reviewer)
+        }
+        operations.findByIdempotencyKey(retry)?.let {
+            if (it.intentHash != digest || it.action != "REQUEST_DOCUMENT_REPLACEMENT") {
+                conflict("partner_retry_conflict", "This retry belongs to another reviewed action.")
+            }
+            return detailedDto(application)
+        }
+        requirePending(application, input.expectedApplicationUpdatedAt)
+        partnerDocuments.requestReplacement(application, kind, reason)
+        val now = next(application.updatedAt)
+        operations.saveAndFlush(PartnerOnboardingOperation(actorUserId = actorId, applicationId = id,
+            kind = application.kind, action = "REQUEST_DOCUMENT_REPLACEMENT", userId = application.applicantUserId,
+            entityId = null, detailsJson = json.writeValueAsString(PartnerDetails()),
+            reason = reason, idempotencyKey = retry, intentHash = digest, createdAt = now))
+        application.updatedAt = now
+        return detailedDto(application)
+    }
+
     @Transactional(readOnly = true)
-    fun riderReviewAttachment(id: String, fileId: String): RiderApplicationReviewDownload =
-        riderReview.findAttachment(id, fileId) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+    fun reviewAttachment(id: String, fileId: String): RiderApplicationReviewDownload =
+        partnerDocuments.attachment(id, fileId) ?: riderReview.findAttachment(id, fileId)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
 
     private fun requirePending(application: PartnerApplicationRecord, expectedUpdatedAt: Instant? = application.updatedAt) {
         if (application.state != PartnerApplicationState.PENDING || application.updatedAt != expectedUpdatedAt) {
@@ -608,6 +705,9 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         if (application != null) {
             require(application.kind == kind) { "Application type cannot be changed." }
             requirePending(application, r.expectedApplicationUpdatedAt)
+            if (!partnerDocuments.readyToApprove(application)) {
+                conflict("partner_documents_incomplete", "Wait for all required documents and requested replacements before approving.")
+            }
             if (kind == PartnerKind.RIDER && riderReview.hasOpenRequest(application.id)) {
                 conflict("rider_review_request_open", "Wait for the applicant to respond before approving this application.")
             }
@@ -721,7 +821,8 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         a.operationId?.let { operations.findById(it).orElse(null)?.let(::dto) }, operations.findTop50ByApplicationIdOrderByCreatedAtAsc(a.id).map(::dto))
     private fun detailedDto(a: PartnerApplicationRecord): PartnerApplicationDto {
         val summary = dto(a)
-        if (a.kind != PartnerKind.RIDER || a.applicantUserId == null) return summary
+        if (a.kind != PartnerKind.RIDER) return summary.copy(documentReview = partnerDocuments.status(a, reviewer = true))
+        if (a.applicantUserId == null) return summary
         val requests = riderReview.list(a.id)
         return summary.copy(reviewRequests = requests, decisionMessage = a.applicantDecisionMessage, signedInRiderApplicant = true,
             canRequestInformation = a.state == PartnerApplicationState.PENDING && requests.none { it.respondedAt == null } &&
@@ -742,6 +843,19 @@ class PartnerOnboardingController(
         if (!decision.allowed) return ResponseEntity.status(429).header("Retry-After", decision.retryAfterSeconds.toString()).body(mapOf("code" to "rate_limited", "message" to "Please wait before submitting another application."))
         return ok(service.submit(r))
     }
+    @GetMapping("/api/partner-applications/{id}/documents")
+    fun portalDocuments(@PathVariable id: String,
+        @RequestHeader(HttpHeaders.AUTHORIZATION, required = false) authorization: String?): ResponseEntity<Any> =
+        ok(service.portalDocuments(id, authorization))
+
+    @PostMapping("/api/partner-applications/{id}/documents/{kind}", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun uploadPortalDocument(@PathVariable id: String, @PathVariable kind: PartnerDocumentKind,
+        @RequestHeader(HttpHeaders.AUTHORIZATION, required = false) authorization: String?,
+        @RequestParam expectedDocumentRevision: String,
+        @RequestParam("attachment") attachments: List<MultipartFile>,
+        request: HttpServletRequest): ResponseEntity<Any> =
+        ok(service.uploadPortalDocument(id, authorization, kind, expectedDocumentRevision, documentFile(attachments, request)))
+
     @GetMapping("/api/partner-applications/vendor/me")
     fun vendorStatus(@AuthenticationPrincipal userId: String?): ResponseEntity<Any> =
         userId?.let { ok(service.vendorStatus(it)) } ?: ResponseEntity.status(401).build()
@@ -749,6 +863,23 @@ class PartnerOnboardingController(
     @PostMapping("/api/partner-applications/vendor/me")
     fun submitVendor(@AuthenticationPrincipal userId: String?, @RequestBody submission: VendorApplicationSubmission): ResponseEntity<Any> =
         userId?.let { ok(service.submitVendor(it, submission)) } ?: ResponseEntity.status(401).build()
+
+    @PostMapping("/api/partner-applications/vendor/me/documents/{kind}", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun uploadVendorDocument(@AuthenticationPrincipal userId: String?, @PathVariable kind: PartnerDocumentKind,
+        @RequestParam expectedDocumentRevision: String,
+        @RequestParam("attachment") attachments: List<MultipartFile>,
+        request: HttpServletRequest): ResponseEntity<Any> =
+        userId?.let { ok(service.uploadVendorDocument(it, kind, expectedDocumentRevision, documentFile(attachments, request))) }
+            ?: ResponseEntity.status(401).cacheControl(CacheControl.noStore()).build()
+
+    private fun documentFile(attachments: List<MultipartFile>, request: HttpServletRequest): MultipartFile {
+        val parts = request.parts
+        requireApiInput(attachments.size == 1 && parts.size == 2 &&
+            parts.any { it.name == "expectedDocumentRevision" && it.submittedFileName == null }) {
+            "Upload one document photo with its current revision."
+        }
+        return attachments.single()
+    }
 
     @GetMapping("/api/partner-applications/rider/me")
     fun riderStatus(@AuthenticationPrincipal userId: String?): ResponseEntity<Any> =
@@ -804,10 +935,15 @@ class PartnerOnboardingController(
     fun recordRiderInPersonVerification(a: Authentication?, @PathVariable id: String, @RequestBody request: RiderInPersonVerificationRequest) =
         staff(a) { service.recordRiderInPersonVerification(a!!.name, id, request) }
 
+    @PostMapping("/api/admin/web/partner-applications/{id}/documents/{kind}/request-replacement")
+    fun requestDocumentReplacement(a: Authentication?, @PathVariable id: String, @PathVariable kind: PartnerDocumentKind,
+        @RequestBody request: PartnerDocumentReplacementRequest) =
+        staff(a) { service.requestPartnerDocumentReplacement(a!!.name, id, kind, request) }
+
     @GetMapping("/api/admin/web/partner-applications/{id}/review-attachments/{fileId}")
-    fun riderReviewAttachment(a: Authentication?, @PathVariable id: String, @PathVariable fileId: String): ResponseEntity<ByteArray> {
-        staffDenial(a)?.let { return ResponseEntity.status(it).build() }
-        val file = service.riderReviewAttachment(id, fileId)
+    fun reviewAttachment(a: Authentication?, @PathVariable id: String, @PathVariable fileId: String): ResponseEntity<ByteArray> {
+        staffDenial(a)?.let { return ResponseEntity.status(it).cacheControl(CacheControl.noStore()).build() }
+        val file = service.reviewAttachment(id, fileId)
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
             .contentType(MediaType.parseMediaType(file.contentType)).contentLength(file.byteSize.toLong())
             .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(file.fileName, StandardCharsets.UTF_8).build().toString())
