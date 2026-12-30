@@ -1,0 +1,1 @@
+ALTER TABLE couriers ADD COLUMN available_for_offers BOOLEAN NOT NULL DEFAULT TRUE;

@@ -16,8 +16,13 @@ import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
 import dev.orestegabo.sequo_api.domain.order.FulfillmentPriority
+import dev.orestegabo.sequo_api.domain.order.HomeDeliveryDestination
 import dev.orestegabo.sequo_api.domain.order.OrderRoute
 import dev.orestegabo.sequo_api.domain.order.OrderServiceLevel
+import dev.orestegabo.sequo_api.domain.order.PendingOrderProcessingRequestPayload
+import dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutRecord
+import dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutRepository
+import dev.orestegabo.sequo_api.domain.order.PendingPaymentCheckoutStatus
 import dev.orestegabo.sequo_api.domain.party.CourierRecord
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
 import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
@@ -65,6 +70,7 @@ class RiderAvailabilityHttpTest @Autowired constructor(
     private val availability: CourierAvailabilityService,
     private val jdbc: JdbcTemplate,
     private val transactions: PlatformTransactionManager,
+    private val pendingCheckouts: PendingPaymentCheckoutRepository,
     @Value("\${sequo.auth.jwt.secret}") signingSecret: String,
     @Value("\${sequo.auth.jwt.issuer:sequo-api}") issuer: String,
     @Value("\${sequo.auth.jwt.audience:sequo-mobile}") audience: String,
@@ -106,6 +112,76 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         val own = read(call("GET", "$statusPath?courierId=$firstProfile", secondToken))
         assertTrue(own["canTakeNewWork"].asBoolean())
         assertTrue(own["reason"].isNull)
+    }
+
+    @Test
+    fun riderOfferPreferenceIsSelfScopedAndIdempotent() {
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val courier = profile(account)
+        val other = user(RoleCode.COURIER)
+        profile(other)
+        val change = mapOf("availableForOffers" to false)
+
+        assertEquals(401, call("PUT", statusPath, body = change).statusCode())
+        assertEquals(403, call("PUT", statusPath, token(user(RoleCode.CUSTOMER)), change).statusCode())
+        val unlinked = token(user(RoleCode.COURIER))
+        assertFalse(read(call("GET", statusPath, unlinked))["canChangeAvailability"].asBoolean())
+        assertEquals(404, call("PUT", statusPath, unlinked, change).statusCode())
+        for (invalid in listOf(null, "false", 0)) {
+            assertEquals(400, call("PUT", statusPath, rider, mapOf("availableForOffers" to invalid)).statusCode())
+        }
+        assertTrue(read(call("GET", statusPath, rider))["availableForOffers"].asBoolean())
+
+        val response = call("PUT", statusPath, rider, change)
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(""))
+        val paused = read(response)
+        assertEquals("SELF_PAUSED", paused["reason"].asText())
+        assertFalse(paused["availableForOffers"].asBoolean())
+        assertFalse(paused["canTakeNewWork"].asBoolean())
+        assertTrue(paused["canChangeAvailability"].asBoolean())
+        val stored = couriers.findById(courier.id).orElseThrow()
+        assertFalse(stored.availableForOffers)
+        assertEquals(paused, read(call("PUT", statusPath, rider, change)))
+        assertEquals(stored.version, couriers.findById(courier.id).orElseThrow().version)
+        assertTrue(read(call("GET", statusPath, token(other)))["availableForOffers"].asBoolean())
+    }
+
+    @Test
+    fun selfPausingBlocksNewWorkAndDoesNotInterruptActiveWorkOrClearOperationsPause() {
+        val admin = token(user(RoleCode.ADMIN))
+        val account = user(RoleCode.COURIER)
+        val rider = token(account)
+        val courier = profile(account)
+        val offer = newSharedOffer()
+        val path = "$missionsPath/${offer.id}"
+        assertTrue(offer.id in missionIds(rider))
+        read(call("PUT", statusPath, rider, mapOf("availableForOffers" to false)))
+
+        assertEquals(403, call("GET", path, rider).statusCode())
+        assertRejected("courier_self_paused", call("POST", "$path/accept", rider))
+        assertRejected("courier_self_paused", call("POST", "$operationsPath/${newPaidMission().id}/assign", admin,
+            mapOf("courierId" to courier.id)))
+        assertTrue(missionIds(rider).isEmpty())
+
+        val resumed = read(call("PUT", statusPath, rider, mapOf("availableForOffers" to true)))
+        assertTrue(resumed["canTakeNewWork"].asBoolean())
+        read(call("POST", "$path/accept", rider))
+        val anotherOffer = newSharedOffer()
+        read(call("PUT", statusPath, rider, mapOf("availableForOffers" to false)))
+        assertEquals(setOf(offer.id), missionIds(rider))
+        assertEquals(403, call("GET", "$missionsPath/${anotherOffer.id}", rider).statusCode())
+
+        pause(admin, courier.id)
+        val operationsPause = read(call("PUT", statusPath, rider, mapOf("availableForOffers" to true)))
+        assertTrue(operationsPause["availableForOffers"].asBoolean())
+        assertFalse(operationsPause["canTakeNewWork"].asBoolean())
+        assertEquals("PAUSED", operationsPause["reason"].asText())
+        assertTrue(availability.isPaused(courier.id))
+        assertEquals("ACCEPTED_BY_COURIER", read(call("GET", path, rider))["status"].asText())
+        val pickup = read(call("POST", "$path/pickup/complete", rider,
+            mapOf("proofMetadata" to "Fixture pickup", "idempotencyKey" to "pickup-${offer.id}")))
+        assertEquals("PICKED_UP_FROM_SELLER", pickup["status"].asText())
     }
 
     @Test
@@ -300,6 +376,58 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         assertTrue(missionId !in missionIds(otherRider))
         assertEquals(403, call("GET", path, otherRider).statusCode())
         assertRejected("invalid_mission_transition", call("POST", "$path/accept", otherRider))
+    }
+
+    @Test
+    fun eligibleOfferDetailShowsOnlyCoarseTogoPinsBeforeAcceptance() {
+        val account = user(RoleCode.COURIER)
+        val eligible = token(account)
+        profile(account)
+        val ineligible = token(user(RoleCode.COURIER))
+        val mission = newSharedOffer()
+        val privateDestination = HomeDeliveryDestination(
+            "fixture-address", "Fixture home", "Fixture recipient", "+22890000000", "Lomé",
+            "Fixture area", "Fixture private landmark", 6.1774, 1.2294,
+        )
+        saveHomeDestination(mission, privateDestination)
+        val path = "$missionsPath/${mission.id}"
+
+        assertEquals(403, call("GET", path, ineligible).statusCode())
+        val response = call("GET", path, eligible)
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(""))
+        val preview = read(response)
+        val map = preview.path("offerMap")
+        val dropoff = map.path("dropoff")
+        assertEquals(setOf("dropoff"), map.fieldNames().asSequence().toSet())
+        assertEquals(setOf("latitude", "longitude"), dropoff.fieldNames().asSequence().toSet())
+        assertEquals(6.17, dropoff.path("latitude").asDouble())
+        assertEquals(1.23, dropoff.path("longitude").asDouble())
+        assertTrue(preview.path("homeDestination").isNull)
+        for (privateValue in listOf(
+            privateDestination.latitude.toString(), privateDestination.longitude.toString(),
+            privateDestination.recipientName, privateDestination.phoneNumber, requireNotNull(privateDestination.streetHint),
+        )) {
+            assertFalse(response.body().contains(privateValue))
+        }
+        for (listPath in listOf(missionsPath, "$missionsPath?summary=true")) {
+            val row = read(call("GET", listPath, eligible)).single { it.path("id").asText() == mission.id }
+            assertFalse(row.has("offerMap"))
+        }
+
+        val outsideTogo = newSharedOffer()
+        saveHomeDestination(outsideTogo, privateDestination.copy(latitude = 48.8566, longitude = 2.3522))
+        assertFalse(read(call("GET", "$missionsPath/${outsideTogo.id}", eligible)).has("offerMap"))
+
+        read(call("POST", "$path/accept", eligible))
+        val active = read(call("GET", path, eligible))
+        assertFalse(active.has("offerMap"))
+        assertTrue(active.path("homeDestination").isNull)
+        read(call("POST", "$path/pickup/complete", eligible,
+            mapOf("proofMetadata" to "Fixture pickup", "idempotencyKey" to "pickup-${mission.id}")))
+        val delivering = read(call("GET", path, eligible))
+        assertFalse(delivering.has("offerMap"))
+        assertEquals(privateDestination.latitude, delivering.path("homeDestination").path("latitude").asDouble())
+        assertEquals(privateDestination.longitude, delivering.path("homeDestination").path("longitude").asDouble())
     }
 
     @Test
@@ -1022,11 +1150,28 @@ class RiderAvailabilityHttpTest @Autowired constructor(
         return (result as DeliveryMissionServiceResult.Success).mission
     }
 
+    private fun saveHomeDestination(mission: DeliveryMissionSnapshot, destination: HomeDeliveryDestination) {
+        val order = orders.findById(mission.orderId).orElseThrow()
+        val request = PendingOrderProcessingRequestPayload(
+            checkoutId = order.checkoutId, customerId = order.customerId, serviceLevel = order.serviceLevel,
+            route = order.route, lines = emptyList(), deliveryDistanceKm = 3.0, referralCreditCfa = 0,
+            paymentProvider = order.paymentProvider, paymentReference = order.paymentReference,
+            countryCode = "TG", homeDestination = destination,
+        )
+        pendingCheckouts.saveAndFlush(PendingPaymentCheckoutRecord(
+            checkoutId = order.checkoutId, customerId = order.customerId, paymentProvider = order.paymentProvider,
+            paymentReference = order.paymentReference, amountCfa = order.totalCfa, requestPayload = json.writeValueAsString(request),
+            pricingPayload = "{}", status = PendingPaymentCheckoutStatus.COMPLETED, createdAt = order.createdAt, updatedAt = order.updatedAt,
+        ))
+    }
+
     private fun assertStatus(rider: String, reason: String? = null) {
         val response = call("GET", statusPath, rider)
         val state = read(response)
         assertEquals("no-store", response.headers().firstValue("Cache-Control").orElse(""))
-        assertTrue(state.fieldNames().asSequence().all { it in setOf("canTakeNewWork", "reason") })
+        assertTrue(state.fieldNames().asSequence().all {
+            it in setOf("canTakeNewWork", "reason", "availableForOffers", "canChangeAvailability")
+        })
         assertEquals(reason == null, state["canTakeNewWork"].asBoolean())
         assertEquals(reason, state["reason"]?.takeUnless(JsonNode::isNull)?.asText())
     }

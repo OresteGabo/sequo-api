@@ -30,6 +30,7 @@ import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRepository
 import dev.orestegabo.sequo_api.domain.delivery.DeliveryJourneyEventKind.*
+import dev.orestegabo.sequo_api.domain.deliveryrequest.isInTogo
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecord
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderRecordRepository
 import dev.orestegabo.sequo_api.domain.order.CustomerOrderStatus
@@ -64,6 +65,7 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import kotlin.math.floor
 
 enum class DeliveryMissionRecordMode { STANDARD, EXPRESS, PROGRAMMED, CLICK_COLLECT, RELAY }
 enum class DeliveryMissionRecordDestination { CUSTOMER_ADDRESS, RELAY_POINT, SEQUO_CONSOLIDATION }
@@ -416,7 +418,26 @@ data class DeliveryMissionSnapshot(
     val incident: DeliveryIncidentSnapshot? = null,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val journey: DeliveryAdminJourney? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val offerMap: RiderOfferMapSnapshot? = null,
 )
+
+data class RiderOfferMapSnapshot(
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val pickup: RiderOfferMapPoint?,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val dropoff: RiderOfferMapPoint?,
+)
+
+data class RiderOfferMapPoint(val latitude: Double, val longitude: Double)
+
+private fun coarseOfferPoint(latitude: Double?, longitude: Double?): RiderOfferMapPoint? {
+    if (latitude == null || longitude == null || !isInTogo(latitude, longitude)) return null
+    // Each dimension spans 0.02 degrees, about 2.2 km around Lomé.
+    val centerLatitude = (floor(latitude * 50) + 0.5) / 50
+    val centerLongitude = (floor(longitude * 50) + 0.5) / 50
+    return RiderOfferMapPoint(centerLatitude, centerLongitude).takeIf { isInTogo(it.latitude, it.longitude) }
+}
 
 data class RiderPickupSiteSnapshot(
     val city: String?,
@@ -634,9 +655,32 @@ class DeliveryMissionService(
     }
 
     @Transactional(readOnly = true)
-    fun riderWorkAvailability(actorId: String): RiderWorkAvailability {
-        val courier = couriers.findByUserId(actorId)
-        eligibility.profileReason(courier)?.let { return RiderWorkAvailability(false, it) }
+    fun riderWorkAvailability(actorId: String): RiderWorkAvailability =
+        riderWorkAvailability(couriers.findByUserId(actorId))
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    fun updateRiderWorkAvailability(actorId: String, availableForOffers: Boolean): RiderWorkAvailability {
+        val courier = couriers.lockByUserId(actorId)
+            ?: throw ApiStatusException(HttpStatus.NOT_FOUND, "A linked rider account is required to change availability.")
+        if (eligibility.profileReason(courier) == RiderUnavailableReason.ACCOUNT_UNAVAILABLE) {
+            throw ApiStatusException(HttpStatus.FORBIDDEN, "An active rider account is required to change availability.")
+        }
+        if (courier.availableForOffers != availableForOffers) {
+            courier.availableForOffers = availableForOffers
+            courier.updatedAt = Instant.now()
+        }
+        return riderWorkAvailability(courier)
+    }
+
+    private fun riderWorkAvailability(courier: CourierRecord?): RiderWorkAvailability {
+        eligibility.profileReason(courier)?.let { reason ->
+            return RiderWorkAvailability(
+                canTakeNewWork = false,
+                reason = reason,
+                availableForOffers = courier?.availableForOffers ?: false,
+                canChangeAvailability = reason != RiderUnavailableReason.ACCOUNT_UNAVAILABLE,
+            )
+        }
         val reservations = repository.findByCourierIdAndStatusInOrderByUpdatedAtDesc(
             requireNotNull(courier).id, eligibility.reservedStatuses,
         )
@@ -644,10 +688,13 @@ class DeliveryMissionService(
         val reservedOffer = reservations.singleOrNull()?.takeIf {
             it.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER && testBoundaryAllows(it.orderId, courier.id)
         }
-        if (reservations.isNotEmpty() && reservedOffer == null) {
-            return RiderWorkAvailability(false, RiderUnavailableReason.AT_CAPACITY)
-        }
-        return RiderWorkAvailability(true, null)
+        val atCapacity = reservations.isNotEmpty() && reservedOffer == null
+        return RiderWorkAvailability(
+            canTakeNewWork = !atCapacity,
+            reason = RiderUnavailableReason.AT_CAPACITY.takeIf { atCapacity },
+            availableForOffers = courier.availableForOffers,
+            canChangeAvailability = true,
+        )
     }
 
     @Transactional(readOnly = true)
@@ -700,6 +747,7 @@ class DeliveryMissionService(
         actorId: String,
         includeRecipientDetails: Boolean = true,
         includePickupContact: Boolean = false,
+        includeOfferMap: Boolean = false,
     ): DeliveryMissionSnapshot {
         val courierId = courierIdForActor(actorId)
         if(courierId != null && !testBoundaryAllows(mission.orderId,courierId)) throw org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN)
@@ -753,6 +801,25 @@ class DeliveryMissionService(
                 ?: relayDepositParcelId(mission.id)
             references.referenceOrNull(PublicReferenceKind.PARCEL, parcelId)
         } else null
+        val offerMap = if (includeOfferMap && mission.status == DeliveryMissionRecordStatus.OFFERED_TO_COURIER &&
+            order.paymentStatus == PaymentValidationStatus.Validated && order.orderStatus == CustomerOrderStatus.ACCEPTED_FOR_FULFILLMENT
+        ) {
+            val pickup = if (finalConsolidation != null) {
+                consolidationReceivingSite.finalPickupSite()?.let { coarseOfferPoint(it.latitude, it.longitude) }
+            } else {
+                coarseOfferPoint(pickupSite?.latitude, pickupSite?.longitude)
+            }
+            val dropoff = when (mission.destinationType) {
+                DeliveryMissionRecordDestination.CUSTOMER_ADDRESS -> coarseOfferPoint(destination?.latitude, destination?.longitude)
+                DeliveryMissionRecordDestination.RELAY_POINT -> when {
+                    relayDestination != null -> coarseOfferPoint(relayDestination.latitude, relayDestination.longitude)
+                    else -> coarseOfferPoint(legacyRelay?.latitude, legacyRelay?.longitude)
+                }
+                DeliveryMissionRecordDestination.SEQUO_CONSOLIDATION ->
+                    consolidationReceivingSite.receivingSite()?.let { coarseOfferPoint(it.latitude, it.longitude) }
+            }
+            RiderOfferMapSnapshot(pickup, dropoff).takeIf { pickup != null || dropoff != null }
+        } else null
         return riderSnapshot.copy(
             packageCount = subOrder?.packageCount ?: if (finalConsolidation != null || relayPickup != null) 1 else mission.packageCount,
             merchantSubOrderReference = merchantReference,
@@ -793,6 +860,7 @@ class DeliveryMissionService(
                 includeRecipientDetails && assigned && mission.status == DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER &&
                     mission.destinationType == DeliveryMissionRecordDestination.CUSTOMER_ADDRESS
             },
+            offerMap = offerMap,
         )
     }
 

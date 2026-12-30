@@ -22,10 +22,16 @@ enum class RiderUnavailableReason(internal val code: String, internal val messag
     PAUSED("courier_paused", "Courier is paused and cannot receive delivery missions."),
     WORKFORCE_UNSET("courier_workforce_unknown", "Review the courier workforce before assigning."),
     VEHICLE_UNSUPPORTED("courier_vehicle_unknown", "A supported courier vehicle is required."),
+    SELF_PAUSED("courier_self_paused", "Courier has stopped accepting new offers."),
     AT_CAPACITY("courier_capacity_exhausted", "Courier already has an active mission."),
 }
 
-data class RiderWorkAvailability(val canTakeNewWork: Boolean, val reason: RiderUnavailableReason?)
+data class RiderWorkAvailability(
+    val canTakeNewWork: Boolean,
+    val reason: RiderUnavailableReason?,
+    val availableForOffers: Boolean,
+    val canChangeAvailability: Boolean,
+)
 
 /** Shared by automated policy selection and explicit operator assignment. Capacity remains one. */
 @Service
@@ -50,6 +56,7 @@ class CourierDispatchEligibility(
         if (isPaused()) return RiderUnavailableReason.PAUSED
         if (courierWorkforce(courier.workforceType) == null) return RiderUnavailableReason.WORKFORCE_UNSET
         if (DeliveryVehicleType.entries.none { it.name.equals(courier.vehicleType, true) }) return RiderUnavailableReason.VEHICLE_UNSUPPORTED
+        if (!courier.availableForOffers) return RiderUnavailableReason.SELF_PAUSED
         return null
     }
 

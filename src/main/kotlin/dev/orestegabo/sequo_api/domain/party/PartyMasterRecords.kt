@@ -103,6 +103,9 @@ class CourierRecord(
     @Version
     @Column(name = "version", nullable = false)
     var version: Long = 0,
+
+    @Column(name = "available_for_offers", nullable = false)
+    var availableForOffers: Boolean = true,
 )
 
 @Entity

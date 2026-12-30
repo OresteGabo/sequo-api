@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.delivery
 
+import dev.orestegabo.sequo_api.api.ApiInputException
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
@@ -17,6 +18,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
@@ -438,6 +440,7 @@ class RiderMissionController(
 ) {
     data class RiderDeclineRequest(val offerAttempt: Long)
     data class RiderReleaseRequest(val reason: String? = null, val assignmentAttempt: Long? = null)
+    data class RiderAvailabilityRequest(val availableForOffers: Boolean? = null)
 
     data class RiderActionRequest(
         val proofMetadata: String? = null,
@@ -467,6 +470,17 @@ class RiderMissionController(
         ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.riderWorkAvailability(riderId))
     }
 
+    @PutMapping("/availability")
+    fun updateAvailability(
+        authentication: Authentication?,
+        @AuthenticationPrincipal userId: String?,
+        @RequestBody request: RiderAvailabilityRequest,
+    ): ResponseEntity<Any> = riderOnly(authentication, userId) { riderId ->
+        val available = request.availableForOffers ?: throw ApiInputException("availableForOffers must be a boolean.")
+        ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(service.updateRiderWorkAvailability(riderId, available))
+    }
+
     @GetMapping("/{missionId}")
     fun get(
         authentication: Authentication?,
@@ -478,7 +492,7 @@ class RiderMissionController(
             return@riderOnly ResponseEntity.status(403).build()
         }
         ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .body(service.riderRoute(mission, riderId, includePickupContact = true))
+            .body(service.riderRoute(mission, riderId, includePickupContact = true, includeOfferMap = true))
     }
 
     @PostMapping("/{missionId}/accept")
