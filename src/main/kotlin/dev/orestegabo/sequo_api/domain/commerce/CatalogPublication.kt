@@ -3,6 +3,9 @@ package dev.orestegabo.sequo_api.domain.commerce
 import dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus
 import dev.orestegabo.sequo_api.domain.catalog.ProductRecord
 import dev.orestegabo.sequo_api.domain.party.MerchantRecord
+import dev.orestegabo.sequo_api.domain.testaccess.TestOrderPolicy
+import org.springframework.core.env.Environment
+import org.springframework.core.env.Profiles
 import org.springframework.stereotype.Service
 import java.time.Instant
 
@@ -11,11 +14,24 @@ internal const val PublicCatalogOfferShopEligibility = """
     exists (
         select shop.id from MerchantRecord shop where shop.id = offer.merchantId and shop.status = 'ACTIVE'
           and (shop.moderationSuspendedUntil is null or shop.moderationSuspendedUntil <= :now)
+          and (:includeTestListings = true or (
+              lower(shop.id) not like 'demo-v1-%'
+              and upper(trim(shop.name)) not like '[TEST]%'
+              and upper(trim(shop.name)) not like '[DEMO]%'
+          ))
           and not exists (
               select storefront.merchantId from MerchantStorefrontRecord storefront
               where storefront.merchantId = shop.id and storefront.active = false
           )
     )
+"""
+
+internal const val PublicCatalogOfferTestEligibility = """
+    (:includeTestListings = true or (
+        lower(offer.id) not like 'demo-v1-%'
+        and upper(trim(offer.name)) not like '[TEST]%'
+        and upper(trim(offer.name)) not like '[DEMO]%'
+    ))
 """
 
 internal data class PublicCatalogShop(val merchant: MerchantRecord, val storefront: MerchantStorefrontRecord?)
@@ -24,16 +40,37 @@ internal data class PublicCatalogShop(val merchant: MerchantRecord, val storefro
 class CatalogPublication(
     private val merchants: CommerceMerchantRepository,
     private val storefronts: MerchantStorefrontRepository,
+    environment: Environment,
+    testOrders: TestOrderPolicy,
 ) {
+    internal val includeTestListings =
+        !environment.acceptsProfiles(Profiles.of("prod", "production")) &&
+            (environment.acceptsProfiles(Profiles.of("demo")) || testOrders.enabled)
+
     internal fun visibleShops(merchantIds: Collection<String>, now: Instant = Instant.now()): Map<String, PublicCatalogShop> {
         if (merchantIds.isEmpty()) return emptyMap()
         val profiles = storefronts.findByMerchantIdIn(merchantIds).associateBy { it.merchantId }
-        return merchants.findAllById(merchantIds).filter { it.canTradeAt(now) && profiles[it.id]?.active != false }
+        return merchants.findAllById(merchantIds)
+            .filter { visibleShop(it, profiles[it.id], now) }
             .associate { it.id to PublicCatalogShop(it, profiles[it.id]) }
     }
 
-    internal fun visible(product: ProductRecord): Boolean = product.status == CatalogProductStatus.ACTIVE &&
+    internal fun visibleShop(merchant: MerchantRecord, storefront: MerchantStorefrontRecord?, now: Instant): Boolean =
+        merchant.canTradeAt(now) && storefront?.active != false && isListingAllowed(merchant.id, merchant.name)
+
+    internal fun activeListing(product: ProductRecord): Boolean =
+        product.status == CatalogProductStatus.ACTIVE && isListingAllowed(product.id, product.name)
+
+    internal fun visible(product: ProductRecord): Boolean = activeListing(product) &&
         (product.merchantId?.let { visibleShops(listOf(it)).containsKey(it) } ?: true)
+
+    private fun isListingAllowed(id: String, name: String): Boolean {
+        val label = name.trimStart(' ')
+        val testListing = id.startsWith("demo-v1-", ignoreCase = true) ||
+            label.startsWith("[TEST]", ignoreCase = true) ||
+            label.startsWith("[DEMO]", ignoreCase = true)
+        return includeTestListings || !testListing
+    }
 }
 
 data class FirstShopReadinessDto(

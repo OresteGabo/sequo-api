@@ -300,6 +300,7 @@ interface CommerceProductRepository : JpaRepository<ProductRecord, String>, JpaS
         where target.id = :targetId
           and offer.id <> target.id
           and offer.status = dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus.ACTIVE
+          and $PublicCatalogOfferTestEligibility
           and (offer.merchantId is null or $PublicCatalogOfferShopEligibility)
           and ((target.productReferenceId is not null and offer.productReferenceId = target.productReferenceId)
                or (offer.category is not null and offer.category = target.category))
@@ -317,13 +318,16 @@ interface CommerceProductRepository : JpaRepository<ProductRecord, String>, JpaS
           offer.createdAt desc
         """
     )
-    fun findRelatedActiveProductsByCategory(targetId: String, now: Instant, pageable: Pageable): List<ProductRecord>
+    fun findRelatedActiveProductsByCategory(
+        targetId: String, now: Instant, includeTestListings: Boolean, pageable: Pageable,
+    ): List<ProductRecord>
 
     @Query(
         """
         select offer from ProductRecord offer
         where offer.productLibraryItemId = :itemId
           and offer.status = dev.orestegabo.sequo_api.domain.catalog.CatalogProductStatus.ACTIVE
+          and $PublicCatalogOfferTestEligibility
           and $PublicCatalogOfferShopEligibility
         order by
           case when offer.outOfStock then 1 else 0 end,
@@ -331,7 +335,9 @@ interface CommerceProductRepository : JpaRepository<ProductRecord, String>, JpaS
           offer.basePriceCfa, offer.merchantId, offer.id
         """,
     )
-    fun findPublicPackagedItemOffers(itemId: String, now: Instant, pageable: Pageable): Slice<ProductRecord>
+    fun findPublicPackagedItemOffers(
+        itemId: String, now: Instant, includeTestListings: Boolean, pageable: Pageable,
+    ): Slice<ProductRecord>
 
 }
 
@@ -746,7 +752,7 @@ class CommerceService(
     }
 
     private fun List<ProductRecord>.visibleOffers(shops: Map<String, PublicCatalogShop>): List<ProductRecord> =
-        filter { it.status == CatalogProductStatus.ACTIVE && (it.merchantId == null || it.merchantId in shops) }
+        filter { publication.activeListing(it) && (it.merchantId == null || it.merchantId in shops) }
 
     private fun publicCatalogDtos(
         records: List<ProductRecord>,
@@ -918,7 +924,7 @@ class CommerceService(
         libraryPage(page, limit)
         val item = productLibrary.publicItem(id) ?: libraryMissing()
         val now = Instant.now()
-        val matches = products.findPublicPackagedItemOffers(item.id, now, PageRequest.of(page, limit))
+        val matches = products.findPublicPackagedItemOffers(item.id, now, publication.includeTestListings, PageRequest.of(page, limit))
         val merchantIds = matches.mapNotNull { it.merchantId }.toSet()
         val shops = publication.visibleShops(merchantIds, now)
         val availability = merchantStores.publicOrderingAvailability(shops.keys)
@@ -955,7 +961,7 @@ class CommerceService(
         val id = publicId(PublicReferenceKind.MERCHANT, merchantId, "merchantId")
         val shop = publication.visibleShops(listOf(id))[id] ?: return null
         val published = products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(id)
-            .filter { it.status == CatalogProductStatus.ACTIVE }
+            .filter(publication::activeListing)
         if (published.isEmpty()) return null
         val availability = merchantStores.publicOrderingAvailability(listOf(id))
         return storefrontDto(shop, publicCatalogDtos(published, availability), availability[id])
@@ -967,9 +973,9 @@ class CommerceService(
         val profile = storefronts.findById(merchantId).orElse(null)
         val store = merchantStores.readinessState(merchant)
         val approved = merchant.status == "ACTIVE"
-        val visibleShop = merchant.canTradeAt(Instant.now()) && profile?.active != false
+        val visibleShop = publication.visibleShop(merchant, profile, Instant.now())
         val records = products.findByMerchantIdOrderBySortOrderAscCreatedAtDescIdAsc(merchantId)
-        val publicRecords = if (visibleShop) records.filter { it.status == CatalogProductStatus.ACTIVE } else emptyList()
+        val publicRecords = if (visibleShop) records.filter(publication::activeListing) else emptyList()
         val availability = if (store.configured) MerchantStorePolicy.orderingAvailability(store.openStatus) else null
         val storeAvailability = if (availability == null) emptyMap() else mapOf(merchantId to availability)
         val publicProducts = publicCatalogDtos(publicRecords, storeAvailability, issueReferences = false)
@@ -1041,7 +1047,7 @@ class CommerceService(
         val targetId = publicId(PublicReferenceKind.PRODUCT, safeProductId, "productId")
         val target = products.findByIdAndStatus(targetId, CatalogProductStatus.ACTIVE) ?: return emptyList()
         if (!publication.visible(target)) return emptyList()
-        val related = products.findRelatedActiveProductsByCategory(targetId, Instant.now(), PageRequest.of(0, limit))
+        val related = products.findRelatedActiveProductsByCategory(targetId, Instant.now(), publication.includeTestListings, PageRequest.of(0, limit))
         return publicCatalogDtos(related, merchantStores.publicOrderingAvailability(related.mapNotNull { it.merchantId }.distinct()))
     }
 
@@ -1062,7 +1068,6 @@ class CommerceService(
             val gallery = galleries.getValue(record.id)
             val cover = gallery.cover
             val coverUrl = cover?.publicUrl
-            val hasPrimaryCover = record.gallerySelection == null || (coverUrl != null && coverUrl == record.imageUrl)
             val galleryUrls = gallery.images.mapNotNull { it.publicUrl }
             val packagedItem = libraryItems[record.productLibraryItemId]
             val managed = record.usesLibraryManagedListing
@@ -1073,11 +1078,8 @@ class CommerceService(
                 customizations = if (showConfiguredBargaining) groups else groups.filter { it.active },
                 imageUrl = coverUrl,
                 imageUrls = if (galleryUrls.size == 1 && coverUrl != null) emptyList() else galleryUrls,
-                cameraVerified = !managed &&
-                    (cover?.cameraVerified == true || (hasPrimaryCover && record.cameraVerified)),
-                capturedAtLabel = if (!managed) {
-                    cover?.capturedAt?.toString() ?: record.capturedAtLabel.takeIf { hasPrimaryCover }
-                } else null,
+                cameraVerified = !managed && cover?.cameraVerified == true,
+                capturedAtLabel = cover?.capturedAt?.toString().takeUnless { managed },
                 name = packagedItem?.takeIf { managed }?.offerTitle() ?: record.name,
                 detail = if (managed && packagedItem != null) packagedItem.description else record.detail,
                 productLibraryItemId = record.productLibraryItemId.takeIf { showAssociation },

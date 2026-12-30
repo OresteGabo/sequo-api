@@ -81,12 +81,26 @@ class CatalogGallery(
             products.filter { it.usesLibraryManagedListing }.mapNotNull { it.productLibraryItemId },
         ),
     ): Map<String, CatalogGalleryView> {
-        val galleryRows = approvedImages(products.filterNot { it.usesLibraryManagedListing }.map { it.id })
+        val sellerOffers = products.filterNot { it.usesLibraryManagedListing }
+        val galleryRows = approvedImages(sellerOffers.map { it.id })
+        val verifiedPrimaryIds = sellerOffers.asSequence()
+            .filter { it.cameraVerified && it.imageUrl == catalogProductImagePath(it.id) }
+            .map { it.id }
+            .distinct()
+            .chunked(500)
+            .flatMap { ids ->
+                jdbc.queryForList(
+                    "select product_id from catalog_camera_payloads where product_id in (:productIds)",
+                    mapOf("productIds" to ids),
+                    String::class.java,
+                )
+            }
+            .toSet()
         return products.associate { product ->
             val gallery = if (product.usesLibraryManagedListing) {
                 libraryItems[product.productLibraryItemId]?.offerGallery(product.id) ?: CatalogGalleryView(emptyList(), null)
             } else {
-                view(product, galleryRows[product.id].orEmpty())
+                view(product, galleryRows[product.id].orEmpty(), product.id in verifiedPrimaryIds)
             }
             product.id to gallery
         }
@@ -231,8 +245,8 @@ class CatalogGallery(
         json.readValue(it, CatalogGallerySelection::class.java)
     }
 
-    private fun view(product: ProductRecord, rows: List<GalleryRow>): CatalogGalleryView {
-        val primary = product.imageUrl?.takeIf(String::isNotBlank)?.let { primaryImage(product, it) }
+    private fun view(product: ProductRecord, rows: List<GalleryRow>, verifiedPrimary: Boolean): CatalogGalleryView {
+        val primary = product.imageUrl?.takeIf(String::isNotBlank)?.let { primaryImage(product, it, verifiedPrimary) }
         val images = (listOfNotNull(primary) + rows.map { row -> row.toImage(product.kind) }).distinctBy { it.publicUrl }
         val saved = selection(product)
         val ordered = if (saved == null) images else {
@@ -243,10 +257,11 @@ class CatalogGallery(
         return CatalogGalleryView(ordered.map { it.copy(cover = it.id == coverId) }, coverId)
     }
 
-    private fun primaryImage(product: ProductRecord, url: String): CatalogGalleryImage {
+    private fun primaryImage(product: ProductRecord, url: String, verifiedPrimary: Boolean): CatalogGalleryImage {
         val ownPayload = url == catalogProductImagePath(product.id)
-        val camera = ownPayload && product.cameraVerified
-        val capture = if (camera) product.capturedAtLabel?.let { runCatching { Instant.parse(it) }.getOrNull() } else null
+        val capture = product.capturedAtLabel?.takeIf { verifiedPrimary }
+            ?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        val camera = capture != null
         val standard = approvedStandardReference?.takeIf { it.publicUrl == url }
         val generic = product.kind == CatalogProductKind.GenericSealedItem && (ownPayload || standard != null)
         val managed = isManagedUrl(url)

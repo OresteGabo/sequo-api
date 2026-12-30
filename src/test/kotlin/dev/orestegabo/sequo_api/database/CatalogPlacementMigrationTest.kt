@@ -60,6 +60,8 @@ class CatalogPlacementMigrationTest {
         """.trimIndent())
         jdbc.update("update products set product_reference_id = ? where id = 'demo-v1-essentiels-05'", umbrellaReference)
         jdbc.update("update products set product_reference_id = 'ref-custom-fixture-cotton-shirt' where id = 'existing-shirt-offer'")
+        jdbc.update("update merchant_storefronts set eta = 'Vendor estimate', rating = '4.9' where merchant_id = 'merchant-chez-ramatou'")
+        jdbc.update("update products set base_price_cfa = 17750 where id = 'pagne-wax-6-yards'")
 
         Flyway.configure().dataSource(dataSource).load().migrate()
 
@@ -97,5 +99,19 @@ class CatalogPlacementMigrationTest {
         assertEquals(false, existingAvailability["merchant_paused"])
         assertNull(existingAvailability["estimated_restock_date"])
         assertNull(existingAvailability["pause_reason"])
+
+        val storefront = jdbc.queryForMap(
+            "select distance_km, eta, rating, open_status from merchant_storefronts where merchant_id = 'merchant-chez-ramatou'",
+        )
+        assertNull(storefront["distance_km"])
+        assertNull(storefront["open_status"])
+        assertEquals("Vendor estimate", storefront["eta"])
+        assertEquals("4.9", storefront["rating"])
+        assertEquals(false, jdbc.queryForObject("select active from catalog_promotions where id = 'promo-fresh-grocery'", Boolean::class.java))
+        val seedMedia = jdbc.queryForMap("select camera_verified, captured_at_label from products where id = 'lait-frais-1l'")
+        assertEquals(false, seedMedia["camera_verified"])
+        assertNull(seedMedia["captured_at_label"])
+        assertEquals("INACTIVE", jdbc.queryForObject("select status from products where id = 'tomato-onion-basket'", String::class.java))
+        assertEquals("ACTIVE", jdbc.queryForObject("select status from products where id = 'pagne-wax-6-yards'", String::class.java))
     }
 }
