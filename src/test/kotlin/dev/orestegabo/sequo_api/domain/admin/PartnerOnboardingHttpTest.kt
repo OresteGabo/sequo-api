@@ -260,7 +260,10 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         val other = user(RoleCode.CUSTOMER)
         val reviewer = user(RoleCode.STAFF_MANAGER)
         val operator = user(RoleCode.ADMIN)
-        val initial = tree(call(riderApplication, applicant, "POST", riderDetails + ("vehicleType" to "Bicycle")))
+        val applicationBody = mapOf("displayName" to "Fixture rider applicant", "vehicleType" to "Bicycle", "acknowledged" to true)
+        val submission = call(riderApplication, applicant, "POST", applicationBody)
+        assertEquals(200, submission.statusCode(), submission.body())
+        val initial = tree(submission)
         assertEquals("IN_APP", initial["verification"]["method"].asText())
         assertEquals("fixture-desk", initial["verificationSites"].single()["id"].asText())
         val id = initial["applicationId"].asText()
@@ -333,9 +336,23 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         assertEquals(400, call(staffPath, reviewer, "POST", checked + ("checkedPhotoKinds" to listOf("IDENTITY_PHOTO"))).statusCode())
 
         val adminDetail = tree(call(adminPath, reviewer))
-        val approval = mapOf("details" to json.convertValue(adminDetail["details"], Map::class.java),
+        val saved = adminDetail["details"]
+        assertEquals("Lomé", saved["city"].asText())
+        assertEquals("", saved["neighborhood"].asText())
+        assertFalse(saved.hasNonNull("landmark"))
+        val previewPath = "admin/web/onboarding/preview"
+        val approvalDetails = mapOf("displayName" to saved["displayName"].asText(), "email" to saved["email"].asText(), "vehicleType" to "Bicycle")
+        val previewBody = mapOf("kind" to "RIDER", "details" to approvalDetails, "applicationId" to id)
+        assertEquals(400, call(previewPath, reviewer, "POST", previewBody - "applicationId").statusCode())
+        assertEquals(400, call(previewPath, reviewer, "POST", previewBody + ("applicationId" to UUID.randomUUID().toString())).statusCode())
+        val preview = call(previewPath, reviewer, "POST", previewBody)
+        assertEquals(200, preview.statusCode(), preview.body())
+        val previewed = tree(preview)
+        assertEquals(saved, previewed["details"])
+        assertEquals(applicant.id, previewed["existingAccount"]["id"].asText())
+        val approval = mapOf("details" to approvalDetails,
             "reason" to "Checked originals in person", "idempotencyKey" to UUID.randomUUID().toString(),
-            "expectedUserUpdatedAt" to applicant.updatedAt.toString(), "expectedApplicationUpdatedAt" to adminDetail["updatedAt"].asText())
+            "expectedUserUpdatedAt" to previewed["existingAccount"]["updatedAt"].asText(), "expectedApplicationUpdatedAt" to adminDetail["updatedAt"].asText())
         assertEquals(409, call("$adminPath/approve", reviewer, "POST", approval).statusCode())
         val recorded = call(staffPath, reviewer, "POST", checked + ("visitReference" to newReference.lowercase()))
         assertEquals(200, recorded.statusCode(), recorded.body())
@@ -357,9 +374,11 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         assertTrue(applicantAfterCheck["verification"]["visit"]["qrRows"].isEmpty)
         assertFalse(applicantAfterCheck["canAccessRiderWorkspace"].asBoolean())
 
-        val approved = call("$adminPath/approve", reviewer, "POST", approval +
-            ("expectedApplicationUpdatedAt" to recordedDetail["updatedAt"].asText()))
+        val finalApproval = approval + ("expectedApplicationUpdatedAt" to recordedDetail["updatedAt"].asText())
+        val approved = call("$adminPath/approve", reviewer, "POST", finalApproval)
         assertEquals(200, approved.statusCode(), approved.body())
+        assertEquals(saved, tree(approved)["details"])
+        assertEquals(tree(approved), tree(call("$adminPath/approve", reviewer, "POST", finalApproval)))
         assertEquals(401, call(riderApplication, applicant).statusCode())
         val refreshed = users.findById(requireNotNull(applicant.id)).orElseThrow()
         assertEquals("APPROVED", tree(call(riderApplication, refreshed))["state"].asText())

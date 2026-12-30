@@ -41,10 +41,10 @@ enum class PartnerApplicationState { PENDING, APPROVED, REJECTED }
 enum class VendorApplicantState { NEW, PENDING, APPROVED, REJECTED, ALREADY_PROVISIONED }
 enum class RiderApplicantState { NEW, PENDING, APPROVED, REJECTED, ALREADY_PROVISIONED }
 data class PartnerDetails(val displayName: String = "", val email: String? = null, val phoneNumber: String? = null,
-    val businessName: String? = null, val city: String = "", val neighborhood: String = "", val landmark: String? = null,
+    val businessName: String? = null, val city: String? = "", val neighborhood: String? = "", val landmark: String? = null,
     val latitude: Double? = null, val longitude: Double? = null, val vehicleType: DeliveryVehicleType? = null)
 data class PartnerSubmission(val kind: PartnerKind?, val details: PartnerDetails, val acknowledged: Boolean = false, val idempotencyKey: String?)
-data class PartnerPreviewRequest(val kind: PartnerKind?, val details: PartnerDetails)
+data class PartnerPreviewRequest(val kind: PartnerKind?, val details: PartnerDetails, val applicationId: String? = null)
 data class PartnerRegisterRequest(val details: PartnerDetails, val reason: String?, val idempotencyKey: String?,
     val expectedUserUpdatedAt: Instant? = null, val workforceType: DeliveryWorkforceType? = null,
     val expectedApplicationUpdatedAt: Instant? = null)
@@ -79,8 +79,8 @@ data class VendorApplicantStatus(
 )
 data class RiderApplicationSubmission(
     val displayName: String = "",
-    val city: String = "",
-    val neighborhood: String = "",
+    val city: String? = null,
+    val neighborhood: String? = null,
     val landmark: String? = null,
     val vehicleType: DeliveryVehicleType? = null,
     val acknowledged: Boolean = false,
@@ -124,6 +124,7 @@ interface PartnerApplicationRepository : JpaRepository<PartnerApplicationRecord,
     fun lockByApplicant(kind: PartnerKind, applicantUserId: String): PartnerApplicationRecord?
     fun findByKindAndApplicantUserId(kind: PartnerKind, applicantUserId: String): PartnerApplicationRecord?
     fun existsByIdAndApplicantUserId(id: String, applicantUserId: String): Boolean
+    fun existsByIdAndKindAndApplicantUserIdIsNotNull(id: String, kind: PartnerKind): Boolean
     fun findByKindAndStateOrderBySubmittedAtAsc(kind: PartnerKind, state: PartnerApplicationState, page: org.springframework.data.domain.Pageable): List<PartnerApplicationRecord>
 
     @Query("select a.kind as kind, count(a) as total from PartnerApplicationRecord a where a.state = :state group by a.kind")
@@ -177,7 +178,7 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     private fun key(value: String?) = ApiInputPolicy.requiredIdempotencyKey(value.orEmpty())
     private fun why(value: String?) = ApiInputPolicy.requiredLongText(value.orEmpty(), "reason", 1000)
     private fun role(kind: PartnerKind) = when(kind) { PartnerKind.VENDOR -> RoleCode.MERCHANT_OWNER; PartnerKind.RIDER -> RoleCode.COURIER; PartnerKind.HUB -> RoleCode.RELAY_PARTNER }
-    private fun clean(kind: PartnerKind, r: PartnerDetails): PartnerDetails {
+    private fun clean(kind: PartnerKind, r: PartnerDetails, signedInRiderApplication: Boolean = false): PartnerDetails {
         val email = r.email?.takeIf(String::isNotBlank)?.let { ApiInputPolicy.normalizedIdentityEmail(it) }
         val phone = r.phoneNumber?.takeIf(String::isNotBlank)?.let(auth::normalizePhone)
         require(email != null || phone != null) { "Provide an email or international phone number." }
@@ -185,12 +186,22 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         require(r.latitude == null || r.latitude.isFinite() && r.latitude in -90.0..90.0) { "Invalid latitude." }
         require(r.longitude == null || r.longitude.isFinite() && r.longitude in -180.0..180.0) { "Invalid longitude." }
         if (kind == PartnerKind.RIDER) requireNotNull(r.vehicleType) { "Select the rider vehicle." }
+        val city = if (signedInRiderApplication) {
+            ApiInputPolicy.optionalShortText(r.city, "city", 128) ?: "Lomé"
+        } else ApiInputPolicy.requiredShortText(r.city.orEmpty(), "city", 128)
+        val neighborhood = if (signedInRiderApplication) {
+            ApiInputPolicy.optionalShortText(r.neighborhood, "neighborhood", 128).orEmpty()
+        } else ApiInputPolicy.requiredShortText(r.neighborhood.orEmpty(), "neighborhood", 128)
         return PartnerDetails(ApiInputPolicy.requiredShortText(r.displayName, "displayName", 160), email, phone,
             if (kind == PartnerKind.RIDER) null else ApiInputPolicy.requiredShortText(r.businessName.orEmpty(), "businessName", if (kind == PartnerKind.HUB) 120 else 160),
-            ApiInputPolicy.requiredShortText(r.city, "city", 128), ApiInputPolicy.requiredShortText(r.neighborhood, "neighborhood", 128),
+            city, neighborhood,
             ApiInputPolicy.optionalShortText(r.landmark, "landmark", 500), r.latitude, r.longitude,
             if (kind == PartnerKind.RIDER) r.vehicleType else null)
     }
+
+    private fun isSignedInRiderApplication(kind: PartnerKind, applicationId: String?): Boolean =
+        kind == PartnerKind.RIDER && applicationId != null && applications.existsByIdAndKindAndApplicantUserIdIsNotNull(applicationId, kind)
+
     private fun actor(id: String): User {
         scopes.lockScope("GLOBAL") ?: conflict("partner_guard_unavailable", "Personnel management is unavailable.")
         val user = users.lockCheckoutOwner(id) ?: throw ResponseStatusException(HttpStatus.FORBIDDEN)
@@ -218,8 +229,12 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         }
     }
     @Transactional(readOnly = true) fun canReview(id: String): Boolean = users.findById(id).orElse(null)?.let { it.active && it.status.canAuthenticate() && it.roles.any { role -> role in RoleGroups.StaffManagers } } == true
-    @Transactional fun preview(actorId: String, kind: PartnerKind, details: PartnerDetails): PartnerPreview {
-        val actor = actor(actorId); val clean = clean(kind, details)
+    @Transactional fun preview(actorId: String, kind: PartnerKind, details: PartnerDetails, applicationId: String?): PartnerPreview {
+        val actor = actor(actorId)
+        val id = applicationId?.let { ApiInputPolicy.requiredIdentifier(it, "applicationId") }
+        val signedInRiderApplication = isSignedInRiderApplication(kind, id)
+        requireApiInput(id == null || signedInRiderApplication) { "Select a signed-in Rider application for this preview." }
+        val clean = clean(kind, details, signedInRiderApplication)
         return PartnerPreview(clean, match(clean, actor)?.let { PartnerMatchedUser(it.id!!, references.reference(PublicReferenceKind.USER, requireNotNull(it.id)), it.name, it.email, it.phoneNumber, it.roles.sortedBy(RoleCode::name), it.updatedAt) })
     }
     @Transactional fun submit(r: PartnerSubmission): PartnerReceipt {
@@ -292,7 +307,7 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             neighborhood = submission.neighborhood,
             landmark = submission.landmark,
             vehicleType = submission.vehicleType,
-        ))
+        ), signedInRiderApplication = true)
         val application = createApplication(
             PartnerKind.RIDER,
             details,
@@ -580,7 +595,9 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     }
 
     @Transactional fun register(actorId: String, kind: PartnerKind, r: PartnerRegisterRequest, applicationId: String? = null): PartnerOperationDto {
-        val actor = actor(actorId); val details = clean(kind, r.details); val reason = why(r.reason); val retry = "staff:" + key(r.idempotencyKey)
+        val actor = actor(actorId)
+        val details = clean(kind, r.details, isSignedInRiderApplication(kind, applicationId))
+        val reason = why(r.reason); val retry = "staff:" + key(r.idempotencyKey)
         val workforce = r.workforceType ?: DeliveryWorkforceType.Freelancer
         val digest = hash(json.writeValueAsString(listOf(actorId, kind.name, details, reason, r.expectedUserUpdatedAt?.toString(), workforce.name, applicationId, r.expectedApplicationUpdatedAt?.toString())))
         operations.findByIdempotencyKey(retry)?.let { if (it.actorUserId != actorId || it.intentHash != digest) conflict("partner_retry_conflict", "This retry belongs to another reviewed action."); return dto(it) }
@@ -762,7 +779,7 @@ class PartnerOnboardingController(
         return ok(service.respondToRiderReview(userId, requestId, responseNote, idempotencyKey, files.orEmpty(), evidenceSource))
     }
 
-    @PostMapping("/api/admin/web/onboarding/preview") fun preview(a: Authentication?, @RequestBody r: PartnerPreviewRequest) = staff(a) { service.preview(a!!.name, requireNotNull(r.kind), r.details) }
+    @PostMapping("/api/admin/web/onboarding/preview") fun preview(a: Authentication?, @RequestBody r: PartnerPreviewRequest) = staff(a) { service.preview(a!!.name, requireNotNull(r.kind), r.details, r.applicationId) }
     @PostMapping("/api/admin/web/onboarding/{kind}") fun register(a: Authentication?, @PathVariable kind: PartnerKind, @RequestBody r: PartnerRegisterRequest) = staff(a) { service.register(a!!.name, kind, r) }
     @GetMapping("/api/admin/web/onboarding/operations/{key}") fun operation(a: Authentication?, @PathVariable key: String) = staff(a) { mapOf("operation" to service.operation(key)) }
     @GetMapping("/api/admin/web/partner-applications") fun list(a: Authentication?, @RequestParam kind: PartnerKind, @RequestParam(defaultValue = "PENDING") state: PartnerApplicationState, @RequestParam(defaultValue = "50") limit: Int) = staff(a) { service.list(kind, state, limit) }
