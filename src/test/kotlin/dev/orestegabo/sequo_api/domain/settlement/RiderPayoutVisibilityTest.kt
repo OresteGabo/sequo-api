@@ -168,7 +168,7 @@ class RiderPayoutVisibilityTest {
             )
         )
         Mockito.`when`(ledger.findByCourierIdOrderByCreatedAtDesc("courier-1")).thenReturn(emptyList())
-        val controller = RiderPayoutController(service)
+        val controller = RiderPayoutController(service, Mockito.mock(RiderPayoutAccountService::class.java))
 
         val forbidden = controller.summary(
             TestingAuthenticationToken("customer-1", null),
