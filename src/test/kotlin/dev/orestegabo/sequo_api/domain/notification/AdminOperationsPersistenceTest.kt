@@ -17,6 +17,7 @@ import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationRecord
 import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationReviewDecision
 import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationReviewRecord
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrder
+import dev.orestegabo.sequo_api.domain.delivery.RiderZonePreferenceRecord
 import dev.orestegabo.sequo_api.domain.hub.HubLockerStatus
 import dev.orestegabo.sequo_api.domain.hub.RelayLockerGridRecord
 import dev.orestegabo.sequo_api.domain.hub.RelayLockerRecord
@@ -192,6 +193,25 @@ class AdminOperationsPersistenceTest @Autowired constructor(transactionManager: 
         assertEquals(listOf(AdminOperationsArea.PAYMENTS), change.areas)
         val payload = ObjectMapper().valueToTree<com.fasterxml.jackson.databind.JsonNode>(change)
         assertEquals(setOf("version", "areas"), payload.fieldNames().asSequence().toSet())
+    }
+
+    @Test
+    fun `zone preference changes refresh the roster only after commit`() {
+        val courierId = "operations-rider-zones"
+        transaction.executeWithoutResult {
+            entityManager.persist(CourierRecord(id = courierId, workforceType = "FREELANCER", vehicleType = "MOTO"))
+            entityManager.persist(RiderZonePreferenceRecord(courierId, revision = 1))
+        }
+        clearInvocations(broker)
+
+        transaction.executeWithoutResult {
+            val preference = entityManager.find(RiderZonePreferenceRecord::class.java, courierId)
+            preference.optOuts.add("tokoin-universite")
+            preference.revision++
+            entityManager.flush()
+            assertEquals(emptyList(), events())
+        }
+        assertEquals(listOf(AdminOperationsArea.DELIVERIES), events().single().areas)
     }
 
     @Test

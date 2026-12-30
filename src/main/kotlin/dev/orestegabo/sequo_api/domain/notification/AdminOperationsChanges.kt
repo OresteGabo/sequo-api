@@ -29,6 +29,7 @@ import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationRecord
 import dev.orestegabo.sequo_api.domain.delivery.MerchantCancellationReviewRecord
 import dev.orestegabo.sequo_api.domain.delivery.MerchantFulfillmentEscalationRecord
 import dev.orestegabo.sequo_api.domain.delivery.MerchantSubOrder
+import dev.orestegabo.sequo_api.domain.delivery.RiderZonePreferenceRecord
 import dev.orestegabo.sequo_api.domain.hub.AccountDeletionRequestRecord
 import dev.orestegabo.sequo_api.domain.hub.HubControlDecisionRecord
 import dev.orestegabo.sequo_api.domain.hub.HubOpeningHourExceptionRecord
@@ -160,6 +161,7 @@ internal class AdminOperationsChanges(
             is DeliveryMission, is CourierAvailabilityRecord -> EnumSet.of(DELIVERIES, DASHBOARD)
             is ConsolidationManifestRecord -> EnumSet.of(DELIVERIES, COOPERATIVES)
             is CourierRecord -> EnumSet.of(DELIVERIES)
+            is RiderZonePreferenceRecord -> EnumSet.of(DELIVERIES)
             is DeliveryProblemResolutionRecord -> EnumSet.of(DELIVERIES, AUDIT)
             is RelayLockerRecord, is RelayLockerGridRecord, is RelayPickupCodeRecord -> EnumSet.of(LOCKERS)
             is RelayPointRecord -> EnumSet.of(DELIVERIES, LOCKERS)
