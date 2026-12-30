@@ -111,7 +111,7 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
     @Test
     fun directoriesAndDetailFailClosedForMissingExpiredOrNonAdminRoles() {
         val paths = listOf("orders/actual-order", "couriers", "couriers/actual-courier", "rider-roster", "live-fleet",
-            "incident-queue", "relay-sites", "relay-sites/site-a", "relay-sites/site-a/slots")
+            "incident-queue", "relay-sites", "relay-sites/site-a", "relay-sites/site-a/slots", "workspace-capabilities")
         val expired = JwtService("sequo_auth_dev_secret_key_2026_v1", -60_000, 60_000, "sequo-api", "sequo-mobile")
             .generateAccessToken(UserSession(requireNotNull(admin.id), null, AuthProvider.EMAIL, setOf(RoleCode.ADMIN)))
         for (path in paths) {
