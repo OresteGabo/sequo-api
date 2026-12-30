@@ -34,6 +34,8 @@ import dev.orestegabo.sequo_api.domain.payment.PaymentValidationStatus
 import dev.orestegabo.sequo_api.domain.platform.CooperativeApprovalStatus
 import dev.orestegabo.sequo_api.domain.platform.MerchantCooperativeRecord
 import dev.orestegabo.sequo_api.domain.platform.SubscriptionPlanRecord
+import dev.orestegabo.sequo_api.domain.settlement.RiderPayoutAccountProvider
+import dev.orestegabo.sequo_api.domain.settlement.RiderPayoutAccountRecord
 import dev.orestegabo.sequo_api.domain.settlement.SettlementLedgerAccount
 import dev.orestegabo.sequo_api.domain.settlement.SettlementLedgerDirection
 import dev.orestegabo.sequo_api.domain.settlement.SettlementLedgerEntryRecord
@@ -175,6 +177,21 @@ class AdminOperationsPersistenceTest @Autowired constructor(transactionManager: 
             ))
         }
         assertEquals(listOf(listOf(AdminOperationsArea.DELIVERIES), listOf(AdminOperationsArea.PAYMENTS)), events().map { it.areas })
+        clearInvocations(broker)
+
+        transaction.executeWithoutResult {
+            entityManager.persist(RiderPayoutAccountRecord(
+                courierId = courierId, requestOrder = 1, submissionKey = "fixture-wallet",
+                provider = RiderPayoutAccountProvider.YAS_TOGO, phoneNumber = "+22899000001",
+                accountHolderName = "Fixture receiving account", submittedAt = now,
+            ))
+            entityManager.flush()
+            assertEquals(emptyList(), events())
+        }
+        val change = events().single()
+        assertEquals(listOf(AdminOperationsArea.PAYMENTS), change.areas)
+        val payload = ObjectMapper().valueToTree<com.fasterxml.jackson.databind.JsonNode>(change)
+        assertEquals(setOf("version", "areas"), payload.fieldNames().asSequence().toSet())
     }
 
     @Test

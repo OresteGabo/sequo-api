@@ -108,6 +108,8 @@ interface SettlementLedgerEntryRecordRepository : JpaRepository<SettlementLedger
 
     fun findByCourierIdOrderByCreatedAtDesc(courierId: String): List<SettlementLedgerEntryRecord>
 
+    fun findByCourierIdIn(courierIds: Collection<String>): List<SettlementLedgerEntryRecord>
+
     fun findByMerchantIdAndSourceTypeAndAccountAndCourierIdIsNullAndRelayPointIdIsNull(
         merchantId: String,
         sourceType: SettlementSourceType,
@@ -251,40 +253,76 @@ class SettlementPersistenceService(
     }
 
     @Transactional(readOnly = true)
-    fun riderPayoutSummary(userId: String): RiderPayoutSummaryResponse {
-        val context = riderPayoutContext(userId)
+    fun riderPayoutSummary(userId: String): RiderPayoutSummaryResponse = riderPayoutSummary(riderPayoutContext(userId))
+
+    @Transactional(readOnly = true)
+    internal fun adminRiderPayoutSummary(courier: CourierRecord): RiderPayoutSummaryResponse =
+        riderPayoutSummary(riderPayoutContext(courier))
+
+    @Transactional(readOnly = true)
+    internal fun recordedRiderPay(courierRecords: List<CourierRecord>): Map<String, RecordedRiderPay> =
+        buildMap {
+            for (batch in courierRecords.chunked(200)) {
+                val entriesByCourier = ledger.findByCourierIdIn(batch.map { it.id })
+                    .groupBy({ it.courierId }, { it.toDomain() })
+                for (courier in batch) {
+                    put(courier.id, summarizeRiderLedger(riderPayoutContext(courier), entriesByCourier[courier.id].orEmpty()))
+                }
+            }
+        }
+
+    private fun riderPayoutSummary(context: RiderPayoutContext): RiderPayoutSummaryResponse {
         val rows = ledger.findByCourierIdOrderByCreatedAtDesc(context.courierId).map { it.toDomain() }
-        val classified = classifyRiderEntries(context, rows)
-        fun signed(entry: SettlementLedgerEntry): Long = entry.amountCfa.toLong() * if (entry.direction == SettlementLedgerDirection.Credit) 1 else -1
-        fun total(kind: RiderLedgerKind): Long = classified.filter { it.second == kind }.sumOf { signed(it.first) }
+        val pay = summarizeRiderLedger(context, rows)
         fun money(value: Long): Int {
             require(value <= Int.MAX_VALUE) { "Recorded payout balance requires financial review." }
-            return value.coerceAtLeast(0).toInt()
+            return value.toInt()
         }
-        val earned = total(RiderLedgerKind.EARNING)
-        val held = (-total(RiderLedgerKind.HOLD)).coerceAtLeast(0)
-        val unverified = (-total(RiderLedgerKind.TRANSFER)).coerceAtLeast(0)
         return RiderPayoutSummaryResponse(
             courierReference = references.referenceOrNull(PublicReferenceKind.COURIER, context.courierId),
             riderId = context.courierId, workforceType = context.workforceType, payable = context.payable,
-            availableBalanceCfa = money(earned - held - unverified), onHoldCfa = money(held),
-            paidOrProcessingCfa = 0, historyCount = rows.size,
+            availableBalanceCfa = money(pay.availableBalanceCfa), onHoldCfa = money(pay.onHoldCfa),
+            paidOrProcessingCfa = 0, historyCount = pay.historyCount,
             message = "Recorded accruals only; provider transfers are not integrated. Salaried missions do not accrue independent pay. Historical freelance liabilities remain recorded.",
-            earnedTotalCfa = money(earned),
+            earnedTotalCfa = money(pay.earnedTotalCfa),
+            settledMissionCount = pay.settledMissionCount,
+            unverifiedTransferCfa = money(pay.unverifiedTransferCfa),
+            reviewRequiredCfa = money(pay.reviewRequiredCfa),
+        )
+    }
+
+    private fun summarizeRiderLedger(context: RiderPayoutContext, rows: List<SettlementLedgerEntry>): RecordedRiderPay {
+        val classified = classifyRiderEntries(context, rows)
+        fun signed(entry: SettlementLedgerEntry): Long = entry.amountCfa.toLong() * if (entry.direction == SettlementLedgerDirection.Credit) 1 else -1
+        fun total(kind: RiderLedgerKind): Long = classified.filter { it.second == kind }.sumOf { signed(it.first) }
+        val earned = total(RiderLedgerKind.EARNING)
+        val held = (-total(RiderLedgerKind.HOLD)).coerceAtLeast(0)
+        val unverified = (-total(RiderLedgerKind.TRANSFER)).coerceAtLeast(0)
+        return RecordedRiderPay(
+            earnedTotalCfa = earned.coerceAtLeast(0),
+            availableBalanceCfa = (earned - held - unverified).coerceAtLeast(0),
+            onHoldCfa = held,
+            reviewRequiredCfa = classified.filter { it.second == RiderLedgerKind.REVIEW }.sumOf { it.first.amountCfa.toLong() }.coerceAtLeast(0),
+            unverifiedTransferCfa = unverified,
+            historyCount = rows.size,
             settledMissionCount = classified.filter { it.second == RiderLedgerKind.EARNING && it.first.account == SettlementLedgerAccount.CourierPayable &&
                 it.first.sourceType == SettlementSourceType.DeliveryMission && it.first.direction == SettlementLedgerDirection.Credit }.map { it.first.sourceId }.distinct().size,
-            unverifiedTransferCfa = money(unverified),
-            reviewRequiredCfa = money(classified.filter { it.second == RiderLedgerKind.REVIEW }.sumOf { it.first.amountCfa.toLong() }),
+            correctedEntryCount = classified.count { (entry, kind) -> kind == RiderLedgerKind.EARNING && isPayCorrection(entry) },
         )
     }
 
     @Transactional(readOnly = true)
-    fun riderPayoutHistory(userId: String): List<RiderPayoutHistoryItemResponse> {
-        val context = riderPayoutContext(userId)
+    fun riderPayoutHistory(userId: String): List<RiderPayoutHistoryItemResponse> = riderPayoutHistory(riderPayoutContext(userId))
+
+    @Transactional(readOnly = true)
+    internal fun adminRiderPayoutHistory(courier: CourierRecord): List<RiderPayoutHistoryItemResponse> =
+        riderPayoutHistory(riderPayoutContext(courier))
+
+    private fun riderPayoutHistory(context: RiderPayoutContext): List<RiderPayoutHistoryItemResponse> {
         val rows = ledger.findByCourierIdOrderByCreatedAtDesc(context.courierId).map { it.toDomain() }
         return classifyRiderEntries(context, rows).map { (entry, kind) ->
             val status = when (kind) {
-                RiderLedgerKind.EARNING -> if (entry.account == SettlementLedgerAccount.Adjustment || entry.direction == SettlementLedgerDirection.Debit) RiderPayoutEntryStatus.CORRECTED else RiderPayoutEntryStatus.AVAILABLE
+                RiderLedgerKind.EARNING -> if (isPayCorrection(entry)) RiderPayoutEntryStatus.CORRECTED else RiderPayoutEntryStatus.AVAILABLE
                 RiderLedgerKind.HOLD -> RiderPayoutEntryStatus.ON_HOLD
                 RiderLedgerKind.TRANSFER, RiderLedgerKind.REVIEW -> RiderPayoutEntryStatus.REVIEW_REQUIRED
                 RiderLedgerKind.OTHER -> RiderPayoutEntryStatus.NOT_APPLICABLE
@@ -336,11 +374,27 @@ class SettlementPersistenceService(
         require(userId.isNotBlank()) { "userId is required." }
         val courier = couriers.findByUserId(userId) ?: throw org.springframework.web.server.ResponseStatusException(
             org.springframework.http.HttpStatus.NOT_FOUND, "A linked rider account is required for payout reads.")
-        return RiderPayoutContext(courier.id, courier.workforceType?.takeIf { it.isNotBlank() } ?: "UNKNOWN",
-            courierWorkforce(courier.workforceType) == dev.orestegabo.sequo_api.domain.delivery.DeliveryWorkforceType.Freelancer)
+        return riderPayoutContext(courier)
     }
 
+    private fun riderPayoutContext(courier: CourierRecord): RiderPayoutContext =
+        RiderPayoutContext(courier.id, courier.workforceType?.takeIf { it.isNotBlank() } ?: "UNKNOWN",
+            courierWorkforce(courier.workforceType) == dev.orestegabo.sequo_api.domain.delivery.DeliveryWorkforceType.Freelancer)
+
+    private fun isPayCorrection(entry: SettlementLedgerEntry): Boolean =
+        entry.account == SettlementLedgerAccount.Adjustment || entry.direction == SettlementLedgerDirection.Debit
 }
+
+internal data class RecordedRiderPay(
+    val earnedTotalCfa: Long,
+    val availableBalanceCfa: Long,
+    val onHoldCfa: Long,
+    val reviewRequiredCfa: Long,
+    val unverifiedTransferCfa: Long,
+    val historyCount: Int,
+    val settledMissionCount: Int,
+    val correctedEntryCount: Int,
+)
 
 data class RiderPayoutSummaryResponse(
     val riderId: String,

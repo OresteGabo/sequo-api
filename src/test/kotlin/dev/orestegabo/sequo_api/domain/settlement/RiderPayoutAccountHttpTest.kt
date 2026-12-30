@@ -49,6 +49,7 @@ class RiderPayoutAccountHttpTest @Autowired constructor(
     private val rateLimiter: InMemoryRateLimiter,
     private val applications: PartnerApplicationRepository,
     private val onboarding: PartnerOnboardingRepository,
+    private val ledger: SettlementLedgerEntryRecordRepository,
 ) {
     @LocalServerPort private var port = 0
     private val json = ObjectMapper()
@@ -56,6 +57,69 @@ class RiderPayoutAccountHttpTest @Autowired constructor(
 
     @BeforeEach
     fun resetRequestBudget() = rateLimiter.resetForTests()
+
+    @Test
+    fun settlementsWorkspaceSharesLedgerClassificationAndRestrictsAccountStatus() {
+        val workspacePath = "/api/admin/web/rider-settlements"
+        val staff = actor(RoleCode.STAFF_MANAGER)
+        val admin = actor(RoleCode.ADMIN)
+        val rider = rider()
+        val courierId = requireNotNull(rider.courierId)
+        val legacy = couriers.save(CourierRecord("legacy-${UUID.randomUUID()}"))
+        val earningId = UUID.randomUUID().toString()
+        val at = Instant.now()
+        val startingPending = read(call("GET", staff, path = workspacePath))["totals"]["pendingAccountReviews"].asInt()
+        ledger.saveAllAndFlush(listOf(
+            SettlementLedgerEntryRecord(earningId, SettlementLedgerAccount.CourierPayable, SettlementLedgerDirection.Credit, 1350,
+                courierId = courierId, sourceType = SettlementSourceType.DeliveryMission, sourceId = earningId, description = "Fixture earning", createdAt = at),
+            SettlementLedgerEntryRecord(UUID.randomUUID().toString(), SettlementLedgerAccount.Adjustment, SettlementLedgerDirection.Debit, 150,
+                courierId = courierId, sourceType = SettlementSourceType.Adjustment, sourceId = earningId, description = "Fixture correction", createdAt = at),
+            SettlementLedgerEntryRecord(UUID.randomUUID().toString(), SettlementLedgerAccount.Hold, SettlementLedgerDirection.Debit, 250,
+                courierId = courierId, sourceType = SettlementSourceType.DeliveryMission, sourceId = earningId, description = "Fixture hold", createdAt = at),
+            SettlementLedgerEntryRecord(UUID.randomUUID().toString(), SettlementLedgerAccount.CourierPayable, SettlementLedgerDirection.Debit, 100,
+                courierId = courierId, sourceType = SettlementSourceType.Payout, sourceId = earningId, description = "Fixture unverified transfer", createdAt = at),
+            SettlementLedgerEntryRecord(UUID.randomUUID().toString(), SettlementLedgerAccount.CourierPayable, SettlementLedgerDirection.Credit, 80,
+                courierId = legacy.id, sourceType = SettlementSourceType.DeliveryMission, sourceId = legacy.id, description = "Fixture legacy earning", createdAt = at),
+        ))
+
+        val first = read(call("PUT", rider, submission()))["latestRequest"]
+        accounts.decide(courierId, first["id"].asText(), staff.id, decision(first, RiderPayoutAccountDecision.APPROVE))
+        read(call("PUT", rider, submission(provider = "MOOV_AFRICA", phone = "+22899000001")))
+
+        val result = call("GET", staff, path = workspacePath)
+        val snapshot = read(result)
+        val row = snapshot["riders"].single { it["id"].asText() == courierId }
+        val account = row["payoutAccount"]
+        assertEquals("PENDING", account["latestStatus"].asText())
+        assertEquals("MOOV_AFRICA", account["provider"].asText())
+        assertTrue(account["hasVerifiedAccount"].asBoolean())
+        assertEquals(setOf("latestStatus", "provider", "hasVerifiedAccount"), account.fieldNames().asSequence().toSet())
+        assertTrue(row["publicReference"].asText().isNotBlank())
+        assertEquals(1200, row["earnedTotalCfa"].asInt())
+        assertEquals(850, row["availableBalanceCfa"].asInt())
+        assertEquals(250, row["onHoldCfa"].asInt())
+        assertEquals(100, row["unverifiedTransferCfa"].asInt())
+        assertEquals(1, row["correctedEntryCount"].asInt())
+        assertEquals(4, row["historyCount"].asInt())
+        assertEquals(1, row["settledMissionCount"].asInt())
+        assertEquals(80, snapshot["riders"].single { it["id"].asText() == legacy.id }["reviewRequiredCfa"].asInt())
+        assertEquals("REVIEW_REQUIRED", read(call("GET", admin, path = "/api/admin/web/couriers/${legacy.id}/payout-history"))["entries"][0]["status"].asText())
+        assertEquals(startingPending + 1, snapshot["totals"]["pendingAccountReviews"].asInt())
+        for (field in listOf("availableBalanceCfa", "earnedTotalCfa", "reviewRequiredCfa", "unverifiedTransferCfa", "onHoldCfa")) {
+            assertEquals(snapshot["riders"].sumOf { it[field].asLong() }, snapshot["totals"][field].asLong(), field)
+        }
+        assertFalse(result.body().contains("+228"))
+        assertFalse(result.body().contains("Amivi d’Almeida"))
+        assertFalse(result.body().contains("Fixture"))
+        assertFalse(result.body().contains("legacy_reference"))
+
+        val ordinaryAdmin = read(call("GET", admin, path = workspacePath))
+        assertEquals(850, ordinaryAdmin["riders"].single { it["id"].asText() == courierId }["availableBalanceCfa"].asInt())
+        assertTrue(ordinaryAdmin["riders"].all { it.path("payoutAccount").isNull })
+        assertTrue(ordinaryAdmin["totals"].path("pendingAccountReviews").isNull)
+        assertEquals(403, call("GET", rider, path = workspacePath).statusCode())
+        assertEquals(403, call("GET", actor(RoleCode.SUPPORT_AGENT), path = workspacePath).statusCode())
+    }
 
     @Test
     fun receivesOnlyOwnAccountAndKeepsPayoutAndContactRecordsIndependent() {

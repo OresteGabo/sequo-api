@@ -120,8 +120,7 @@ class AdminPartyControlService(
     fun courierPayoutHistory(id: String, page: Int, limit: Int): AdminCourierPayPage? {
         require(page in 0..100_000 && limit in 1..100) { "Invalid rider pay history page." }
         val courier = couriers.findById(id).orElse(null) ?: return null
-        val userId = courier.userId ?: return AdminCourierPayPage(emptyList(), false)
-        val entries = settlement.riderPayoutHistory(userId)
+        val entries = settlement.adminRiderPayoutHistory(courier)
             .sortedWith(compareByDescending<RiderPayoutHistoryItemResponse> { it.createdAt }.thenBy { it.id })
             .drop(page * limit).take(limit + 1)
         return AdminCourierPayPage(
@@ -308,7 +307,7 @@ class AdminPartyControlService(
         availability.get(courier.id), missions.countByCourierIdAndStatusIn(courier.id, busy), courier.updatedAt)
 
     private fun courierDetail(courier: CourierRecord) = AdminCourierDetailDto(courierDto(courier),
-        courier.userId?.let { settlement.riderPayoutSummary(it) }, history("COURIER_WORKFORCE", courier.id))
+        settlement.adminRiderPayoutSummary(courier), history("COURIER_WORKFORCE", courier.id))
 
     private fun siteDto(site: RelayPointRecord, displayName: String?, lockerCounts: AdminRelayLockerCounts? = null) =
         AdminRelaySiteDto(site.id, site.name, site.status, site.operatorUserId, displayName, site.city, site.neighborhood,

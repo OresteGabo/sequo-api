@@ -62,6 +62,7 @@ import dev.orestegabo.sequo_api.domain.relay.RelayStorageFeeAssessmentRecord
 import dev.orestegabo.sequo_api.domain.returns.ReturnRequestRecord
 import dev.orestegabo.sequo_api.domain.settlement.DeliverySettlementRecord
 import dev.orestegabo.sequo_api.domain.settlement.MerchantPayoutAccrualRecord
+import dev.orestegabo.sequo_api.domain.settlement.RiderPayoutAccountRecord
 import dev.orestegabo.sequo_api.domain.settlement.SettlementLedgerEntryRecord
 import dev.orestegabo.sequo_api.domain.settlement.SettlementSourceType
 import dev.orestegabo.sequo_api.domain.store.MerchantStoreChangeRecord
@@ -172,6 +173,7 @@ internal class AdminOperationsChanges(
             is ReturnRequestRecord -> EnumSet.of(RETURNS, DASHBOARD)
             is MerchantPayoutAccrualRecord -> EnumSet.of(PAYMENTS, DASHBOARD)
             is DeliverySettlementRecord -> EnumSet.of(PAYMENTS, DELIVERIES)
+            is RiderPayoutAccountRecord -> EnumSet.of(PAYMENTS)
             is SettlementLedgerEntryRecord -> EnumSet.of(PAYMENTS).apply {
                 if (entity.courierId != null || entity.sourceType == SettlementSourceType.DeliveryMission) add(DELIVERIES)
                 if (entity.sourceType == SettlementSourceType.RelayParcel) add(LOCKERS)
