@@ -145,7 +145,7 @@ class PartnerOnboardingOperation(@Id val id: String = UUID.randomUUID().toString
     @Column(nullable = false, length = 1000) val reason: String,
     @Column(name = "idempotency_key", nullable = false, unique = true, length = 160) val idempotencyKey: String,
     @Column(name = "intent_hash", nullable = false, length = 64) val intentHash: String,
-    @Column(name = "created_at", nullable = false) val createdAt: Instant = Instant.now())
+    @Column(name = "created_at", nullable = false) val createdAt: Instant = Instant.now().truncatedTo(ChronoUnit.MICROS))
 interface PartnerOnboardingRepository : JpaRepository<PartnerOnboardingOperation, String> {
     fun findByIdempotencyKey(idempotencyKey: String): PartnerOnboardingOperation?
     fun findTop50ByApplicationIdOrderByCreatedAtAsc(applicationId: String): List<PartnerOnboardingOperation>
