@@ -180,6 +180,10 @@ class DeliveryMissionIdempotencyKey(
     @Column(name = "request_fingerprint", length = 64) val requestFingerprint: String? = null,
     @Enumerated(EnumType.STRING) @Column(name = "report_holder", length = 32) val reportHolder: DeliveryParcelHolder? = null,
     @Enumerated(EnumType.STRING) @Column(name = "report_reason_code", length = 40) val reportReasonCode: DeliveryIncidentReason? = null,
+    @Column(name = "report_latitude") val reportLatitude: Double? = null,
+    @Column(name = "report_longitude") val reportLongitude: Double? = null,
+    @Column(name = "report_accuracy_meters") val reportAccuracyMeters: Double? = null,
+    @Column(name = "report_parcel_transfer_requested", nullable = false) val reportParcelTransferRequested: Boolean = false,
 ) {
     init {
         require(idempotencyKey.isNotBlank() && idempotencyKey.length <= 128) { "Idempotency key must be 1-128 characters." }
@@ -578,10 +582,16 @@ class DeliveryMissionService(
         val mission = find(missionId) ?: return null
         val snapshot = missionSnapshot(mission)
         val incident = snapshot.incident?.let { activeIncident ->
-            if (!includeIncidentPhotoEvidence || !activeIncident.photoAttached) activeIncident
-            else activeIncident.copy(photoEvidence = activeRiderReport(mission)?.id?.let { id ->
-                incidentPhotos.findPhotoByteSize(id)?.let { DeliveryIncidentPhotoEvidence(id, it) }
-            })
+            if (!includeIncidentPhotoEvidence) activeIncident
+            else {
+                val report = activeRiderReport(mission)
+                activeIncident.copy(
+                    location = report?.incidentLocation(),
+                    photoEvidence = report?.id?.takeIf { activeIncident.photoAttached }?.let { id ->
+                        incidentPhotos.findPhotoByteSize(id)?.let { DeliveryIncidentPhotoEvidence(id, it) }
+                    },
+                )
+            }
         }
         return snapshot.copy(incident = incident, journey = deliveryJourney(mission, snapshot))
     }
@@ -1329,6 +1339,12 @@ class DeliveryMissionService(
         ) {
             return rejected("invalid_problem_reason", "A valid issue reason and concise note are required.")
         }
+        if (request.location?.isValid() == false) {
+            return rejected("invalid_incident_location", "Provide valid latitude, longitude and any reported accuracy.")
+        }
+        if (request.hasAdditionalEvidence() && (key == null || request.expectedUpdatedAt == null || reasonCode == null)) {
+            return rejected("incident_context_required", "Refresh the mission and select a reason before sharing roadside details.")
+        }
         if (preparePhoto != null && (key == null || request.expectedUpdatedAt == null || reasonCode == null || note == null)) {
             return rejected("invalid_incident_photo", "Refresh the mission and include a reason and note with the photo.")
         }
@@ -1348,7 +1364,7 @@ class DeliveryMissionService(
             }
             val retryFingerprint = request.problemFingerprint(reason, preparePhoto?.invoke()?.originalDigest)
             if ((report.requestFingerprint != null && report.requestFingerprint != retryFingerprint) ||
-                (report.requestFingerprint == null && preparePhoto != null)
+                (report.requestFingerprint == null && (preparePhoto != null || request.hasAdditionalEvidence()))
             ) return rejected("idempotency_key_conflict", "This retry differs from the recorded issue.")
             if (mission.courierId != courierId) {
                 return rejected("incident_assignment_released", "Read the recorded issue outcome.")
@@ -1364,8 +1380,16 @@ class DeliveryMissionService(
         if (mission.status !in riderReportableStatuses) {
             return rejected("invalid_mission_transition", "Only active pickup or delivery missions can report a field issue.")
         }
-        val photo = preparePhoto?.invoke()
         val holder = currentParcelHolder(mission, merchantPart(mission))
+        val confirmedRiderPickup = mission.status == DeliveryMissionRecordStatus.PICKED_UP_FROM_SELLER &&
+            mission.pickupAt != null && holder == DeliveryParcelHolder.RIDER
+        if (reasonCode == DeliveryIncidentReason.PACKAGE_LOST && !confirmedRiderPickup) {
+            return rejected("incident_pickup_required", "Report a lost parcel only after a pickup has been confirmed.")
+        }
+        if (request.requestParcelTransfer == true && (!confirmedRiderPickup || reasonCode == DeliveryIncidentReason.PACKAGE_LOST)) {
+            return rejected("incident_transfer_unavailable", "A transfer request requires a confirmed pickup and a parcel available for handoff.")
+        }
+        val photo = preparePhoto?.invoke()
         val reportedAt = at.truncatedTo(java.time.temporal.ChronoUnit.MICROS)
         val result = transitionAuthorized(
             missionId, actorId, DeliveryMissionEvent.ReportProblem, null, false, false, false, reason, reportedAt,
@@ -1380,6 +1404,10 @@ class DeliveryMissionService(
             requestFingerprint = request.problemFingerprint(reason, photo?.originalDigest),
             reportHolder = holder,
             reportReasonCode = reasonCode,
+            reportLatitude = request.location?.latitude,
+            reportLongitude = request.location?.longitude,
+            reportAccuracyMeters = request.location?.accuracyMeters,
+            reportParcelTransferRequested = request.requestParcelTransfer == true,
         ))
         if (photo != null) {
             idempotencyKeys.flush()
@@ -1405,13 +1433,18 @@ class DeliveryMissionService(
         val active = if (mission.courierId == courierId &&
             (mission.updatedAt == report.createdAt || mission.status == DeliveryMissionRecordStatus.CANCELLED)
         ) {
-            incidentSnapshot(mission, merchantPart(mission))
+            incidentSnapshot(mission, merchantPart(mission))?.copy(
+                location = report.incidentLocation().takeIf { key != null && mission.updatedAt == report.createdAt },
+            )
         } else null
         val resolved = problemResolutions.findByMissionIdOrderByResolvedAtAsc(missionId)
             .firstOrNull { it.resolvedAt.isAfter(report.createdAt) }
         val assignmentReleased = resolved != null && active?.holder != DeliveryParcelHolder.RIDER &&
             (resolved.action == DeliveryProblemResolutionAction.CANCEL_MISSION || resolved.replacementCourierId != courierId)
-        return RiderIncidentReceipt(assignmentReleased, active, report.id?.let(incidentPhotos::existsById) == true)
+        return RiderIncidentReceipt(
+            assignmentReleased, active, report.id?.let(incidentPhotos::existsById) == true,
+            requestParcelTransfer = report.reportParcelTransferRequested,
+        )
     }
 
     @Transactional
@@ -1762,6 +1795,9 @@ class DeliveryMissionService(
         if (event == DeliveryMissionEvent.Cancel) {
             assignmentCloseBlock(mission, allowRecordedRelayReturn = true)?.let { return it }
         }
+        if (event == DeliveryMissionEvent.ReportProblem && hasActiveLostParcelReport(mission)) {
+            return rejected("parcel_loss_under_review", "The recorded lost parcel is still under review.")
+        }
         val result = workflow.transition(
             DeliveryMissionTransitionRequest(
                 currentStatus = mission.status.toWorkflowStatus(),
@@ -1897,6 +1933,10 @@ class DeliveryMissionService(
             requireNotNull(mission.id), DeliveryMissionEvent.ReportProblem,
         )?.takeIf { it.createdAt == mission.updatedAt }
 
+    internal fun hasActiveLostParcelReport(mission: DeliveryMission): Boolean =
+        mission.status == DeliveryMissionRecordStatus.PROBLEM_REPORTED &&
+            activeRiderReport(mission)?.reportReasonCode == DeliveryIncidentReason.PACKAGE_LOST
+
     private fun assignmentCloseBlock(
         mission: DeliveryMission,
         allowRecordedRelayReturn: Boolean = false,
@@ -1976,9 +2016,10 @@ class DeliveryMissionService(
         } else current
         // Historical cancellations that retained the parcel still require custody recovery.
         if (mission.status == DeliveryMissionRecordStatus.CANCELLED && holder != DeliveryParcelHolder.RIDER) return null
-        val nextAction = when (holder) {
-            DeliveryParcelHolder.RIDER -> DeliveryIncidentNextAction.KEEP_PARCEL_AND_CONTACT_OPERATIONS
-            DeliveryParcelHolder.UNKNOWN -> DeliveryIncidentNextAction.CONTACT_OPERATIONS
+        val nextAction = when {
+            report?.reportReasonCode == DeliveryIncidentReason.PACKAGE_LOST -> DeliveryIncidentNextAction.CONTACT_OPERATIONS
+            holder == DeliveryParcelHolder.RIDER -> DeliveryIncidentNextAction.KEEP_PARCEL_AND_CONTACT_OPERATIONS
+            holder == DeliveryParcelHolder.UNKNOWN -> DeliveryIncidentNextAction.CONTACT_OPERATIONS
             else -> DeliveryIncidentNextAction.WAIT_FOR_OPERATIONS
         }
         return DeliveryIncidentSnapshot(
@@ -1992,6 +2033,7 @@ class DeliveryMissionService(
             },
             reportedAt = report?.createdAt ?: mission.updatedAt.takeIf { mission.status == DeliveryMissionRecordStatus.PROBLEM_REPORTED },
             photoAttached = report?.id?.let(incidentPhotos::existsById) == true,
+            requestParcelTransfer = report?.reportParcelTransferRequested == true,
         )
     }
 

@@ -928,6 +928,148 @@ class RiderAvailabilityHttpTest @Autowired constructor(
     }
 
     @Test
+    fun roadsideLocationIsValidatedScopedAndPartOfTheExactIncidentReceipt() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val otherAccount = user(RoleCode.COURIER)
+        profile(otherAccount)
+        val otherRider = token(otherAccount)
+        val admin = token(user(RoleCode.ADMIN))
+        val support = token(user(RoleCode.SUPPORT_AGENT))
+        val mission = newPaidMission(packed = true)
+        val accepted = dispatchAndAccept(mission.id, admin, courier.id, rider)
+        val riderPath = "$missionsPath/${mission.id}"
+        val problemPath = "$riderPath/problem"
+        val adminPath = "$operationsPath/${mission.id}"
+        val key = "roadside-location-${mission.id}"
+        val location = mapOf("latitude" to 6.1518, "longitude" to 1.2196, "accuracyMeters" to 8.5)
+        val report = mapOf(
+            "reasonCode" to "FLAT_TIRE",
+            "expectedUpdatedAt" to accepted["updatedAt"].asText(),
+            "idempotencyKey" to key,
+            "location" to location,
+        )
+
+        assertRejected("invalid_incident_location", call("POST", problemPath, rider,
+            report + ("location" to mapOf("latitude" to 6.1518))))
+        assertRejected("invalid_incident_location", call("POST", problemPath, rider,
+            report + ("location" to (location + ("longitude" to 181)))))
+        assertRejected("invalid_incident_location", call("POST", problemPath, rider,
+            report + ("location" to (location + ("accuracyMeters" to -1)))))
+        assertRejected("incident_context_required", call("POST", problemPath, rider, report - "expectedUpdatedAt"))
+        assertRejected("courier_scope_mismatch", call("POST", problemPath, otherRider, report))
+
+        val saved = read(call("POST", problemPath, rider, report))
+        assertEquals("PROBLEM_REPORTED", saved["status"].asText())
+        assertEquals("FLAT_TIRE", saved["incident"]["reasonCode"].asText())
+        assertEquals("MERCHANT", saved["incident"]["holder"].asText())
+        assertFalse(saved["incident"].has("location"))
+        assertEquals(saved["updatedAt"], read(call("POST", problemPath, rider,
+            report + ("requestParcelTransfer" to false)))["updatedAt"])
+        assertRejected("idempotency_key_conflict", call("POST", problemPath, rider,
+            report + ("location" to (location + ("latitude" to 6.152)))))
+        assertRejected("idempotency_key_conflict", call("POST", problemPath, rider, report - "location"))
+
+        val receiptPath = "$problemPath?idempotencyKey=$key"
+        val savedLocation = read(call("GET", receiptPath, rider))["incident"]["location"]
+        for ((field, value) in location) assertEquals(value, savedLocation[field].asDouble())
+        assertEquals(savedLocation, read(call("GET", adminPath, admin))["incident"]["location"])
+        assertFalse(read(call("GET", adminPath, support))["incident"].has("location"))
+        assertFalse(read(call("GET", riderPath, rider))["incident"].has("location"))
+        assertFalse(read(call("GET", problemPath, rider))["incident"].has("location"))
+        assertEquals(404, call("GET", receiptPath, otherRider).statusCode())
+        for ((path, session) in listOf(operationsPath to admin, "$missionsPath?summary=true" to rider)) {
+            val item = read(call("GET", path, session)).single { it["id"].asText() == mission.id }
+            assertFalse(item["incident"].has("location"))
+        }
+        val outbound = jdbc.queryForList("select payload from notification_outbox where aggregate_id = ? and event_type = ?",
+            String::class.java, mission.id, "DELIVERY_PROBLEM_REPORTED")
+        assertTrue(outbound.isNotEmpty())
+        assertTrue(outbound.none { it.orEmpty().contains("6.1518") || it.orEmpty().contains("1.2196") })
+    }
+
+    @Test
+    fun roadsideTransferRequiresConfirmedPickupAndLeavesAssignmentAndCustodyInPlace() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission(packed = true)
+        val riderPath = "$missionsPath/${mission.id}"
+        val adminPath = "$operationsPath/${mission.id}"
+        val accepted = dispatchAndAccept(mission.id, admin, courier.id, rider)
+        val key = "roadside-transfer-${mission.id}"
+        val report = mapOf(
+            "reasonCode" to "MECHANICAL_BREAKDOWN",
+            "expectedUpdatedAt" to accepted["updatedAt"].asText(),
+            "idempotencyKey" to key,
+            "requestParcelTransfer" to true,
+        )
+        assertRejected("incident_transfer_unavailable", call("POST", "$riderPath/problem", rider, report))
+        val pickedUp = read(call("POST", "$riderPath/pickup/complete", rider, mapOf(
+            "proofMetadata" to "Confirmed fixture handoff", "expectedAssignmentAt" to accepted["acceptedAt"].asText(),
+            "idempotencyKey" to "roadside-pickup-${mission.id}",
+        )))
+        val current = report + ("expectedUpdatedAt" to pickedUp["updatedAt"].asText())
+        assertRejected("incident_route_changed", call("POST", "$riderPath/problem", rider, report))
+        val saved = read(call("POST", "$riderPath/problem", rider, current))
+        assertEquals("PROBLEM_REPORTED", saved["status"].asText())
+        assertEquals(courier.id, saved["courierId"].asText())
+        assertEquals(pickedUp["pickupAt"], saved["pickupAt"])
+        assertEquals("RIDER", saved["incident"]["holder"].asText())
+        assertTrue(saved["incident"]["requestParcelTransfer"].asBoolean())
+        assertFalse(saved["incident"]["canResolveBeforePickup"].asBoolean())
+        assertRejected("idempotency_key_conflict", call("POST", "$riderPath/problem", rider,
+            current + ("requestParcelTransfer" to false)))
+        val receipt = read(call("GET", "$riderPath/problem?idempotencyKey=$key", rider))
+        assertTrue(receipt["requestParcelTransfer"].asBoolean())
+        assertFalse(receipt["assignmentReleased"].asBoolean())
+        assertTrue(read(call("GET", adminPath, admin))["incident"]["requestParcelTransfer"].asBoolean())
+        assertRejected("mission_already_in_custody", call("POST", "$adminPath/resolve-problem", admin, mapOf(
+            "action" to "REQUEUE_FOR_DISPATCH", "reason" to "Cannot requeue a parcel held by a rider",
+        )))
+    }
+
+    @Test
+    fun reportedLostParcelKeepsTheLastRecordedCustodyAndCannotBeRerouted() {
+        val account = user(RoleCode.COURIER)
+        val courier = profile(account)
+        val rider = token(account)
+        val admin = token(user(RoleCode.ADMIN))
+        val mission = newPaidMission(packed = true)
+        val riderPath = "$missionsPath/${mission.id}"
+        val adminPath = "$operationsPath/${mission.id}"
+        val accepted = dispatchAndAccept(mission.id, admin, courier.id, rider)
+        val report = mapOf(
+            "reasonCode" to "PACKAGE_LOST", "expectedUpdatedAt" to accepted["updatedAt"].asText(),
+            "idempotencyKey" to "roadside-lost-${mission.id}",
+        )
+        assertRejected("incident_pickup_required", call("POST", "$riderPath/problem", rider, report))
+        val pickedUp = read(call("POST", "$riderPath/pickup/complete", rider, mapOf(
+            "proofMetadata" to "Confirmed fixture transfer", "idempotencyKey" to "lost-pickup-${mission.id}",
+        )))
+        val current = report + ("expectedUpdatedAt" to pickedUp["updatedAt"].asText())
+        assertRejected("incident_transfer_unavailable", call("POST", "$riderPath/problem", rider,
+            current + ("requestParcelTransfer" to true)))
+        val saved = read(call("POST", "$riderPath/problem", rider, current))
+        assertEquals("CONTACT_OPERATIONS", saved["incident"]["nextAction"].asText())
+        assertEquals("RIDER", saved["incident"]["holder"].asText())
+        assertRejected("parcel_loss_under_review", call("POST", "$adminPath/force-problem", admin, mapOf(
+            "reason" to "A general note must not replace the lost parcel incident",
+        )))
+        assertRejected("invalid_request", call("POST", "$adminPath/relay-reroute", admin, mapOf(
+            "relayPointId" to "unused-fixture-relay", "customerApproved" to true,
+            "reason" to "Lost parcel must not leave the issue queue", "idempotencyKey" to "lost-reroute-${mission.id}",
+        )))
+        val retained = read(call("GET", adminPath, admin))
+        assertEquals("PROBLEM_REPORTED", retained["status"].asText())
+        assertEquals("PACKAGE_LOST", retained["incident"]["reasonCode"].asText())
+        assertEquals(pickedUp["pickupAt"], retained["pickupAt"])
+        assertEquals(courier.id, retained["courierId"].asText())
+    }
+
+    @Test
     fun riderIncidentPhotoIsScopedRecordedWithTheReportAndPrivatelyReadableByOperations() {
         val account = user(RoleCode.COURIER)
         val courier = profile(account)

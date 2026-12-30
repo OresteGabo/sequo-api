@@ -26,7 +26,24 @@ enum class DeliveryIncidentReason(val operationsLabel: String) {
     ADDRESS_UNCLEAR("Delivery address unclear"),
     RELAY_UNAVAILABLE("Relay or slot unavailable"),
     SEQUO_UNAVAILABLE("SEQUO receiving point unavailable"),
+    FLAT_TIRE("Flat tire"),
+    COLLISION("Collision"),
+    MECHANICAL_BREAKDOWN("Vehicle breakdown"),
+    POLICE_STOP("Police stop"),
+    ROAD_BLOCKED_WEATHER("Road blocked or unsafe weather"),
+    PACKAGE_LOST("Parcel reported lost"),
     OTHER("Other field problem"),
+}
+
+data class DeliveryIncidentLocation(
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val accuracyMeters: Double? = null,
+) {
+    internal fun isValid(): Boolean = latitude != null && longitude != null &&
+        latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
+        (accuracyMeters == null || accuracyMeters.isFinite() && accuracyMeters >= 0)
 }
 
 data class RiderDeliveryIncidentRequest(
@@ -35,7 +52,11 @@ data class RiderDeliveryIncidentRequest(
     val note: String? = null,
     val expectedUpdatedAt: Instant? = null,
     val idempotencyKey: String? = null,
-)
+    val location: DeliveryIncidentLocation? = null,
+    val requestParcelTransfer: Boolean? = null,
+) {
+    internal fun hasAdditionalEvidence(): Boolean = location != null || requestParcelTransfer == true
+}
 
 data class DeliveryIncidentSnapshot(
     val holder: DeliveryParcelHolder,
@@ -48,6 +69,9 @@ data class DeliveryIncidentSnapshot(
     val photoAttached: Boolean = false,
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val photoEvidence: DeliveryIncidentPhotoEvidence? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val location: DeliveryIncidentLocation? = null,
+    val requestParcelTransfer: Boolean = false,
 )
 
 data class DeliveryIncidentPhotoEvidence(val id: String, val byteSize: Int, val contentType: String = MediaType.IMAGE_JPEG_VALUE)
@@ -56,6 +80,7 @@ data class RiderIncidentReceipt(
     val assignmentReleased: Boolean,
     val incident: DeliveryIncidentSnapshot? = null,
     val photoAttached: Boolean = false,
+    val requestParcelTransfer: Boolean = false,
 )
 
 @Entity
@@ -73,7 +98,18 @@ interface DeliveryIncidentPhotoRepository : JpaRepository<DeliveryIncidentPhotoR
 
 internal fun RiderDeliveryIncidentRequest.problemFingerprint(reason: String, originalPhotoDigest: String? = null): String {
     val fields = listOfNotNull(expectedUpdatedAt?.toString().orEmpty(), reasonCode.orEmpty(), reason, originalPhotoDigest)
+    // Retain the stored signature for earlier reports that supplied only the note or photo.
+    val roadside = if (hasAdditionalEvidence()) listOf(
+        "roadside-v1", (requestParcelTransfer == true).toString(), location?.latitude?.toString().orEmpty(),
+        location?.longitude?.toString().orEmpty(), location?.accuracyMeters?.toString().orEmpty(),
+    ) else emptyList()
     return MessageDigest.getInstance("SHA-256")
-        .digest(fields.joinToString("\u0000").toByteArray(StandardCharsets.UTF_8))
+        .digest((fields + roadside).joinToString("\u0000").toByteArray(StandardCharsets.UTF_8))
         .toHexString()
+}
+
+internal fun DeliveryMissionIdempotencyKey.incidentLocation(): DeliveryIncidentLocation? {
+    val latitude = reportLatitude ?: return null
+    val longitude = reportLongitude ?: return null
+    return DeliveryIncidentLocation(latitude, longitude, reportAccuracyMeters)
 }

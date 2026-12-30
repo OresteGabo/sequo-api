@@ -4,6 +4,7 @@ import dev.orestegabo.sequo.reference.PublicReferenceKind
 import dev.orestegabo.sequo_api.domain.reference.PublicReferenceRegistry
 import dev.orestegabo.sequo_api.domain.reference.referenceOrNull
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.delivery.*
 import dev.orestegabo.sequo_api.domain.hub.*
@@ -166,6 +167,9 @@ class RelayFulfillmentService(private val missions: DeliveryMissionRepository, p
         require(mission.status == DeliveryMissionRecordStatus.PROBLEM_REPORTED && mission.pickupAt != null &&
             mission.courierId != null && mission.relayDepositedAt == null && mission.deliveredAt == null &&
             parcelRecords.findByDeliveryMissionId(missionId).isEmpty()) { "Reroute requires a reported failed handoff with the parcel still in rider custody." }
+        requireApiInput(!delivery.hasActiveLostParcelReport(mission)) {
+            "A lost parcel must be investigated before a new delivery route can be approved."
+        }
         when (mission.destinationType) {
             DeliveryMissionRecordDestination.CUSTOMER_ADDRESS -> Unit
             DeliveryMissionRecordDestination.RELAY_POINT -> {
