@@ -111,6 +111,7 @@ class EndpointMappingAuditTest @Autowired constructor(
                 "/api/catalog/packaged-items", "/api/catalog/packaged-items/{id}", "/api/catalog/packaged-items/{id}/images/{imageId}",
                 "/api/catalog/packaged-items/{id}/offers", "/api/catalog/packaged-items/barcode",
                 "/api/subscriptions/plans", "/api/payments/providers",
+                "/api/partner-applications/{id}/documents",
             ).forEach { add(RequestMethod.GET to it) }
             listOf(
                 "/api/auth/development-session", "/api/auth/demo/session", "/api/auth/test-accounts/session",
@@ -119,6 +120,7 @@ class EndpointMappingAuditTest @Autowired constructor(
                 "/api/admin-auth/email-codes", "/api/admin-auth/email-codes/verify",
                 "/api/delivery-requests/link/view", "/api/delivery-requests/link/reply",
                 "/api/partner-applications", "/api/payments/webhooks/yas_togo", "/api/payments/webhooks/moov_africa",
+                "/api/partner-applications/{id}/documents/{kind}",
                 "/api/payments/kkiapay/webhook", "/api/payments/kkiapay/complete", "/api/catalog/products/{productId}/customizations/quote",
             ).forEach { add(RequestMethod.POST to it) }
         }
