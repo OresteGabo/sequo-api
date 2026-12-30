@@ -347,10 +347,37 @@ interface DeliveryMissionIdempotencyKeyRepository : JpaRepository<DeliveryMissio
         order by report.createdAt
     """)
     fun findEventTimes(missionId: String, eventType: DeliveryMissionEvent): List<Instant>
+    @Query("""
+        select report.missionId as missionId, report.reportLatitude as latitude,
+               report.reportLongitude as longitude, report.createdAt as reportedAt
+        from DeliveryMissionIdempotencyKey report join report.mission mission
+        where mission.id in :missionIds and mission.status = :status
+          and report.eventType = :eventType and report.createdAt = mission.updatedAt
+          and report.reportLatitude is not null and report.reportLongitude is not null
+        order by report.id
+    """)
+    fun findCurrentReportPins(
+        missionIds: Collection<String>,
+        status: DeliveryMissionRecordStatus,
+        eventType: DeliveryMissionEvent,
+    ): List<CurrentDeliveryReportPin>
+}
+
+interface CurrentDeliveryReportPin {
+    val missionId: String
+    val latitude: Double
+    val longitude: Double
+    val reportedAt: Instant
 }
 
 interface DeliveryProblemResolutionRepository : JpaRepository<DeliveryProblemResolutionRecord, String> {
     fun findByMissionIdOrderByResolvedAtAsc(missionId: String): List<DeliveryProblemResolutionRecord>
+
+    fun findByResolvedAtBetweenOrderByResolvedAtDescIdAsc(
+        from: Instant, through: Instant, page: Pageable,
+    ): List<DeliveryProblemResolutionRecord>
+
+    fun countByResolvedAtBetween(from: Instant, through: Instant): Long
 }
 
 data class CreateDeliveryMissionCommand(
@@ -453,7 +480,7 @@ data class RiderOfferMapSnapshot(
 
 data class RiderOfferMapPoint(val latitude: Double, val longitude: Double)
 
-private fun coarseOfferPoint(latitude: Double?, longitude: Double?): RiderOfferMapPoint? {
+internal fun coarseOfferPoint(latitude: Double?, longitude: Double?): RiderOfferMapPoint? {
     if (latitude == null || longitude == null || !isInTogo(latitude, longitude)) return null
     // Each dimension spans 0.02 degrees, about 2.2 km around Lomé.
     val centerLatitude = (floor(latitude * 50) + 0.5) / 50
@@ -2003,6 +2030,9 @@ class DeliveryMissionService(
         if (pickupLookup.finalConsolidationFor(mission.orderId, mission.deliveryCode)?.sequoCustodyAt != null) return DeliveryParcelHolder.SEQUO
         return if (part != null) DeliveryParcelHolder.MERCHANT else DeliveryParcelHolder.UNKNOWN
     }
+
+    internal fun incidentForQueue(mission: DeliveryMission): DeliveryIncidentSnapshot? =
+        incidentSnapshot(mission, merchantPart(mission))
 
     private fun incidentSnapshot(mission: DeliveryMission, part: MerchantSubOrder?): DeliveryIncidentSnapshot? {
         if (mission.status != DeliveryMissionRecordStatus.PROBLEM_REPORTED &&

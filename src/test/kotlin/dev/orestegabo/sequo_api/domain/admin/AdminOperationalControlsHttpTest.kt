@@ -25,6 +25,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Instant
+import java.time.ZoneId
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -45,6 +46,9 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
     private val changes: AdminPartyChangeRepository, private val missions: DeliveryMissionRepository,
     private val ledger: SettlementLedgerEntryRecordRepository, private val lockers: RelayLockerRepository,
     private val jdbc: JdbcTemplate, private val availability: CourierAvailabilityRepository,
+    private val reports: DeliveryMissionIdempotencyKeyRepository,
+    private val incidentPhotos: DeliveryIncidentPhotoRepository,
+    private val resolutions: DeliveryProblemResolutionRepository,
 ) {
     @LocalServerPort private var port = 0
     private val client = HttpClient.newHttpClient()
@@ -59,7 +63,8 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
 
     @BeforeEach
     fun fixture() {
-        changes.deleteAll(); ledger.deleteAll(); missions.deleteAll(); events.deleteAll(); lines.deleteAll()
+        resolutions.deleteAll()
+        changes.deleteAll(); ledger.deleteAll(); reports.deleteAll(); missions.deleteAll(); events.deleteAll(); lines.deleteAll()
         availability.deleteAll()
         orders.deleteAll(); checkouts.deleteAll(); lockers.deleteAll(); points.deleteAll(); couriers.deleteAll(); users.deleteAll()
         fun user(role: RoleCode, name: String) = users.save(User(email = "$name@fixture.invalid", name = name, roles = mutableSetOf(role)))
@@ -105,7 +110,8 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
 
     @Test
     fun directoriesAndDetailFailClosedForMissingExpiredOrNonAdminRoles() {
-        val paths = listOf("orders/actual-order", "couriers", "couriers/actual-courier", "rider-roster", "relay-sites", "relay-sites/site-a", "relay-sites/site-a/slots")
+        val paths = listOf("orders/actual-order", "couriers", "couriers/actual-courier", "rider-roster", "live-fleet",
+            "incident-queue", "relay-sites", "relay-sites/site-a", "relay-sites/site-a/slots")
         val expired = JwtService("sequo_auth_dev_secret_key_2026_v1", -60_000, 60_000, "sequo-api", "sequo-mobile")
             .generateAccessToken(UserSession(requireNotNull(admin.id), null, AuthProvider.EMAIL, setOf(RoleCode.ADMIN)))
         for (path in paths) {
@@ -118,6 +124,17 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
         }
         assertFalse(get("couriers").body().contains("private-wallet"))
         assertEquals("NOT_INTEGRATED", tree(get("couriers/actual-courier"))["payOverview"]["transferStatus"].asText())
+    }
+
+    @Test
+    fun workspaceCapabilitiesReportsEnabledFeaturesWithoutCaching() {
+        val response = get("workspace-capabilities")
+        assertEquals(200, response.statusCode(), response.body())
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow())
+        assertEquals(
+            listOf("rider-monitor", "live-map", "incidents", "kyc-verification", "settlements", "rider-payout-accounts"),
+            tree(response)["features"].map { it.asText() },
+        )
     }
 
     @Test
@@ -192,6 +209,140 @@ class AdminOperationalControlsHttpTest @Autowired constructor(
         listOf("@fixture.invalid", "private-wallet", "private-proof-metadata").forEach {
             assertFalse(response.body().contains(it), it)
         }
+    }
+
+    @Test
+    fun liveFleetShowsActiveMissionsRecordedStopsAndOnlyCurrentIncidentLocations() {
+        val checkout = checkouts.findById("actual-checkout").orElseThrow()
+        val payload = checkout.requestPayload.replace("6.1,\"longitude\":1.2", "6.15251,\"longitude\":1.2206")
+        jdbc.update("update pending_payment_checkouts set request_payload=? where checkout_id=?", payload, checkout.checkoutId)
+        jdbc.update("update relay_points set city=?,neighborhood=?,latitude=?,longitude=? where id='site-a'",
+            "Lomé", "Dékon", 6.14, 1.217)
+        points.save(RelayPointRecord("closed-site", name = "Closed", status = "INACTIVE", latitude = 6.15, longitude = 1.20))
+
+        fun fleetMission(code: String, status: DeliveryMissionRecordStatus, courierId: String? = null,
+            destination: DeliveryMissionRecordDestination = DeliveryMissionRecordDestination.CUSTOMER_ADDRESS) =
+            missions.save(DeliveryMission(
+                deliveryCode = code, orderId = "actual-order", courierId = courierId,
+                deliveryMode = DeliveryMissionRecordMode.STANDARD, destinationType = destination, status = status,
+                relayPointId = "site-a".takeIf { destination == DeliveryMissionRecordDestination.RELAY_POINT },
+                createdAt = at, updatedAt = at,
+            ))
+        val waiting = fleetMission("fleet-waiting", DeliveryMissionRecordStatus.CREATED)
+        val incident = fleetMission("fleet-incident", DeliveryMissionRecordStatus.PROBLEM_REPORTED, "actual-courier")
+        val oldIncident = fleetMission("fleet-old-incident", DeliveryMissionRecordStatus.PROBLEM_REPORTED)
+        val relay = fleetMission("fleet-relay", DeliveryMissionRecordStatus.DEPOSITED_AT_RELAY,
+            destination = DeliveryMissionRecordDestination.RELAY_POINT)
+        fleetMission("fleet-complete", DeliveryMissionRecordStatus.DELIVERED_TO_CUSTOMER)
+        fun report(mission: DeliveryMission, key: String, time: Instant, latitude: Double) =
+            DeliveryMissionIdempotencyKey(
+                idempotencyKey = key, missionId = mission.id!!, actorUserId = rider.id!!,
+                eventType = DeliveryMissionEvent.ReportProblem, createdAt = time,
+                reportLatitude = latitude, reportLongitude = 1.21,
+            )
+        reports.saveAll(listOf(
+            report(incident, "fleet-current-report", at, 6.15523),
+            report(incident, "fleet-older-report", at.minusSeconds(30), 6.17),
+            report(oldIncident, "fleet-stale-report", at.minusSeconds(1), 6.18),
+        ))
+
+        val response = get("live-fleet")
+        assertEquals(200, response.statusCode(), response.body())
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow())
+        val body = tree(response)
+        assertTrue(Instant.parse(body["updatedAt"].asText()).isAfter(at))
+        val rows = body["missions"].associateBy { it["id"].asText() }
+        assertEquals(setOf(waiting.id, incident.id, oldIncident.id, relay.id), rows.keys)
+        val waitingRow = rows.getValue(waiting.id!!)
+        assertTrue(waitingRow["courierId"].isNull)
+        assertTrue(waitingRow["pickup"].isNull)
+        assertEquals(json.readTree("""{"latitude":6.15,"longitude":1.23}"""), waitingRow["dropoff"])
+        assertTrue(HumanReference.isValid(waitingRow["orderReference"].asText(), PublicReferenceKind.ORDER))
+        assertTrue(HumanReference.isValid(waitingRow["publicReference"].asText(), PublicReferenceKind.DELIVERY))
+        assertEquals("RELAY_POINT", rows.getValue(relay.id!!)["destinationType"].asText())
+        assertEquals(json.readTree("""{"latitude":6.14,"longitude":1.217}"""), rows.getValue(relay.id!!)["dropoff"])
+        assertEquals(json.readTree("""{"latitude":6.15523,"longitude":1.21,"reportedAt":"$at"}"""), rows.getValue(incident.id!!)["incident"])
+        assertTrue(rows.getValue(oldIncident.id!!)["incident"].isNull)
+        assertEquals(listOf("site-a"), body["hubs"].map { it["id"].asText() })
+        assertEquals("dekon-centre-ville", body["hubs"][0]["zoneId"].asText())
+        assertTrue(body["zones"].any { it["id"].asText() == "dekon-centre-ville" })
+        assertEquals("INCIDENT", body["riders"].single()["dispatchStatus"].asText())
+        listOf("private-wallet-account", "raw-secret-payload", "phoneNumber", "recipientName", "fleet-current-report").forEach {
+            assertFalse(response.body().contains(it), it)
+        }
+    }
+
+    @Test
+    fun incidentQueueShowsCurrentEvidenceFlagsAndRecordedResolutionsWithoutReconstructingHistory() {
+        fun mission(code: String, status: DeliveryMissionRecordStatus, hasPickup: Boolean = false) =
+            missions.save(DeliveryMission(
+                deliveryCode = code, orderId = "actual-order", courierId = "actual-courier",
+                deliveryMode = DeliveryMissionRecordMode.STANDARD,
+                destinationType = DeliveryMissionRecordDestination.CUSTOMER_ADDRESS,
+                status = status, createdAt = at, updatedAt = at,
+                pickupAt = at.takeIf { hasPickup }, problemMetadata = "private incident note",
+            ))
+        val collision = mission("queue-current", DeliveryMissionRecordStatus.PROBLEM_REPORTED, hasPickup = true)
+        val legacy = mission("queue-legacy", DeliveryMissionRecordStatus.PROBLEM_REPORTED)
+        val legacyCustody = mission("queue-custody", DeliveryMissionRecordStatus.CANCELLED, hasPickup = true)
+        mission("queue-unrelated", DeliveryMissionRecordStatus.CANCELLED)
+        val resolved = mission("queue-resolved", DeliveryMissionRecordStatus.CREATED)
+        val older = mission("queue-older", DeliveryMissionRecordStatus.CANCELLED)
+        val zone = ZoneId.of("Africa/Lome")
+        val today = Instant.now().atZone(zone).toLocalDate()
+        val todayStart = today.atStartOfDay(zone).toInstant()
+        val earlier = today.minusDays(8).atStartOfDay(zone).toInstant()
+        fun report(mission: DeliveryMission, reportAt: Instant, key: String) =
+            reports.save(DeliveryMissionIdempotencyKey(
+                idempotencyKey = key, missionId = mission.id!!, actorUserId = rider.id!!,
+                eventType = DeliveryMissionEvent.ReportProblem, createdAt = reportAt,
+                reportHolder = DeliveryParcelHolder.RIDER, reportReasonCode = DeliveryIncidentReason.COLLISION,
+                reportLatitude = 6.15523, reportLongitude = 1.21, reportParcelTransferRequested = true,
+            ))
+        val currentReport = report(collision, at, "queue-current-report-key")
+        report(legacy, at.minusSeconds(1), "queue-stale-report-key")
+        incidentPhotos.save(DeliveryIncidentPhotoRecord(currentReport.id!!, 3, byteArrayOf(1, 2, 3)))
+        resolutions.saveAll(listOf(
+            DeliveryProblemResolutionRecord(missionId = resolved.id!!, actorUserId = admin.id!!,
+                action = DeliveryProblemResolutionAction.REQUEUE_FOR_DISPATCH, replacementCourierId = "actual-courier",
+                reason = "Confirmed parcel remains with the merchant", resolvedAt = todayStart),
+            DeliveryProblemResolutionRecord(missionId = older.id!!, actorUserId = admin.id!!,
+                action = DeliveryProblemResolutionAction.CANCEL_MISSION,
+                reason = "Older archived resolution", resolvedAt = earlier),
+        ))
+
+        val response = get("incident-queue")
+        assertEquals(200, response.statusCode(), response.body())
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow())
+        val body = tree(response)
+        assertEquals(1L, body["resolvedToday"].asLong())
+        val rows = body["incidents"].associateBy { it["missionId"].asText() }
+        assertEquals(setOf(collision.id, legacy.id, legacyCustody.id, resolved.id), rows.keys)
+        val open = rows.getValue(collision.id!!)
+        assertEquals("OPEN", open["status"].asText())
+        assertEquals("COLLISION", open["reasonCode"].asText())
+        assertEquals("rider", open["riderName"].asText())
+        assertEquals(at.toString(), open["reportedAt"].asText())
+        assertTrue(open["photoAttached"].asBoolean())
+        assertTrue(open["hasLocation"].asBoolean())
+        assertTrue(open["requestParcelTransfer"].asBoolean())
+        assertTrue(HumanReference.isValid(open["publicReference"].asText(), PublicReferenceKind.DELIVERY))
+        assertTrue(HumanReference.isValid(open["courierReference"].asText(), PublicReferenceKind.COURIER))
+        val unknown = rows.getValue(legacy.id!!)
+        assertTrue(unknown["reasonCode"].isNull)
+        assertFalse(unknown["hasLocation"].asBoolean())
+        assertFalse(unknown["requestParcelTransfer"].asBoolean())
+        val custody = rows.getValue(legacyCustody.id!!)
+        assertEquals("OPEN", custody["status"].asText())
+        assertTrue(custody["reportedAt"].isNull)
+        val closed = rows.getValue(resolved.id!!)
+        assertEquals("RESOLVED", closed["status"].asText())
+        assertTrue(closed["courierId"].isNull)
+        assertTrue(closed["reasonCode"].isNull)
+        assertEquals("REQUEUE_FOR_DISPATCH", closed["resolution"]["action"].asText())
+        assertEquals(todayStart.toString(), closed["resolution"]["resolvedAt"].asText())
+        listOf("6.15523", "queue-current-report-key", "private incident note", "@fixture.invalid", "Older archived resolution")
+            .forEach { assertFalse(response.body().contains(it), it) }
     }
 
     @Test
