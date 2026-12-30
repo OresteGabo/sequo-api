@@ -104,6 +104,8 @@ data class RiderApplicantStatus(
     val dispatchPaused: Boolean = false,
     val verification: RiderVerificationDto? = null,
     val verificationSites: List<RiderVerificationSite> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val displayName: String? = null,
 )
 
 @Entity
@@ -468,6 +470,7 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             else -> RiderApplicantState.NEW
         }
         val vehicle = courier?.vehicleType?.let { type -> DeliveryVehicleType.entries.firstOrNull { it.name.equals(type, ignoreCase = true) } }
+        val submittedDetails = application?.let { details(it.submittedJson) }
         val requests = application?.let { riderReview.list(it.id) }.orEmpty()
         val initial = requests.firstOrNull { it.requiredPhotoKinds.isNotEmpty() }
         return RiderApplicantStatus(
@@ -477,7 +480,7 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             applicationId = application?.id,
             submittedAt = application?.submittedAt,
             updatedAt = application?.updatedAt,
-            vehicleType = vehicle ?: application?.let { details(it.submittedJson).vehicleType },
+            vehicleType = vehicle ?: submittedDetails?.vehicleType,
             reviewRequests = requests,
             decisionMessage = application?.applicantDecisionMessage,
             dispatchPaused = courier?.let { courierAvailability.isPaused(it.id) } == true,
@@ -485,6 +488,7 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             verificationSites = if (state == RiderApplicantState.PENDING && initial != null && initial.respondedAt == null) {
                 riderVerificationSites.all()
             } else emptyList(),
+            displayName = submittedDetails?.displayName?.takeIf(String::isNotBlank),
         )
     }
 

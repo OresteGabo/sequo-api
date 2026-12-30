@@ -208,6 +208,8 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         assertEquals("PENDING", first["state"].asText())
         assertFalse(first["canAccessRiderWorkspace"].asBoolean())
         assertEquals("Moto", first["vehicleType"].asText())
+        assertEquals("Fixture rider applicant", first["displayName"].asText())
+        assertEquals(first, tree(call(riderApplication, applicant)))
         assertEquals(motorizedPhotoKinds, first["reviewRequests"].single()["requiredPhotoKinds"].map { it.asText() })
         val stored = applications.findById(id).orElseThrow()
         assertEquals(applicant.id, stored.applicantUserId)
@@ -217,6 +219,7 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         val otherView = tree(call("$riderApplication?applicationId=$id&userId=${applicant.id}", outsider))
         assertEquals("NEW", otherView["state"].asText())
         assertTrue(otherView.path("applicationId").isMissingNode || otherView.path("applicationId").isNull)
+        assertFalse(otherView.has("displayName"))
         assertEquals(403, call("admin/web/partner-applications/$id", outsider).statusCode())
         assertEquals(403, call("rider/missions", applicant).statusCode())
     }
