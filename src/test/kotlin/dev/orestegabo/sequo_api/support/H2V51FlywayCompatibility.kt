@@ -17,6 +17,7 @@ import org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomiz
 import org.springframework.context.annotation.Bean
 
 private const val V51 = "V51__durable_payment_reconciliation.sql"
+private const val V66 = "V66__partner_applications_and_onboarding.sql"
 private const val V70 = "V70__shared_product_references.sql"
 private const val V71 = "V71__essential_product_catalog.sql"
 private const val V72 = "V72__link_existing_offers_to_shared_essentials.sql"
@@ -29,7 +30,7 @@ private const val V113 = "V113__product_library.sql"
 private const val V118 = "V118__correct_reviewed_catalog_placements.sql"
 private val h2CompatibilityScripts = setOf(
     V51, "V64__persistent_activity_journal.sql", "V65__owner_directory_operations.sql",
-    "V66__partner_applications_and_onboarding.sql", V70, V71, V72, V73, V74, V76, V81, V82,
+    V66, V70, V71, V72, V73, V74, V76, V81, V82,
     "V95__account_deletion_review.sql",
     "V96__merchant_cancellation_review_resolutions.sql",
     V113, V118,
@@ -66,6 +67,7 @@ class H2V51FlywayCompatibility {
                     V72 -> adaptH2V72(sql)
                     V73 -> adaptH2V73(sql)
                     V51 -> adaptH2AddColumns(sql, "payment_webhook_events", expectedSeparators = 2)
+                    V66 -> adaptH2PartnerOnboarding(sql)
                     V74 -> adaptH2AddColumns(sql, "products", expectedSeparators = 1)
                     V76 -> adaptH2AddColumns(sql, "delivery_benefit_applications", expectedSeparators = 1)
                     V81 -> adaptH2AddColumns(sql, "merchant_storefronts", expectedSeparators = 4)
@@ -106,6 +108,13 @@ private fun adaptH2AppendOnlyJournal(filename: String, sql: String): String {
     return sql.replace(function, "").replace(trigger) { match ->
         "create trigger ${match.groupValues[1]} before update, delete on ${match.groupValues[2]} for each statement call \"dev.orestegabo.sequo_api.support.H2AppendOnlyTrigger\";"
     }
+}
+
+private fun adaptH2PartnerOnboarding(sql: String): String {
+    val original = "check(action in ('SUBMIT','REGISTER','APPROVE','REJECT'))"
+    check(original in sql) { "Expected V66's action check." }
+    // Match PostgreSQL's constraint name so V125 can replace it in either database.
+    return adaptH2AppendOnlyJournal(V66, sql.replace(original, "constraint partner_onboarding_operations_action_check $original"))
 }
 
 private fun adaptH2ProductLibrary(sql: String): String {

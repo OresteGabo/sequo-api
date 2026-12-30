@@ -2,6 +2,8 @@ package dev.orestegabo.sequo_api.domain.admin
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.google.zxing.common.BitMatrix
+import com.google.zxing.qrcode.decoder.Decoder
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
 import dev.orestegabo.sequo_api.domain.commerce.MerchantStorefrontRepository
@@ -31,6 +33,9 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         @JvmStatic
         @DynamicPropertySource
         fun disposablePostgres(registry: DynamicPropertyRegistry) {
+            registry.add("sequo.rider.verification.sites-json") {
+                """[{"id":"fixture-desk","name":"Synthetic review desk","address":"Fixture address only","hours":"Weekdays","latitude":6.1,"longitude":1.2}]"""
+            }
             val port = System.getenv("SEQUO_RIDER_ACCEPTANCE_POSTGRES_PORT")?.toInt() ?: return
             require(port in 1024..65535)
             registry.add("spring.datasource.url") { "jdbc:postgresql://127.0.0.1:$port/sequo_rider_acceptance" }
@@ -200,6 +205,116 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         users.saveAndFlush(current)
         assertEquals(401, call(riderApplication, token = token).statusCode())
         assertEquals(401, call(riderApplication, method = "POST", body = riderDetails, token = token).statusCode())
+    }
+
+    @Test
+    fun riderVisitNeedsCurrentReferenceAndPhysicalCheckBeforeSeparateApproval() {
+        val applicant = user(RoleCode.CUSTOMER)
+        val other = user(RoleCode.CUSTOMER)
+        val reviewer = user(RoleCode.STAFF_MANAGER)
+        val operator = user(RoleCode.ADMIN)
+        val initial = tree(call(riderApplication, applicant, "POST", riderDetails + ("vehicleType" to "Bicycle")))
+        assertEquals("IN_APP", initial["verification"]["method"].asText())
+        assertEquals("fixture-desk", initial["verificationSites"].single()["id"].asText())
+        val id = initial["applicationId"].asText()
+        val adminPath = "admin/web/partner-applications/$id"
+        val selectPath = "$riderApplication/verification-method"
+        val staffPath = "$adminPath/rider-in-person-verification"
+        val select = mapOf("method" to "IN_PERSON", "siteId" to "fixture-desk", "idempotencyKey" to UUID.randomUUID().toString(),
+            "expectedApplicationUpdatedAt" to initial["updatedAt"].asText())
+        assertEquals(401, call(selectPath, method = "POST", body = select).statusCode())
+        assertEquals(404, call(selectPath, other, "POST", select).statusCode())
+        assertEquals(409, call(selectPath, applicant, "POST", select + ("siteId" to "unknown-office")).statusCode())
+        val selected = call(selectPath, applicant, "POST", select)
+        assertEquals(200, selected.statusCode(), selected.body())
+        assertEquals("no-store", selected.headers().firstValue("cache-control").orElse(null))
+        val status = tree(selected)
+        assertEquals(status, tree(call(selectPath, applicant, "POST", select)))
+        val visit = status["verification"]["visit"]
+        val reference = visit["reference"].asText()
+        assertTrue(reference.matches(Regex("RV(-[0-9A-HJKMNP-TV-Z]{4}){3}")))
+        val rows = visit["qrRows"].map { it.asText() }
+        val qrMatrix = BitMatrix(rows.size)
+        rows.forEachIndexed { y, row -> row.forEachIndexed { x, module -> if (module == '1') qrMatrix.set(x, y) } }
+        assertEquals(reference, Decoder().decode(qrMatrix).text)
+        assertEquals("Weekdays", visit["site"]["hours"].asText())
+        assertEquals(listOf("IDENTITY_PHOTO", "PROFILE_PHOTO"), visit["requiredOriginalKinds"].map { it.asText() })
+        val adminVisit = tree(call(adminPath, reviewer))["verification"]["visit"]
+        assertTrue(adminVisit["qrRows"].isEmpty)
+        assertFalse(adminVisit.has("reference"))
+        assertFalse(call(riderApplication, other).body().contains(reference))
+        assertEquals(409, respondToReview(reviewResponsePath(status["reviewRequests"].single()), applicant,
+            UUID.randomUUID().toString(), null, List(2) { syntheticRiderReviewJpeg() }).statusCode())
+
+        val switch = mapOf("method" to "IN_APP", "idempotencyKey" to UUID.randomUUID().toString(),
+            "expectedApplicationUpdatedAt" to status["updatedAt"].asText())
+        val switched = tree(call(selectPath, applicant, "POST", switch))
+        assertEquals("IN_APP", switched["verification"]["method"].asText())
+        assertFalse(switched["verification"].hasNonNull("visit"))
+        assertEquals(switched, tree(call(selectPath, applicant, "POST", switch)))
+        val next = tree(call(selectPath, applicant, "POST", select + mapOf(
+            "idempotencyKey" to UUID.randomUUID().toString(), "expectedApplicationUpdatedAt" to switched["updatedAt"].asText(),
+        )))
+        val newReference = next["verification"]["visit"]["reference"].asText()
+        assertNotEquals(reference, newReference)
+        val checked = mapOf("visitReference" to newReference, "checkedPhotoKinds" to listOf("PROFILE_PHOTO", "IDENTITY_PHOTO"),
+            "idempotencyKey" to UUID.randomUUID().toString(), "expectedApplicationUpdatedAt" to next["updatedAt"].asText())
+        assertEquals(403, call(staffPath, operator, "POST", checked).statusCode())
+        assertEquals(409, call(staffPath, reviewer, "POST", checked + ("visitReference" to reference)).statusCode())
+        assertEquals(409, call(staffPath, reviewer, "POST", checked + ("expectedApplicationUpdatedAt" to status["updatedAt"].asText())).statusCode())
+        assertEquals(400, call(staffPath, reviewer, "POST", checked + ("checkedPhotoKinds" to listOf("IDENTITY_PHOTO"))).statusCode())
+
+        val adminDetail = tree(call(adminPath, reviewer))
+        val approval = mapOf("details" to json.convertValue(adminDetail["details"], Map::class.java),
+            "reason" to "Checked originals in person", "idempotencyKey" to UUID.randomUUID().toString(),
+            "expectedUserUpdatedAt" to applicant.updatedAt.toString(), "expectedApplicationUpdatedAt" to adminDetail["updatedAt"].asText())
+        assertEquals(409, call("$adminPath/approve", reviewer, "POST", approval).statusCode())
+        val recorded = call(staffPath, reviewer, "POST", checked + ("visitReference" to newReference.lowercase()))
+        assertEquals(200, recorded.statusCode(), recorded.body())
+        val recordedDetail = tree(recorded)
+        assertEquals(newReference, recordedDetail["verification"]["visit"]["reference"].asText())
+        assertEquals(recordedDetail, tree(call(staffPath, reviewer, "POST", checked)))
+        assertEquals(409, call(staffPath, reviewer, "POST", checked + ("visitReference" to reference)).statusCode())
+        assertEquals("PENDING", recordedDetail["state"].asText())
+        val recordedAt = recordedDetail["verification"]["visit"]["verifiedAt"].asText()
+        assertEquals(recordedAt, recordedDetail["reviewRequests"].single()["respondedAt"].asText())
+        assertTrue(recordedDetail["reviewRequests"].single()["attachments"].isEmpty)
+        val audit = recordedDetail["history"].single { it["action"].asText() == "VERIFY_IN_PERSON" }
+        assertEquals(reviewer.id, audit["actorUserId"].asText())
+        assertFalse(audit.toString().contains(newReference))
+        val applicantAfterCheck = tree(call(riderApplication, applicant))
+        assertEquals(recordedAt, applicantAfterCheck["verification"]["visit"]["verifiedAt"].asText())
+        assertTrue(applicantAfterCheck["verification"]["visit"]["qrRows"].isEmpty)
+        assertFalse(applicantAfterCheck["canAccessRiderWorkspace"].asBoolean())
+
+        val approved = call("$adminPath/approve", reviewer, "POST", approval +
+            ("expectedApplicationUpdatedAt" to recordedDetail["updatedAt"].asText()))
+        assertEquals(200, approved.statusCode(), approved.body())
+        assertEquals(401, call(riderApplication, applicant).statusCode())
+        val refreshed = users.findById(requireNotNull(applicant.id)).orElseThrow()
+        assertEquals("APPROVED", tree(call(riderApplication, refreshed))["state"].asText())
+    }
+
+    @Test
+    fun riderCanSwitchFromAnUnfinishedVisitAndSendCameraPhotos() {
+        val applicant = user(RoleCode.CUSTOMER)
+        val initial = tree(call(riderApplication, applicant, "POST", riderDetails))
+        val selectPath = "$riderApplication/verification-method"
+        val visit = call(selectPath, applicant, "POST", mapOf("method" to "IN_PERSON", "siteId" to "fixture-desk",
+            "idempotencyKey" to UUID.randomUUID().toString(), "expectedApplicationUpdatedAt" to initial["updatedAt"].asText()))
+        assertEquals(200, visit.statusCode(), visit.body())
+        val switch = call(selectPath, applicant, "POST", mapOf("method" to "IN_APP",
+            "idempotencyKey" to UUID.randomUUID().toString(), "expectedApplicationUpdatedAt" to tree(visit)["updatedAt"].asText()))
+        assertEquals(200, switch.statusCode(), switch.body())
+        val cameraResponse = respondToReview(reviewResponsePath(initial["reviewRequests"].single()), applicant,
+            UUID.randomUUID().toString(), null, List(4) { syntheticRiderReviewJpeg() })
+        assertEquals(200, cameraResponse.statusCode(), cameraResponse.body())
+        val completed = tree(cameraResponse)
+        assertTrue(completed["verificationSites"].isEmpty)
+        assertFalse(completed["verification"].hasNonNull("visit"))
+        assertEquals(4, completed["reviewRequests"].single()["attachments"].size())
+        assertEquals(409, call(selectPath, applicant, "POST", mapOf("method" to "IN_PERSON", "siteId" to "fixture-desk",
+            "idempotencyKey" to UUID.randomUUID().toString(), "expectedApplicationUpdatedAt" to completed["updatedAt"].asText())).statusCode())
     }
 
     @Test

@@ -3,6 +3,7 @@ package dev.orestegabo.sequo_api.domain.admin
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo.reference.PublicReferenceKind
+import dev.orestegabo.sequo_api.api.ApiInputException
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.api.requireApiInput
 import dev.orestegabo.sequo_api.domain.auth.*
@@ -32,6 +33,7 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.Locale
 import java.util.UUID
 
 enum class PartnerKind { VENDOR, RIDER, HUB }
@@ -49,6 +51,10 @@ data class PartnerRegisterRequest(val details: PartnerDetails, val reason: Strin
 data class PartnerRejectRequest(val reason: String?, val idempotencyKey: String?, val expectedApplicationUpdatedAt: Instant?,
     val decisionMessage: String? = null)
 data class RiderInformationRequest(val message: String?, val attachmentRequired: Boolean = false,
+    val expectedApplicationUpdatedAt: Instant?, val idempotencyKey: String?)
+data class RiderVerificationMethodRequest(val method: RiderVerificationMethod?, val siteId: String? = null,
+    val expectedApplicationUpdatedAt: Instant?, val idempotencyKey: String?)
+data class RiderInPersonVerificationRequest(val visitReference: String?, val checkedPhotoKinds: List<String> = emptyList(),
     val expectedApplicationUpdatedAt: Instant?, val idempotencyKey: String?)
 data class PartnerMatchedUser(val id: String, val publicReference: String, val displayName: String?, val email: String?, val phoneNumber: String?, val roles: List<RoleCode>, val updatedAt: Instant)
 data class PartnerPreview(val details: PartnerDetails, val existingAccount: PartnerMatchedUser?)
@@ -90,6 +96,8 @@ data class RiderApplicantStatus(
     val reviewRequests: List<RiderApplicationReviewRequestDto> = emptyList(),
     val decisionMessage: String? = null,
     val dispatchPaused: Boolean = false,
+    val verification: RiderVerificationDto? = null,
+    val verificationSites: List<RiderVerificationSite> = emptyList(),
 )
 
 @Entity
@@ -149,7 +157,8 @@ data class PartnerOperationDto(val id: String, val kind: PartnerKind, val action
 data class PartnerApplicationDto(val id: String, val kind: PartnerKind, val state: PartnerApplicationState, val details: PartnerDetails,
     val submittedAt: Instant, val updatedAt: Instant, val reviewReason: String?, val reviewerUserId: String?, val operation: PartnerOperationDto?,
     val history: List<PartnerOperationDto>, val reviewRequests: List<RiderApplicationReviewRequestDto> = emptyList(),
-    val canRequestInformation: Boolean = false, val decisionMessage: String? = null, val signedInRiderApplicant: Boolean = false)
+    val canRequestInformation: Boolean = false, val decisionMessage: String? = null, val signedInRiderApplicant: Boolean = false,
+    val verification: RiderVerificationDto? = null)
 
 private const val MaxRiderReviewRounds = 10
 private const val InitialRiderVerificationRequest = "rider-initial-verification"
@@ -161,7 +170,8 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     private val parties: AdminPartyControlService, private val accessChanges: AdminAccessChangeRepository,
     private val references: PublicReferenceRegistry, private val em: EntityManager,
     private val rejectionEmails: PartnerRejectionEmailOutbox, private val couriers: SettlementCourierRecordRepository,
-    private val courierAvailability: CourierAvailabilityService, private val riderReview: RiderApplicationReviewEvidence) {
+    private val courierAvailability: CourierAvailabilityService, private val riderReview: RiderApplicationReviewEvidence,
+    private val riderVerificationSites: RiderVerificationSites, private val riderVerificationVisits: RiderVerificationVisitRepository) {
     private val json = ObjectMapper()
     private fun hash(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
     private fun key(value: String?) = ApiInputPolicy.requiredIdempotencyKey(value.orEmpty())
@@ -305,12 +315,56 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
     }
 
     @Transactional
+    fun selectRiderVerification(userId: String, input: RiderVerificationMethodRequest): RiderApplicantStatus {
+        val application = applications.lockByApplicant(PartnerKind.RIDER, userId)
+            ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        val applicant = requireApplicant(users.lockCheckoutOwner(userId)?.also(em::refresh))
+        val method = input.method ?: throw ApiInputException("Choose a Rider verification method.")
+        val siteId = input.siteId?.trim()?.takeIf(String::isNotEmpty)
+        requireApiInput(method == RiderVerificationMethod.IN_PERSON || siteId == null) {
+            "A verification site is only used for an in-person visit."
+        }
+        val retry = key(input.idempotencyKey)
+        val digest = hash(json.writeValueAsString(listOf(method.name, siteId, input.expectedApplicationUpdatedAt?.toString())))
+        val visit = riderVerificationVisits.findById(application.id).orElse(null)
+        if (visit?.selectionKey == retry) {
+            if (visit.selectionHash != digest) conflict("partner_retry_conflict", "This retry belongs to another verification choice.")
+            return riderStatus(applicant, application)
+        }
+        requirePending(application, input.expectedApplicationUpdatedAt)
+        val initial = riderReview.findByRequestKey(application.id, InitialRiderVerificationRequest)
+            ?.takeIf { it.requiredPhotoKinds.isNotEmpty() && it.respondedAt == null }
+            ?: conflict("rider_verification_unavailable", "The initial verification is no longer open. Refresh the application.")
+        val now = next(application.updatedAt)
+        if (method == RiderVerificationMethod.IN_PERSON) {
+            val site = siteId?.let(riderVerificationSites::find)
+                ?: conflict("rider_verification_site_unavailable", "This verification site is unavailable. Choose a listed site or take photos in the app.")
+            if (visit?.active == true && riderVerificationSites.currentSite(visit.site) == site) return riderStatus(applicant, application)
+            if (visit == null) {
+                riderVerificationVisits.save(RiderVerificationVisitRecord.create(application.id, initial.id, site, now, retry, digest))
+            } else {
+                visit.select(site, now, retry, digest)
+            }
+        } else {
+            if (visit?.active != true) return riderStatus(applicant, application)
+            visit.cancel(now, retry, digest)
+        }
+        application.updatedAt = now
+        return riderStatus(applicant, application)
+    }
+
+    @Transactional
     fun respondToRiderReview(userId: String, requestId: String, responseNote: String?, idempotencyKey: String?,
         files: List<MultipartFile>, evidenceSource: String?): RiderApplicantStatus {
         val application = applications.lockByApplicant(PartnerKind.RIDER, userId)
             ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
         val applicant = requireApplicant(users.lockCheckoutOwner(userId)?.also(em::refresh))
         val request = riderReview.findRequest(application.id, requestId) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        if (request.requiredPhotoKinds.isNotEmpty() && request.respondedAt == null &&
+            riderVerificationVisits.findById(application.id).orElse(null)?.active == true
+        ) {
+            conflict("rider_verification_in_person_selected", "Switch to in-app verification before submitting photos.")
+        }
         val retry = key(idempotencyKey)
         val note = ApiInputPolicy.optionalLongText(reviewText(responseNote), "responseNote", 2000)
         val attachments = riderReview.prepareAttachments(request, files, evidenceSource)
@@ -339,6 +393,7 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         }
         val vehicle = courier?.vehicleType?.let { type -> DeliveryVehicleType.entries.firstOrNull { it.name.equals(type, ignoreCase = true) } }
         val requests = application?.let { riderReview.list(it.id) }.orEmpty()
+        val initial = requests.firstOrNull { it.requiredPhotoKinds.isNotEmpty() }
         return RiderApplicantStatus(
             state = state,
             contactAvailable = !applicant.email.isNullOrBlank() || !applicant.phoneNumber.isNullOrBlank(),
@@ -350,7 +405,26 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             reviewRequests = requests,
             decisionMessage = application?.applicantDecisionMessage,
             dispatchPaused = courier?.let { courierAvailability.isPaused(it.id) } == true,
+            verification = initial?.let { verification(requireNotNull(application), it, applicantView = true) },
+            verificationSites = if (state == RiderApplicantState.PENDING && initial != null && initial.respondedAt == null) {
+                riderVerificationSites.all()
+            } else emptyList(),
         )
+    }
+
+    private fun verification(application: PartnerApplicationRecord, initial: RiderApplicationReviewRequestDto,
+        applicantView: Boolean): RiderVerificationDto {
+        val visit = riderVerificationVisits.findById(application.id).orElse(null)?.takeIf { it.active && it.reviewRequestId == initial.id }
+            ?: return RiderVerificationDto(RiderVerificationMethod.IN_APP)
+        val current = riderVerificationSites.currentSite(visit.site)
+        val qr = if (applicantView && application.state == PartnerApplicationState.PENDING && visit.verifiedAt == null && current != null) {
+            riderVerificationQrRows(visit.reference)
+        } else emptyList()
+        val reference = visit.reference.takeIf { applicantView || visit.verifiedAt != null }
+        return RiderVerificationDto(RiderVerificationMethod.IN_PERSON, RiderVerificationVisitDto(
+            reference, current ?: visit.site, visit.selectedAt, visit.verifiedAt, current != null,
+            initial.requiredPhotoKinds, qr,
+        ))
     }
 
     private fun requireApplicant(user: User?): User = user?.takeIf { it.active && it.status.canAuthenticate() }
@@ -428,6 +502,51 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         return detailedDto(application)
     }
 
+    @Transactional
+    fun recordRiderInPersonVerification(actorId: String, id: String, input: RiderInPersonVerificationRequest): PartnerApplicationDto {
+        val reviewer = actor(actorId)
+        requireAnotherReviewer(id, actorId)
+        val application = applications.lockForReview(id)?.also(em::refresh) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
+        val applicantId = application.applicantUserId?.takeIf { application.kind == PartnerKind.RIDER }
+            ?: conflict("rider_verification_unavailable", "In-person verification is available for signed-in Rider applicants.")
+        val applicant = users.lockCheckoutOwner(applicantId)?.also(em::refresh)
+            ?: conflict("partner_account_unavailable", "The applicant account is unavailable.")
+        requireReviewableAccount(applicant, reviewer)
+        val reference = ApiInputPolicy.requiredShortText(input.visitReference.orEmpty(), "visitReference", 40).uppercase(Locale.ROOT)
+        val checkedKinds = input.checkedPhotoKinds.sorted()
+        val retry = "staff:" + key(input.idempotencyKey)
+        val digest = hash(json.writeValueAsString(listOf(actorId, id, "VERIFY_IN_PERSON", reference, checkedKinds,
+            input.expectedApplicationUpdatedAt?.toString())))
+        operations.findByIdempotencyKey(retry)?.let {
+            if (it.actorUserId != actorId || it.intentHash != digest) {
+                conflict("partner_retry_conflict", "This retry belongs to another reviewed action.")
+            }
+            return detailedDto(application)
+        }
+        requirePending(application, input.expectedApplicationUpdatedAt)
+        val visit = riderVerificationVisits.findById(id).orElse(null)?.takeIf { it.active && it.verifiedAt == null }
+            ?: conflict("rider_verification_unavailable", "There is no current in-person visit to verify.")
+        if (visit.reference != reference) conflict("rider_verification_reference_changed", "Enter the current visit reference shown by the applicant.")
+        if (riderVerificationSites.currentSite(visit.site) == null) {
+            conflict("rider_verification_site_unavailable", "The selected verification site is no longer available. Ask the applicant to choose again.")
+        }
+        val initial = riderReview.findRequest(id, visit.reviewRequestId)
+            ?.takeIf { it.requiredPhotoKinds.isNotEmpty() && it.respondedAt == null }
+            ?: conflict("rider_verification_unavailable", "The initial verification is no longer open. Refresh the application.")
+        requireApiInput(checkedKinds == initial.requiredPhotoKinds.sorted()) {
+            "Check every required original and confirm the applicant's identity in person."
+        }
+        val now = next(application.updatedAt)
+        visit.verify(actorId, now)
+        riderReview.saveResponse(initial, null, "staff-verified:${hash(retry)}", digest, emptyList(), now)
+        operations.saveAndFlush(PartnerOnboardingOperation(actorUserId = actorId, applicationId = id,
+            kind = PartnerKind.RIDER, action = "VERIFY_IN_PERSON", userId = applicantId, entityId = null,
+            detailsJson = json.writeValueAsString(PartnerDetails()), reason = "Reviewer recorded a physical originals and identity check.",
+            idempotencyKey = retry, intentHash = digest, createdAt = now))
+        application.updatedAt = now
+        return detailedDto(application)
+    }
+
     @Transactional(readOnly = true)
     fun riderReviewAttachment(id: String, fileId: String): RiderApplicationReviewDownload =
         riderReview.findAttachment(id, fileId) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
@@ -460,6 +579,11 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             requirePending(application, r.expectedApplicationUpdatedAt)
             if (kind == PartnerKind.RIDER && riderReview.hasOpenRequest(application.id)) {
                 conflict("rider_review_request_open", "Wait for the applicant to respond before approving this application.")
+            }
+            if (kind == PartnerKind.RIDER && riderVerificationVisits.findById(application.id).orElse(null)
+                    ?.let { it.active && it.verifiedAt == null } == true
+            ) {
+                conflict("rider_verification_unavailable", "Record the in-person verification before approving this application.")
             }
             if (kind == PartnerKind.RIDER && riderReview.hasInitialVerification(application.id) &&
                 details.vehicleType != details(application.submittedJson).vehicleType
@@ -570,7 +694,8 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         val requests = riderReview.list(a.id)
         return summary.copy(reviewRequests = requests, decisionMessage = a.applicantDecisionMessage, signedInRiderApplicant = true,
             canRequestInformation = a.state == PartnerApplicationState.PENDING && requests.none { it.respondedAt == null } &&
-                requests.count { it.requiredPhotoKinds.isEmpty() } < MaxRiderReviewRounds)
+                requests.count { it.requiredPhotoKinds.isEmpty() } < MaxRiderReviewRounds,
+            verification = requests.firstOrNull { it.requiredPhotoKinds.isNotEmpty() }?.let { verification(a, it, applicantView = false) })
     }
     private fun conflict(code: String, message: String): Nothing = throw AdminPartyConflict(code, message)
 }
@@ -602,6 +727,15 @@ class PartnerOnboardingController(
     fun submitRider(@AuthenticationPrincipal userId: String?, @RequestBody submission: RiderApplicationSubmission): ResponseEntity<Any> =
         userId?.let { ok(service.submitRider(it, submission)) } ?: ResponseEntity.status(401).build()
 
+    @PostMapping("/api/partner-applications/rider/me/verification-method")
+    fun selectRiderVerification(@AuthenticationPrincipal userId: String?, @RequestBody input: RiderVerificationMethodRequest): ResponseEntity<Any> {
+        if (userId == null) return ResponseEntity.status(401).build()
+        val decision = limiter.consume("partner.rider.verification.method", userId, RateLimitRule(20, Duration.ofHours(1)))
+        if (!decision.allowed) return ResponseEntity.status(429).header("Retry-After", decision.retryAfterSeconds.toString())
+            .body(dev.orestegabo.sequo_api.api.ApiErrorResponse("rate_limited", "Please wait before changing the verification method again."))
+        return ok(service.selectRiderVerification(userId, input))
+    }
+
     @PostMapping("/api/partner-applications/rider/me/review-requests/{requestId}/respond", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
     fun respondToRiderReview(@AuthenticationPrincipal userId: String?, @PathVariable requestId: String,
         @RequestParam(required = false) responseNote: String?, @RequestParam idempotencyKey: String,
@@ -627,6 +761,10 @@ class PartnerOnboardingController(
     @PostMapping("/api/admin/web/partner-applications/{id}/request-information")
     fun requestRiderInformation(a: Authentication?, @PathVariable id: String, @RequestBody request: RiderInformationRequest) =
         staff(a) { service.requestRiderInformation(a!!.name, id, request) }
+
+    @PostMapping("/api/admin/web/partner-applications/{id}/rider-in-person-verification")
+    fun recordRiderInPersonVerification(a: Authentication?, @PathVariable id: String, @RequestBody request: RiderInPersonVerificationRequest) =
+        staff(a) { service.recordRiderInPersonVerification(a!!.name, id, request) }
 
     @GetMapping("/api/admin/web/partner-applications/{id}/review-attachments/{fileId}")
     fun riderReviewAttachment(a: Authentication?, @PathVariable id: String, @PathVariable fileId: String): ResponseEntity<ByteArray> {
