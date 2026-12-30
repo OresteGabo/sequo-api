@@ -3,6 +3,7 @@ package dev.orestegabo.sequo_api.domain.notification
 import dev.orestegabo.sequo_api.api.ApiInputPolicy
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.hasAnyRole
+import dev.orestegabo.sequo_api.domain.auth.hasRole
 import dev.orestegabo.sequo_api.domain.auth.merchantScopeIds
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
@@ -54,6 +55,15 @@ class NotificationController(
         @RequestParam(required = false) merchantId: String?,
     ): ResponseEntity<Any> = action(authentication, merchantId) { userId, scope ->
         readService.markRead(userId, messageId, merchantId = scope)
+    }
+
+    @PatchMapping("/rider/read-all")
+    fun markAllRiderMessagesRead(authentication: Authentication?): ResponseEntity<Void> {
+        if (authentication == null) return ResponseEntity.status(HttpStatus.UNAUTHORIZED).cacheControl(CacheControl.noStore()).build()
+        if (!authentication.hasRole(RoleCode.COURIER)) return ResponseEntity.status(HttpStatus.FORBIDDEN).cacheControl(CacheControl.noStore()).build()
+
+        readService.markAllRiderMessagesRead(authentication.name)
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build()
     }
 
     @PostMapping("/{messageId}/archive")

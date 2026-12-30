@@ -47,26 +47,35 @@ class NotificationReadService(
 
     @Transactional
     fun markRead(userId: String, messageId: String, at: Instant = Instant.now(), merchantId: String? = null): NotificationMessageSnapshot? =
-        findOwned(userId, messageId, merchantId)?.also { message ->
+        findOwned(userId, messageId, merchantId, lockForWrite = true)?.also { message ->
             if (message.readAt == null) message.readAt = at
         }?.let { snapshot(it, merchantId) }
 
     @Transactional
+    fun markAllRiderMessagesRead(userId: String, at: Instant = Instant.now()) {
+        require(userId.isNotBlank()) { "userId cannot be blank." }
+        messageRepository.markAllUnreadRiderMessagesRead(userId, at)
+    }
+
+    @Transactional
     fun archive(userId: String, messageId: String, at: Instant = Instant.now(), merchantId: String? = null): NotificationMessageSnapshot? =
-        findOwned(userId, messageId, merchantId)?.also { message ->
+        findOwned(userId, messageId, merchantId, lockForWrite = true)?.also { message ->
             if (message.readAt == null) message.readAt = at
             if (message.archivedAt == null) message.archivedAt = at
         }?.let { snapshot(it, merchantId) }
 
     @Transactional
     fun unarchive(userId: String, messageId: String, merchantId: String? = null): NotificationMessageSnapshot? =
-        findOwned(userId, messageId, merchantId)?.also { it.archivedAt = null }?.let { snapshot(it, merchantId) }
+        findOwned(userId, messageId, merchantId, lockForWrite = true)?.also { it.archivedAt = null }?.let { snapshot(it, merchantId) }
 
-    private fun findOwned(userId: String, messageId: String, merchantId: String?): NotificationMessage? {
+    private fun findOwned(userId: String, messageId: String, merchantId: String?, lockForWrite: Boolean = false): NotificationMessage? {
         require(userId.isNotBlank()) { "userId cannot be blank." }
         require(messageId.isNotBlank()) { "messageId cannot be blank." }
         requireCurrentMembership(userId, merchantId)
-        return messageRepository.findByIdAndRecipientUserId(messageId, userId)?.takeIf { visibleIn(it, merchantId) }
+        // Per-message writes share the bulk update's row locks so neither can overwrite a committed read timestamp.
+        val message = if (lockForWrite) messageRepository.lockOwnedMessage(messageId, userId)
+            else messageRepository.findByIdAndRecipientUserId(messageId, userId)
+        return message?.takeIf { visibleIn(it, merchantId) }
     }
 
     private fun requireCurrentMembership(userId: String, merchantId: String?) {

@@ -23,9 +23,11 @@ import java.time.Instant
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = [
+    "server.address=127.0.0.1",
     "spring.datasource.url=jdbc:h2:mem:merchant_inbox;DB_CLOSE_DELAY=-1",
 ])
 class MerchantNotificationInboxHttpTest @Autowired constructor(
@@ -140,6 +142,44 @@ class MerchantNotificationInboxHttpTest @Autowired constructor(
         assertEquals(listOf(privateMessage.id), inboxIds(token(anotherRider), "?appFamily=SEQUO_RIDER"))
     }
 
+    @Test
+    fun riderMarkAllReadCoversUnreadInboxBeyondThePageAndPreservesScopeAndTimestamps() {
+        val rider = user(RoleCode.COURIER)
+        val otherRider = user(RoleCode.COURIER)
+        val customer = user(RoleCode.CUSTOMER)
+        val older = Instant.parse("2026-09-10T12:00:00Z")
+        val unread = List(101) { message(rider, NotificationAppFamily.SEQUO_RIDER, createdAt = older) }
+        val alreadyRead = message(rider, NotificationAppFamily.SEQUO_RIDER, readAt = older)
+        val archived = message(rider, NotificationAppFamily.SEQUO_RIDER, archivedAt = older)
+        val otherFamily = message(rider, NotificationAppFamily.SEQUO_CUSTOMER)
+        val otherRecipient = message(otherRider, NotificationAppFamily.SEQUO_RIDER)
+        val customerOwned = message(customer, NotificationAppFamily.SEQUO_RIDER)
+        val path = "/rider/read-all"
+        val riderToken = token(rider)
+
+        assertEquals(401, request(null, path, "PATCH").statusCode())
+        assertEquals(403, request(token(customer), path, "PATCH").statusCode())
+        assertNull(stored(customerOwned).readAt)
+
+        val first = request(riderToken, path, "PATCH")
+        assertEquals(204, first.statusCode())
+        assertEquals("no-store", first.headers().firstValue("Cache-Control").orElse(null))
+        assertEquals("", first.body())
+        val readAt = assertNotNull(stored(unread.first()).readAt)
+        assertEquals(setOf(readAt), messages.findAllById(unread.map { requireNotNull(it.id) }).map { it.readAt }.toSet())
+
+        assertEquals(204, request(riderToken, path, "PATCH").statusCode())
+        assertEquals(readAt, stored(unread.first()).readAt)
+        assertEquals(older, stored(alreadyRead).readAt)
+        assertEquals(older, stored(archived).archivedAt)
+        assertNull(stored(archived).readAt)
+        assertNull(stored(otherFamily).readAt)
+        assertNull(stored(otherRecipient).readAt)
+    }
+
+    private fun stored(message: NotificationMessage): NotificationMessage =
+        messages.findById(requireNotNull(message.id)).orElseThrow()
+
     private fun user(vararg roles: RoleCode) = users.saveAndFlush(User(
         email = "${UUID.randomUUID()}@fixture.invalid",
         name = "Fixture operator",
@@ -172,11 +212,13 @@ class MerchantNotificationInboxHttpTest @Autowired constructor(
         action: String? = null,
         payload: String? = null,
         createdAt: Instant = Instant.parse("2026-09-10T13:00:00Z"),
+        readAt: Instant? = null,
+        archivedAt: Instant? = null,
     ) = messages.saveAndFlush(NotificationMessage(
         eventId = UUID.randomUUID().toString(), recipientUserId = user.id!!, appFamily = family,
         eventType = NotificationEventType.ORDER_CREATED, severity = NotificationSeverity.INFO,
         title = "Fixture alert", body = "A synthetic event was recorded.", actionUrl = action,
-        payload = payload, createdAt = createdAt,
+        payload = payload, createdAt = createdAt, readAt = readAt, archivedAt = archivedAt,
     ))
 
     private fun inboxIds(token: String, shop: MerchantRecord? = null): List<String> =
@@ -188,9 +230,9 @@ class MerchantNotificationInboxHttpTest @Autowired constructor(
         return json.readTree(response.body()).map { it["id"].asText() }
     }
 
-    private fun request(token: String, suffix: String, method: String = "GET"): HttpResponse<String> = client.send(
+    private fun request(token: String?, suffix: String, method: String = "GET"): HttpResponse<String> = client.send(
         HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/notifications/inbox$suffix"))
-            .header("Authorization", "Bearer $token")
+            .apply { token?.let { header("Authorization", "Bearer $it") } }
             .method(method, HttpRequest.BodyPublishers.noBody()).build(),
         HttpResponse.BodyHandlers.ofString(),
     )

@@ -84,6 +84,20 @@ interface NotificationMessageRepository : JpaRepository<NotificationMessage, Str
 
     fun findByIdAndRecipientUserId(id: String, recipientUserId: String): NotificationMessage?
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select message from NotificationMessage message where message.id = :id and message.recipientUserId = :recipientUserId")
+    fun lockOwnedMessage(id: String, recipientUserId: String): NotificationMessage?
+
+    @Modifying
+    @Query("""
+        update NotificationMessage message
+        set message.readAt = :at
+        where message.recipientUserId = :recipientUserId
+          and message.appFamily = dev.orestegabo.sequo_api.domain.notification.NotificationAppFamily.SEQUO_RIDER
+          and message.readAt is null and message.archivedAt is null
+    """)
+    fun markAllUnreadRiderMessagesRead(recipientUserId: String, at: Instant): Int
+
     fun countByRecipientUserIdAndAppFamilyAndReadAtIsNullAndArchivedAtIsNull(
         recipientUserId: String,
         appFamily: NotificationAppFamily,
