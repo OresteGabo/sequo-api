@@ -36,7 +36,10 @@ class TestAccountAccessHttpTest @Autowired constructor(private val jdbc:JdbcTemp
                     jdbc.update("insert into merchant_memberships(id,user_id,merchant_id,role_code,active,created_at,updated_at) values (?,?,?,'MERCHANT_OWNER',true,current_timestamp,current_timestamp)","membership-$suffix",id,scope)}
                 "HUB" -> jdbc.update("insert into relay_points(id,operator_user_id,name,status,created_at,updated_at,version) values (?,?,?,'ACTIVE',current_timestamp,current_timestamp,0)",scope,id,"[TEST] Hub")
                 "CUSTOMER" -> Unit
-                else -> jdbc.update("insert into couriers(id,user_id,status,created_at,updated_at,version) values (?,?,'ACTIVE',current_timestamp,current_timestamp,0)",scope,id)
+                else -> jdbc.update(
+                    "insert into couriers(id,user_id,status,available_for_offers,created_at,updated_at,version) " +
+                        "values (?,?,'ACTIVE',true,current_timestamp,current_timestamp,0)", scope, id,
+                )
             }
         }
         val a=Account("account-$suffix",id,family,"device-$suffix",scope)
