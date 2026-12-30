@@ -1,7 +1,10 @@
 package dev.orestegabo.sequo_api.domain.admin
 
-import dev.orestegabo.sequo_api.api.ApiInputException
 import dev.orestegabo.sequo_api.api.requireApiInput
+import dev.orestegabo.sequo_api.domain.delivery.DeliveryVehicleType
+import dev.orestegabo.sequo_api.domain.media.MaxRiderCameraPhotoBytes
+import dev.orestegabo.sequo_api.domain.media.readRiderCameraPhoto
+import dev.orestegabo.sequo_api.domain.media.requireRiderCameraCapture
 import jakarta.persistence.Column
 import jakarta.persistence.Entity
 import jakarta.persistence.Id
@@ -10,15 +13,12 @@ import jakarta.persistence.UniqueConstraint
 import jakarta.persistence.Version
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Query
+import org.springframework.http.MediaType
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.multipart.MultipartFile
-import java.io.IOException
-import java.security.MessageDigest
-import java.text.Normalizer
 import java.time.Instant
-import java.util.HexFormat
 import java.util.UUID
 
 data class RiderApplicationReviewAttachmentDto(
@@ -26,6 +26,7 @@ data class RiderApplicationReviewAttachmentDto(
     val fileName: String,
     val contentType: String,
     val byteSize: Int,
+    val photoKind: String? = null,
 )
 
 data class RiderApplicationReviewRequestDto(
@@ -36,7 +37,20 @@ data class RiderApplicationReviewRequestDto(
     val respondedAt: Instant?,
     val responseNote: String?,
     val attachments: List<RiderApplicationReviewAttachmentDto>,
+    val requiredPhotoKinds: List<String> = emptyList(),
 )
+
+private enum class RiderVerificationPhoto {
+    IDENTITY_PHOTO,
+    DRIVING_LICENCE,
+    VEHICLE_DOCUMENT,
+    PROFILE_PHOTO,
+}
+
+internal fun requiredRiderVerificationPhotos(vehicleType: DeliveryVehicleType): List<String> =
+    if (vehicleType == DeliveryVehicleType.Bicycle) {
+        listOf(RiderVerificationPhoto.IDENTITY_PHOTO.name, RiderVerificationPhoto.PROFILE_PHOTO.name)
+    } else RiderVerificationPhoto.entries.map(RiderVerificationPhoto::name)
 
 class RiderApplicationReviewValidatedAttachment internal constructor(
     val fileName: String,
@@ -68,7 +82,12 @@ class RiderApplicationReviewRequestRecord(
     @Column(name = "requested_at", nullable = false, updatable = false) val requestedAt: Instant,
     @Column(name = "request_idempotency_key", nullable = false, updatable = false, length = 128) val requestIdempotencyKey: String,
     @Column(name = "request_intent_hash", nullable = false, updatable = false, length = 64) val requestIntentHash: String,
+    @Column(name = "required_photo_kinds", nullable = false, updatable = false, length = 120)
+    val requiredPhotoKindCodes: String = "",
 ) {
+    val requiredPhotoKinds: List<String>
+        get() = if (requiredPhotoKindCodes.isEmpty()) emptyList() else requiredPhotoKindCodes.split(',')
+
     @Column(name = "open_slot")
     var openSlot: Boolean? = true
         internal set
@@ -122,10 +141,12 @@ interface RiderApplicationReviewRequestRepository : JpaRepository<RiderApplicati
     fun findByApplicationIdAndRequestIdempotencyKey(applicationId: String, requestIdempotencyKey: String): RiderApplicationReviewRequestRecord?
     fun findAllByApplicationIdOrderByRequestedAtAscIdAsc(applicationId: String): List<RiderApplicationReviewRequestRecord>
     fun existsByApplicationIdAndOpenSlotTrue(applicationId: String): Boolean
+    fun existsByApplicationIdAndRequiredPhotoKindCodesNot(applicationId: String, kindCodes: String): Boolean
 }
 
 interface RiderApplicationReviewAttachmentSummary {
     val requestId: String
+    val filePosition: Int
     val id: String
     val fileName: String
     val contentType: String
@@ -134,7 +155,8 @@ interface RiderApplicationReviewAttachmentSummary {
 
 interface RiderApplicationReviewAttachmentRepository : JpaRepository<RiderApplicationReviewAttachmentRecord, String> {
     @Query("""
-        select a.requestId as requestId, a.id as id, a.fileName as fileName, a.contentType as contentType, a.byteSize as byteSize
+        select a.requestId as requestId, a.filePosition as filePosition, a.id as id, a.fileName as fileName,
+          a.contentType as contentType, a.byteSize as byteSize
         from RiderApplicationReviewAttachmentRecord a, RiderApplicationReviewRequestRecord r
         where a.requestId = r.id and r.applicationId = :applicationId
         order by a.filePosition
@@ -158,6 +180,7 @@ class RiderApplicationReviewEvidence(
         if (applicationRequests.isEmpty()) return emptyList()
         val filesByRequest = attachments.listMetadata(applicationId).groupBy(RiderApplicationReviewAttachmentSummary::requestId)
         return applicationRequests.map { request ->
+            val requiredPhotoKinds = request.requiredPhotoKinds
             RiderApplicationReviewRequestDto(
                 id = request.id,
                 message = request.message,
@@ -166,8 +189,10 @@ class RiderApplicationReviewEvidence(
                 respondedAt = request.respondedAt,
                 responseNote = request.responseNote,
                 attachments = filesByRequest[request.id].orEmpty().map {
-                    RiderApplicationReviewAttachmentDto(it.id, it.fileName, it.contentType, it.byteSize)
+                    RiderApplicationReviewAttachmentDto(it.id, it.fileName, it.contentType, it.byteSize,
+                        requiredPhotoKinds.getOrNull(it.filePosition))
                 },
+                requiredPhotoKinds = requiredPhotoKinds,
             )
         }
     }
@@ -180,6 +205,9 @@ class RiderApplicationReviewEvidence(
 
     fun hasOpenRequest(applicationId: String): Boolean = requests.existsByApplicationIdAndOpenSlotTrue(applicationId)
 
+    fun hasInitialVerification(applicationId: String): Boolean =
+        requests.existsByApplicationIdAndRequiredPhotoKindCodesNot(applicationId, "")
+
     @Transactional(propagation = Propagation.MANDATORY)
     fun createRequest(
         applicationId: String,
@@ -189,6 +217,7 @@ class RiderApplicationReviewEvidence(
         idempotencyKey: String,
         intentHash: String,
         requestedAt: Instant,
+        requiredPhotoKinds: List<String> = emptyList(),
     ): RiderApplicationReviewRequestRecord = requests.save(RiderApplicationReviewRequestRecord(
         applicationId = applicationId,
         requestedByUserId = requestedByUserId,
@@ -197,10 +226,15 @@ class RiderApplicationReviewEvidence(
         requestedAt = requestedAt,
         requestIdempotencyKey = idempotencyKey,
         requestIntentHash = intentHash,
+        requiredPhotoKindCodes = requiredPhotoKinds.joinToString(","),
     ))
 
-    fun prepareAttachments(files: List<MultipartFile>): List<RiderApplicationReviewValidatedAttachment> =
-        validateRiderApplicationReviewAttachments(files)
+    fun prepareAttachments(
+        request: RiderApplicationReviewRequestRecord,
+        files: List<MultipartFile>,
+        evidenceSource: String?,
+    ): List<RiderApplicationReviewValidatedAttachment> =
+        validateRiderApplicationReviewAttachments(files, evidenceSource, request.requiredPhotoKinds.size)
 
     @Transactional(propagation = Propagation.MANDATORY)
     fun saveResponse(
@@ -231,45 +265,28 @@ class RiderApplicationReviewEvidence(
         }
 }
 
-private const val MaxReviewFiles = 3
-private const val MaxReviewFileSize = 5 * 1024 * 1024
-private const val MaxReviewResponseSize = 8 * 1024 * 1024
+private const val MaxSupplementalReviewPhotos = 3
+private const val MaxReviewResponseSize = 4 * 1024 * 1024
 
-private enum class ReviewAttachmentFormat(val contentType: String, val extension: String, val signature: ByteArray) {
-    Pdf("application/pdf", "pdf", "%PDF-".encodeToByteArray()),
-    Jpeg("image/jpeg", "jpg", byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte())),
-    Png("image/png", "png", byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a));
-
-    fun matches(bytes: ByteArray): Boolean = bytes.size >= signature.size && signature.indices.all { bytes[it] == signature[it] }
-}
-
-internal fun validateRiderApplicationReviewAttachments(files: List<MultipartFile>): List<RiderApplicationReviewValidatedAttachment> {
-    requireApiInput(files.size <= MaxReviewFiles) { "Attach up to 3 files per response." }
-    files.forEach { file ->
-        requireApiInput(file.size in 1..MaxReviewFileSize.toLong()) { "Each attachment must be between 1 byte and 5 MiB." }
+internal fun validateRiderApplicationReviewAttachments(
+    files: List<MultipartFile>,
+    evidenceSource: String?,
+    requiredPhotoCount: Int = 0,
+): List<RiderApplicationReviewValidatedAttachment> {
+    if (requiredPhotoCount > 0) {
+        requireApiInput(files.size == requiredPhotoCount) { "Take all the required photos in the order shown in Sequo Rider." }
+    } else {
+        requireApiInput(files.size <= MaxSupplementalReviewPhotos) { "Take up to 3 photos for this response." }
     }
-    requireApiInput(files.sumOf(MultipartFile::getSize) <= MaxReviewResponseSize) { "Attachments must total 8 MiB or less." }
+    if (files.isEmpty()) return emptyList()
+    requireRiderCameraCapture(evidenceSource)
+    requireApiInput(files.all { it.size in 1..MaxRiderCameraPhotoBytes.toLong() }) { "Each photo must be 1 MiB or smaller." }
+    requireApiInput(files.sumOf(MultipartFile::getSize) <= MaxReviewResponseSize) { "Photos must total 4 MiB or less." }
 
-    return files.map { file ->
-        val bytes = try {
-            file.inputStream.use { it.readNBytes(file.size.toInt() + 1) }
-        } catch (_: IOException) {
-            throw ApiInputException("Could not read the attachment. Select the file again.")
-        }
-        requireApiInput(bytes.size.toLong() == file.size) { "Could not read the complete attachment. Select the file again." }
-        val format = ReviewAttachmentFormat.entries.firstOrNull { it.matches(bytes) }
-            ?: throw ApiInputException("Attach a PDF, JPEG, or PNG file.")
-        val fileName = safeReviewFileName(file.originalFilename, format.extension)
-        val sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
-        RiderApplicationReviewValidatedAttachment(fileName, format.contentType, sha256, bytes)
+    return files.mapIndexed { index, file ->
+        val photo = readRiderCameraPhoto(file)
+        RiderApplicationReviewValidatedAttachment(
+            "rider-photo-${index + 1}.jpg", MediaType.IMAGE_JPEG_VALUE, photo.originalDigest, photo.bytes,
+        )
     }
-}
-
-private fun safeReviewFileName(fileName: String?, extension: String): String {
-    val normalized = Normalizer.normalize(fileName.orEmpty(), Normalizer.Form.NFKC)
-    val basename = normalized.substringAfterLast('/').substringAfterLast('\\')
-    val stem = basename.substringBeforeLast('.').map { char ->
-        if (char.isLetterOrDigit() || char in " -_()") char else '_'
-    }.joinToString("").trim(' ', '_').take(110).trimEnd()
-    return "${stem.ifEmpty { "attachment" }}.$extension"
 }

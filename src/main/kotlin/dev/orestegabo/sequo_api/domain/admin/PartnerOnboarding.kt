@@ -152,6 +152,7 @@ data class PartnerApplicationDto(val id: String, val kind: PartnerKind, val stat
     val canRequestInformation: Boolean = false, val decisionMessage: String? = null, val signedInRiderApplicant: Boolean = false)
 
 private const val MaxRiderReviewRounds = 10
+private const val InitialRiderVerificationRequest = "rider-initial-verification"
 
 @Service
 class PartnerOnboardingService(private val applications: PartnerApplicationRepository, private val operations: PartnerOnboardingRepository,
@@ -289,21 +290,32 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             hash(PartnerKind.RIDER.name + json.writeValueAsString(details)),
             userId,
         )
+        val requiredPhotos = requiredRiderVerificationPhotos(requireNotNull(details.vehicleType))
+        riderReview.createRequest(
+            applicationId = application.id,
+            requestedByUserId = userId,
+            message = "Take the required photos so SEQUO can review your Rider application.",
+            attachmentRequired = true,
+            idempotencyKey = InitialRiderVerificationRequest,
+            intentHash = hash(json.writeValueAsString(requiredPhotos)),
+            requestedAt = application.submittedAt,
+            requiredPhotoKinds = requiredPhotos,
+        )
         return riderStatus(applicant, application)
     }
 
     @Transactional
     fun respondToRiderReview(userId: String, requestId: String, responseNote: String?, idempotencyKey: String?,
-        files: List<MultipartFile>): RiderApplicantStatus {
+        files: List<MultipartFile>, evidenceSource: String?): RiderApplicantStatus {
         val application = applications.lockByApplicant(PartnerKind.RIDER, userId)
             ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
         val applicant = requireApplicant(users.lockCheckoutOwner(userId)?.also(em::refresh))
         val request = riderReview.findRequest(application.id, requestId) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
         val retry = key(idempotencyKey)
         val note = ApiInputPolicy.optionalLongText(reviewText(responseNote), "responseNote", 2000)
-        val attachments = riderReview.prepareAttachments(files)
-        requireApiInput(note != null || attachments.isNotEmpty()) { "Add a response or attach a document." }
-        requireApiInput(!request.attachmentRequired || attachments.isNotEmpty()) { "Attach a document to respond to this request." }
+        val attachments = riderReview.prepareAttachments(request, files, evidenceSource)
+        requireApiInput(note != null || attachments.isNotEmpty()) { "Add a response or take a photo." }
+        requireApiInput(!request.attachmentRequired || attachments.isNotEmpty()) { "Take a photo to respond to this request." }
         val digest = hash(json.writeValueAsString(listOf(note, attachments.map { listOf(it.fileName, it.contentType, it.sha256) })))
         if (request.respondedAt != null) {
             if (request.responseIdempotencyKey == retry && request.responseIntentHash == digest) return riderStatus(applicant, application)
@@ -326,6 +338,7 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             else -> RiderApplicantState.NEW
         }
         val vehicle = courier?.vehicleType?.let { type -> DeliveryVehicleType.entries.firstOrNull { it.name.equals(type, ignoreCase = true) } }
+        val requests = application?.let { riderReview.list(it.id) }.orEmpty()
         return RiderApplicantStatus(
             state = state,
             contactAvailable = !applicant.email.isNullOrBlank() || !applicant.phoneNumber.isNullOrBlank(),
@@ -334,7 +347,7 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             submittedAt = application?.submittedAt,
             updatedAt = application?.updatedAt,
             vehicleType = vehicle ?: application?.let { details(it.submittedJson).vehicleType },
-            reviewRequests = application?.let { riderReview.list(it.id) }.orEmpty(),
+            reviewRequests = requests,
             decisionMessage = application?.applicantDecisionMessage,
             dispatchPaused = courier?.let { courierAvailability.isPaused(it.id) } == true,
         )
@@ -406,7 +419,9 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         requirePending(application, input.expectedApplicationUpdatedAt)
         val requests = riderReview.list(id)
         if (requests.any { it.respondedAt == null }) conflict("rider_review_request_open", "The previous information request is still open.")
-        if (requests.size >= MaxRiderReviewRounds) conflict("rider_review_limit", "This application has reached its information request limit.")
+        if (requests.count { it.requiredPhotoKinds.isEmpty() } >= MaxRiderReviewRounds) {
+            conflict("rider_review_limit", "This application has reached its information request limit.")
+        }
         val now = next(application.updatedAt)
         riderReview.createRequest(id, actorId, message, input.attachmentRequired, retry, digest, now)
         application.updatedAt = now
@@ -445,6 +460,11 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
             requirePending(application, r.expectedApplicationUpdatedAt)
             if (kind == PartnerKind.RIDER && riderReview.hasOpenRequest(application.id)) {
                 conflict("rider_review_request_open", "Wait for the applicant to respond before approving this application.")
+            }
+            if (kind == PartnerKind.RIDER && riderReview.hasInitialVerification(application.id) &&
+                details.vehicleType != details(application.submittedJson).vehicleType
+            ) {
+                conflict("rider_verification_vehicle_changed", "Review the application using the vehicle covered by the submitted photos.")
             }
         }
         val boundRider = application?.applicantUserId?.takeIf { kind == PartnerKind.RIDER }?.let { applicantId ->
@@ -549,7 +569,8 @@ class PartnerOnboardingService(private val applications: PartnerApplicationRepos
         if (a.kind != PartnerKind.RIDER || a.applicantUserId == null) return summary
         val requests = riderReview.list(a.id)
         return summary.copy(reviewRequests = requests, decisionMessage = a.applicantDecisionMessage, signedInRiderApplicant = true,
-            canRequestInformation = a.state == PartnerApplicationState.PENDING && requests.size < MaxRiderReviewRounds && requests.none { it.respondedAt == null })
+            canRequestInformation = a.state == PartnerApplicationState.PENDING && requests.none { it.respondedAt == null } &&
+                requests.count { it.requiredPhotoKinds.isEmpty() } < MaxRiderReviewRounds)
     }
     private fun conflict(code: String, message: String): Nothing = throw AdminPartyConflict(code, message)
 }
@@ -584,12 +605,13 @@ class PartnerOnboardingController(
     @PostMapping("/api/partner-applications/rider/me/review-requests/{requestId}/respond", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
     fun respondToRiderReview(@AuthenticationPrincipal userId: String?, @PathVariable requestId: String,
         @RequestParam(required = false) responseNote: String?, @RequestParam idempotencyKey: String,
+        @RequestParam(required = false) evidenceSource: String?,
         @RequestParam("files", required = false) files: List<MultipartFile>?): ResponseEntity<Any> {
         if (userId == null) return ResponseEntity.status(401).build()
         val decision = limiter.consume("partner.rider.review.response", userId, RateLimitRule(20, Duration.ofHours(1)))
         if (!decision.allowed) return ResponseEntity.status(429).header("Retry-After", decision.retryAfterSeconds.toString())
             .body(dev.orestegabo.sequo_api.api.ApiErrorResponse("rate_limited", "Please wait before retrying your response."))
-        return ok(service.respondToRiderReview(userId, requestId, responseNote, idempotencyKey, files.orEmpty()))
+        return ok(service.respondToRiderReview(userId, requestId, responseNote, idempotencyKey, files.orEmpty(), evidenceSource))
     }
 
     @PostMapping("/api/admin/web/onboarding/preview") fun preview(a: Authentication?, @RequestBody r: PartnerPreviewRequest) = staff(a) { service.preview(a!!.name, requireNotNull(r.kind), r.details) }

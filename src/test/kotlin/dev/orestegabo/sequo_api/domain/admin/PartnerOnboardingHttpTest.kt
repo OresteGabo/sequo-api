@@ -1,5 +1,6 @@
 package dev.orestegabo.sequo_api.domain.admin
 
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.orestegabo.sequo_api.domain.auth.*
 import dev.orestegabo.sequo_api.domain.commerce.CommerceMerchantRepository
@@ -68,25 +69,29 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         "landmark" to "Fixture landmark", "vehicleType" to "Moto", "acknowledged" to true)
 
     private fun respondToReview(path: String, applicant: User, key: String, note: String?,
-        attachment: ByteArray? = null): HttpResponse<String> {
+        photos: List<ByteArray> = emptyList(), evidenceSource: String? = "CAMERA_CAPTURE".takeIf { photos.isNotEmpty() },
+        contentType: String = "image/jpeg", token: String? = null): HttpResponse<String> {
         val boundary = UUID.randomUUID().toString()
         val body = java.io.ByteArrayOutputStream().apply {
-            mapOf("idempotencyKey" to key, "responseNote" to note).forEach { (name, value) ->
+            mapOf("idempotencyKey" to key, "responseNote" to note, "evidenceSource" to evidenceSource).forEach { (name, value) ->
                 if (value != null) write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray())
             }
-            if (attachment != null) {
-                write("--$boundary\r\nContent-Disposition: form-data; name=\"files\"; filename=\"fixture.pdf\"\r\nContent-Type: application/pdf\r\n\r\n".toByteArray())
-                write(attachment)
+            photos.forEachIndexed { index, photo ->
+                write("--$boundary\r\nContent-Disposition: form-data; name=\"files\"; filename=\"fixture-$index.jpg\"\r\nContent-Type: $contentType\r\n\r\n".toByteArray())
+                write(photo)
                 write("\r\n".toByteArray())
             }
             write("--$boundary--\r\n".toByteArray())
         }
         val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/$path"))
-            .header("Authorization", "Bearer ${jwt.generateAccessToken(auth.accountSession(applicant))}")
+            .header("Authorization", "Bearer ${token ?: jwt.generateAccessToken(auth.accountSession(applicant))}")
             .header("Content-Type", "multipart/form-data; boundary=$boundary")
             .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray())).build()
         return client.send(request, HttpResponse.BodyHandlers.ofString())
     }
+
+    private fun reviewResponsePath(review: JsonNode): String =
+        "$riderApplication/review-requests/${review["id"].asText()}/respond"
 
     @Test
     fun pendingCountsUseTheWholeQueueAndRequireReviewAccess() {
@@ -151,6 +156,7 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         assertEquals("PENDING", first["state"].asText())
         assertFalse(first["canAccessRiderWorkspace"].asBoolean())
         assertEquals("Moto", first["vehicleType"].asText())
+        assertEquals(motorizedPhotoKinds, first["reviewRequests"].single()["requiredPhotoKinds"].map { it.asText() })
         val stored = applications.findById(id).orElseThrow()
         assertEquals(applicant.id, stored.applicantUserId)
         assertEquals(PartnerKind.RIDER, stored.kind)
@@ -209,53 +215,85 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         val path = "admin/web/partner-applications/$id"
         val otherId = tree(call(riderApplication, other, "POST", riderDetails))["applicationId"].asText()
         val initialDetail = tree(call(path, reviewer))
-        assertTrue(initialDetail["canRequestInformation"].asBoolean())
-        val request = mapOf("message" to "Please explain your delivery area and attach the requested example document.",
-            "attachmentRequired" to true, "expectedApplicationUpdatedAt" to firstStatus["updatedAt"].asText(),
+        val verification = initialDetail["reviewRequests"].single()
+        assertEquals(motorizedPhotoKinds, verification["requiredPhotoKinds"].map { it.asText() })
+        assertFalse(initialDetail["canRequestInformation"].asBoolean())
+        val applicantDetails = json.convertValue(initialDetail["details"], Map::class.java)
+        val initialApproval = mapOf("details" to applicantDetails, "reason" to "Verified applicant details", "idempotencyKey" to UUID.randomUUID().toString(),
+            "expectedUserUpdatedAt" to applicant.updatedAt.toString(), "expectedApplicationUpdatedAt" to initialDetail["updatedAt"].asText())
+        val blockedInitial = call("$path/approve", reviewer, "POST", initialApproval)
+        assertEquals(409, blockedInitial.statusCode())
+        assertEquals("rider_review_request_open", tree(blockedInitial)["code"].asText())
+        val initialPath = reviewResponsePath(verification)
+        val initialKey = UUID.randomUUID().toString()
+        val fixture = syntheticRiderReviewJpeg()
+        val initialPhotos = List(4) { fixture }
+        assertEquals(404, respondToReview(initialPath, other, initialKey, null, initialPhotos).statusCode())
+        assertEquals(400, respondToReview(initialPath, applicant, initialKey, null, initialPhotos, evidenceSource = null).statusCode())
+        assertEquals(400, respondToReview(initialPath, applicant, initialKey, null, initialPhotos.take(3)).statusCode())
+        val cameraResponse = respondToReview(initialPath, applicant, initialKey, null, initialPhotos)
+        assertEquals(200, cameraResponse.statusCode(), cameraResponse.body())
+        assertEquals(tree(cameraResponse), tree(respondToReview(initialPath, applicant, initialKey, null, initialPhotos)))
+        val initialAnswer = tree(cameraResponse)["reviewRequests"].single()
+        assertEquals(motorizedPhotoKinds, initialAnswer["attachments"].map { it["photoKind"].asText() })
+        assertTrue(initialAnswer["attachments"].all { !it.has("bytes") })
+
+        val verifiedRevision = tree(cameraResponse)["updatedAt"].asText()
+        val wrongVehicle = call("$path/approve", reviewer, "POST", initialApproval + mapOf(
+            "details" to (applicantDetails + ("vehicleType" to "Bicycle")), "expectedApplicationUpdatedAt" to verifiedRevision,
+        ))
+        assertEquals(409, wrongVehicle.statusCode())
+        assertEquals("rider_verification_vehicle_changed", tree(wrongVehicle)["code"].asText())
+
+        val request = mapOf("message" to "Please explain your delivery area and take the requested photo.",
+            "attachmentRequired" to true, "expectedApplicationUpdatedAt" to verifiedRevision,
             "idempotencyKey" to UUID.randomUUID().toString())
         assertEquals(403, call("$path/request-information", operator, "POST", request).statusCode())
         val requested = call("$path/request-information", reviewer, "POST", request)
         assertEquals(200, requested.statusCode(), requested.body())
         val requestedDetail = tree(requested)
-        val review = requestedDetail["reviewRequests"].single()
+        val review = requestedDetail["reviewRequests"].last()
         assertEquals(tree(requested), tree(call("$path/request-information", reviewer, "POST", request)))
         assertFalse(requestedDetail["canRequestInformation"].asBoolean())
-        assertEquals(review, tree(call(riderApplication, applicant))["reviewRequests"].single())
-        assertTrue(tree(call(riderApplication, other))["reviewRequests"].isEmpty)
-        val applicantDetails = json.convertValue(initialDetail["details"], Map::class.java)
+        assertEquals(review, tree(call(riderApplication, applicant))["reviewRequests"].last())
+        assertTrue(tree(call(riderApplication, other))["reviewRequests"].none { it["id"] == review["id"] })
         val approval = mapOf("details" to applicantDetails, "reason" to "Verified applicant details", "idempotencyKey" to UUID.randomUUID().toString(),
             "expectedUserUpdatedAt" to applicant.updatedAt.toString(), "expectedApplicationUpdatedAt" to requestedDetail["updatedAt"].asText())
         val blocked = call("$path/approve", reviewer, "POST", approval)
         assertEquals(409, blocked.statusCode())
         assertEquals("rider_review_request_open", tree(blocked)["code"].asText())
-        val replyPath = "$riderApplication/review-requests/${review["id"].asText()}/respond"
+        val replyPath = reviewResponsePath(review)
         val replyKey = UUID.randomUUID().toString()
         assertEquals(404, respondToReview(replyPath, other, replyKey, "Different applicant").statusCode())
         assertEquals(400, respondToReview(replyPath, applicant, replyKey, "Tokoin").statusCode())
-        val fixture = "%PDF-1.7\nSynthetic fixture\n%%EOF".toByteArray()
         val note = "I can deliver in Tokoin. " + "a".repeat(1050)
-        val reply = respondToReview(replyPath, applicant, replyKey, note, fixture)
+        val reply = respondToReview(replyPath, applicant, replyKey, note, listOf(fixture))
         assertEquals(200, reply.statusCode(), reply.body())
-        assertEquals(tree(reply), tree(respondToReview(replyPath, applicant, replyKey, note, fixture)))
-        assertEquals(409, respondToReview(replyPath, applicant, replyKey, "Changed response", fixture).statusCode())
+        assertEquals(tree(reply), tree(respondToReview(replyPath, applicant, replyKey, note, listOf(fixture))))
+        assertEquals(409, respondToReview(replyPath, applicant, replyKey, "Changed response", listOf(fixture)).statusCode())
         val answered = tree(call(path, reviewer))
         assertTrue(answered["canRequestInformation"].asBoolean())
-        val answer = answered["reviewRequests"].single()
+        val answer = answered["reviewRequests"].last()
         assertNotNull(answer["respondedAt"].asText(null))
         assertEquals(note, answer["responseNote"].asText())
         val file = answer["attachments"].single()
-        assertEquals(fixture.size, file["byteSize"].asInt())
+        assertEquals("rider-photo-1.jpg", file["fileName"].asText())
+        assertFalse(file.hasNonNull("photoKind"))
         val fileId = file["id"].asText()
         val filePath = "$path/review-attachments/$fileId"
         assertEquals(403, call(filePath, applicant).statusCode())
         assertEquals(403, call(filePath, operator).statusCode())
         assertEquals(404, call("admin/web/partner-applications/$otherId/review-attachments/$fileId", reviewer).statusCode())
-        val download = call(filePath, reviewer)
+        val download = client.send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/$filePath"))
+            .header("Authorization", "Bearer ${jwt.generateAccessToken(auth.accountSession(reviewer))}")
+            .GET().build(), HttpResponse.BodyHandlers.ofByteArray())
         assertEquals(200, download.statusCode())
-        assertEquals("application/pdf", download.headers().firstValue("Content-Type").orElseThrow())
+        assertEquals("image/jpeg", download.headers().firstValue("Content-Type").orElseThrow())
         assertTrue(download.headers().firstValue("Content-Disposition").orElseThrow().startsWith("attachment;"))
         assertEquals("no-store", download.headers().firstValue("Cache-Control").orElseThrow())
-        assertEquals(fixture.decodeToString(), download.body())
+        assertEquals("nosniff", download.headers().firstValue("X-Content-Type-Options").orElseThrow())
+        assertEquals(file["byteSize"].asInt(), download.body().size)
+        assertEquals(24, javax.imageio.ImageIO.read(download.body().inputStream()).width)
         assertEquals(409, call("$path/approve", reviewer, "POST", approval).statusCode())
         val followUp = call("$path/request-information", reviewer, "POST", mapOf(
             "message" to "Which days can you deliver?", "attachmentRequired" to false,
@@ -271,6 +309,8 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         val freshApplicant = users.findById(applicant.id!!).orElseThrow()
         assertEquals("APPROVED", tree(call(riderApplication, freshApplicant))["state"].asText())
     }
+
+    private val motorizedPhotoKinds = listOf("IDENTITY_PHOTO", "DRIVING_LICENCE", "VEHICLE_DOCUMENT", "PROFILE_PHOTO")
 
     @Test
     fun verifiedGoogleRiderApplicantNeedsStaffApprovalAndFreshAuthenticationForCourierAccess() {
@@ -303,8 +343,13 @@ class PartnerOnboardingHttpTest @Autowired constructor(private val users: UserRe
         assertEquals(applicantId, pending.applicantUserId)
         assertNull(couriers.findByUserId(applicantId))
         val originalDetails = json.readValue(pending.submittedJson, Map::class.java)
+        val applicant = users.findById(applicantId).orElseThrow()
+        val completedVerification = respondToReview(reviewResponsePath(tree(submitted)["reviewRequests"].single()), applicant,
+            UUID.randomUUID().toString(), null, List(4) { syntheticRiderReviewJpeg() }, token = token)
+        assertEquals(200, completedVerification.statusCode(), completedVerification.body())
         fun approval(details: Map<*, *>, revision: String) = mapOf("details" to details, "reason" to "Reviewed fixture rider",
-            "idempotencyKey" to UUID.randomUUID().toString(), "expectedUserUpdatedAt" to revision, "expectedApplicationUpdatedAt" to pending.updatedAt.toString())
+            "idempotencyKey" to UUID.randomUUID().toString(), "expectedUserUpdatedAt" to revision,
+            "expectedApplicationUpdatedAt" to tree(completedVerification)["updatedAt"].asText())
         val applicantUpdated = users.findById(applicantId).orElseThrow().updatedAt.toString()
         val path = "admin/web/partner-applications/$id/approve"
         assertEquals(403, call(path, method = "POST", body = approval(originalDetails, applicantUpdated), token = token).statusCode())
