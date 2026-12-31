@@ -221,7 +221,7 @@ public final class InstalledVendorIncomingOrderUiTest {
                 if (workspaceOrIncomingPresent()) return;
                 if (clickIfStillCurrent(account)) accountSubmitted = true;
             } else if (!chooserOpened && !accountSubmitted) {
-                UiObject2 chooser = exact("Local test merchant accounts", "Comptes commerçants de test local");
+                UiObject2 chooser = exact("Choose a merchant account", "Choisir un compte marchand");
                 if (chooser != null) {
                     if (workspaceOrIncomingPresent()) return;
                     if (clickIfStillCurrent(chooser)) chooserOpened = true;

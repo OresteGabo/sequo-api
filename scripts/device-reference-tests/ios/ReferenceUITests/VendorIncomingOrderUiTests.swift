@@ -112,7 +112,7 @@ final class VendorIncomingOrderUiTests: XCTestCase {
     private func openReadyVendor() throws {
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25))
-        let chooser = ["Local test merchant accounts", "Comptes commerçants de test local"]
+        let chooser = ["Choose a merchant account", "Choisir un compte marchand"]
         let yawa = ["[TEST] Yawa Adjei"]
         guard eventually(25, { self.visible(self.titles + ["Orders", "Commandes"] + chooser + yawa) }) else {
             logFixedPublicState()
@@ -127,7 +127,7 @@ final class VendorIncomingOrderUiTests: XCTestCase {
 
     private func logFixedPublicState() {
         for title in ["Orders", "Commandes", "New paid order", "Nouvelle commande payée", "Order detail", "Detail commande",
-                      "Local test merchant accounts", "Comptes commerçants de test local", "Back to orders", "Retour aux commandes"] {
+                      "Choose a merchant account", "Choisir un compte marchand", "Back to orders", "Retour aux commandes"] {
             let query = predicate([title])
             let texts = app.staticTexts.matching(query)
             let all = app.descendants(matching: .any).matching(query)

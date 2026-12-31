@@ -211,9 +211,9 @@ public final class InstalledReferenceUiTest {
         UiObject2 account = waitAnyText(8_000, label);
         if (account == null && visibleAny(readyEnglish, readyFrench) == null) {
             if (VENDOR.equals(activePackage)) {
-                UiObject2 chooser = visibleAny("Local test merchant accounts", "Comptes commerçants de test local");
-                if (chooser == null) chooser = findTextScrolling("Local test merchant accounts");
-                if (chooser == null) chooser = findTextScrolling("Comptes commerçants de test local");
+                UiObject2 chooser = visibleAny("Choose a merchant account", "Choisir un compte marchand");
+                if (chooser == null) chooser = findTextScrolling("Choose a merchant account");
+                if (chooser == null) chooser = findTextScrolling("Choisir un compte marchand");
                 assertNotNull("Open the existing local merchant account chooser", chooser);
                 click(chooser);
             }

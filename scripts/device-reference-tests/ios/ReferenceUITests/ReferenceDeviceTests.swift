@@ -144,7 +144,7 @@ final class ReferenceDeviceTests: XCTestCase {
     }
 
     private func chooseFixture(_ account: String, in app: XCUIApplication) throws {
-        let chooser = button(["Local test merchant accounts", "Comptes commerçants de test local"], in: app)
+        let chooser = button(["Choose a merchant account", "Choisir un compte marchand"], in: app)
         if !fixtureButton(account, in: app).exists && chooser.waitForExistence(timeout: 3) && chooser.isHittable { chooser.tap() }
         let button = fixtureButton(account, in: app)
         if !button.waitForExistence(timeout: 10) {
