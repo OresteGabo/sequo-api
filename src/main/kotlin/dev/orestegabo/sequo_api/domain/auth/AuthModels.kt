@@ -39,7 +39,8 @@ data class SocialUser(
     val email: String?,
     val name: String?,
     val pictureUrl: String?,
-    val emailVerified: Boolean = false
+    val emailVerified: Boolean = false,
+    val appleClientId: String? = null,
 )
 
 data class VerifiedGoogleAccount(

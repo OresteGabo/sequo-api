@@ -57,14 +57,15 @@ internal class AppleIdentityTokenValidator(
             .clock { Date.from(clock.instant()) }
             .build().parseSignedClaims(token)
         val claims = parsed.payload
-        require(claims.audience.size == 1 && claims.audience.any { it in audiences && it.isNotBlank() })
+        val clientId = claims.audience.singleOrNull()?.takeIf { it.isNotBlank() && it in audiences }
+            ?: error("Unknown Apple audience")
         require(claims.expiration?.toInstant()?.isAfter(clock.instant()) == true)
         require(claims.issuedAt?.toInstant()?.isAfter(clock.instant().plusSeconds(30)) == false)
         val subject = claims.subject?.takeIf { it.isNotBlank() && it.length <= 255 } ?: error("Missing subject")
         val email = (claims["email"] as? String)?.takeIf { it.isNotBlank() }
         val verified = claims["email_verified"] == true || claims["email_verified"] == "true"
         require(email == null || verified)
-        SocialUser(subject, AuthProvider.APPLE, email, null, null, verified)
+        SocialUser(subject, AuthProvider.APPLE, email, null, null, verified, appleClientId = clientId)
     } catch (_: Exception) {
         null
     }

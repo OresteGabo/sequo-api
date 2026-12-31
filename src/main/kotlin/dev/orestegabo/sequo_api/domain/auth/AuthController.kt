@@ -40,6 +40,7 @@ class AuthController(
         val device: DeviceRequest,
         val challengeId: String? = null,
         val referralCode: String? = null,
+        val authorizationCode: String? = null,
     )
 
     data class WhatsAppOtpRequest(val phoneNumber: String)
@@ -146,7 +147,12 @@ class AuthController(
         return try {
             val token = ApiInputPolicy.requiredToken(request.token, "token")
             authRateLimiter.checkSocialLogin(provider)
-            val tokens = authService.loginWithSocialToken(provider, token, request.device.toBinding(), request.challengeId, request.referralCode)
+            val appleCode = request.authorizationCode?.takeIf { provider == AuthProvider.APPLE }?.let {
+                ApiInputPolicy.requiredToken(it, "authorizationCode", maxLength = 4096)
+            }
+            val tokens = authService.loginWithSocialToken(
+                provider, token, request.device.toBinding(), request.challengeId, request.referralCode, appleCode,
+            )
             tokens?.let {
                 adminAuthAuditService.record(
                     AdminAuthAuditEvent(

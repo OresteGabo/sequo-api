@@ -6,6 +6,7 @@ import dev.orestegabo.sequo_api.domain.admin.AdminAccessScopeRepository
 import dev.orestegabo.sequo_api.domain.admin.AdminPartyConflict
 import dev.orestegabo.sequo_api.domain.auth.AccountAccessPolicy
 import dev.orestegabo.sequo_api.domain.auth.AccountAccessRevocation
+import dev.orestegabo.sequo_api.domain.auth.AppleAccountAuthorizations
 import dev.orestegabo.sequo_api.domain.auth.RoleCode
 import dev.orestegabo.sequo_api.domain.auth.User
 import dev.orestegabo.sequo_api.domain.auth.UserRepository
@@ -74,6 +75,7 @@ class AccountDeletionService(
     private val accessRevocation: AccountAccessRevocation,
     private val deviceTokens: DeviceTokenService,
     private val entityManager: EntityManager,
+    private val appleAuthorizations: AppleAccountAuthorizations,
 ) {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     fun request(command: AccountDeletionRequestCommand, occurredAt: Instant): AccountDeletionRequestSnapshot {
@@ -138,6 +140,9 @@ class AccountDeletionService(
         if (status !in transitions[expected].orEmpty()) {
             throw AdminPartyConflict("deletion_review_transition_denied", "This deletion review transition is unavailable.")
         }
+        if (status == COMPLETED && appleAuthorizations.hasPendingRevocation(record.userId)) {
+            throw AdminPartyConflict("apple_revocation_pending", "Sign in with Apple revocation is still pending.")
+        }
 
         val at = maxOf(Instant.now().truncatedTo(ChronoUnit.MICROS), (record.reviewedAt ?: record.requestedAt).plusNanos(1000))
         if (status == APPROVED) {
@@ -167,6 +172,7 @@ class AccountDeletionService(
         if (user.status.canAuthenticate()) user.status = UserStatus.LOCKED
         accessRevocation.invalidate(user, occurredAt)
         deviceTokens.revokeAllForUser(requireNotNull(user.id), occurredAt)
+        appleAuthorizations.queueRevocation(requireNotNull(user.id), occurredAt)
     }
 
     private val transitions = mapOf(

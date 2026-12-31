@@ -126,6 +126,7 @@ class AuthService(
     private val accountAccess: AccountAccessPolicy,
     private val pushDevices: DeviceTokenService,
     private val merchantSupportReferences: MerchantSupportReferences,
+    private val appleAuthorizations: AppleAccountAuthorizations,
 ) {
     private val logger = LoggerFactory.getLogger(AuthService::class.java)
     private val secureRandom = SecureRandom()
@@ -155,6 +156,7 @@ class AuthService(
         device: DeviceBinding,
         challengeId: String? = null,
         referralCode: String? = null,
+        appleAuthorizationCode: String? = null,
     ): AuthTokens? {
         val verifier = when (provider) {
             AuthProvider.GOOGLE -> googleVerifier
@@ -216,6 +218,9 @@ class AuthService(
         // Token issuance refreshes and locks this account before accepting the device sign-in.
         if (provider == AuthProvider.GOOGLE && socialUser.emailVerified && user.displayEmail == null) {
             user.displayEmail = DisplayEmailPolicy.fromVerifiedGoogleClaim(user.email, socialUser.email)
+        }
+        if (appleChallenge != null) {
+            appleAuthorizations.remember(requireNotNull(user.id), socialUser, appleChallenge.challengeHash, appleAuthorizationCode)
         }
         return tokens
     }
