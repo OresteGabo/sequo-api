@@ -27,7 +27,7 @@ class TestOrderPolicy(@Value("\${sequo.testing.orders.enabled:false}") val enabl
         configured ?: if(enabled && testCart) dev.orestegabo.sequo_api.domain.routing.GeoPoint(6.1725,1.2314) else null
     fun processor(pricing:DeliveryPricingService):RegularOrderProcessor {
         check(enabled)
-        val pending:(PaymentValidationRequest)->PaymentValidationResult = {PaymentValidationResult.pending("TEST — no wallet call and no money moved.")}
+        val pending:(PaymentValidationRequest)->PaymentValidationResult = {PaymentValidationResult.pending("No payment was collected.")}
         return RegularOrderProcessor(PaymentProcessor(listOf(YasTogoPaymentMethod(validateHandler=pending),MoovAfricaPaymentMethod(validateHandler=pending))),pricing,allowDemoIllustrations=true)
     }
 }
@@ -42,9 +42,9 @@ class TestOrderService(private val policy:TestOrderPolicy,private val checkouts:
     @Transactional
     fun confirm(customer:String,id:String):CustomerCheckoutSummary {
         val checkout=ownedCheckout(customer,id,true)
-        require(checkout.paymentProvider != SequoPaymentProviders.Kkiapay.value) { "KKiaPay test payments must be verified by the provider." }
+        require(checkout.paymentProvider != SequoPaymentProviders.Kkiapay.value) { "KKiaPay payments must be verified by the provider." }
         if(checkout.status==PendingPaymentCheckoutStatus.COMPLETED)return requireNotNull(summaries.get(customer,id))
-        require(checkout.status==PendingPaymentCheckoutStatus.AWAITING_WEBHOOK){"This test checkout cannot be confirmed."}
+        require(checkout.status==PendingPaymentCheckoutStatus.AWAITING_WEBHOOK){"This checkout cannot be confirmed."}
         val request=mapper.readPendingRequest(checkout.requestPayload)
         val pricing=mapper.readPricingSnapshot(checkout.pricingPayload)
         // Explicit test evidence only. Never create a provider webhook receipt or a real payment claim.
@@ -59,19 +59,26 @@ class TestOrderService(private val policy:TestOrderPolicy,private val checkouts:
     @Transactional(readOnly=true)
     fun state(customer:String,id:String):Dispatch {
         val checkout=ownedCheckout(customer,id)
-        val order=orders.findByCheckoutId(checkout.checkoutId) ?: throw IllegalArgumentException("Confirm test payment first.")
+        val order=orders.findByCheckoutId(checkout.checkoutId) ?: throw IllegalArgumentException("Confirm the simulated payment first.")
         val parts=merchant.listForOrder(order.id)
         val assigned=missions.findByOrderIdOrderByCreatedAtAsc(order.id).any {it.courierId!=null}
         val ready=parts.size==1 && parts.all{it.status==MerchantSubOrderStatus.PACKED_READY} && !assigned
-        return Dispatch(ready,assigned,when {order.orderStatus==CustomerOrderStatus.DELIVERED->"Test journey complete. No money was moved.";assigned->"Test rider assigned. Continue in SequoRider.";parts.size!=1->"Use one shop for this guided test. Multi-shop consolidation uses normal operations.";ready->"Package ready. Choose a test rider.";else->"Waiting for the vendor to mark the package ready."},riders)
+        val message = when {
+            order.orderStatus == CustomerOrderStatus.DELIVERED -> "Delivery complete. No payment was collected."
+            assigned -> "Rider assigned. Continue in Sequo Rider."
+            parts.size != 1 -> "Choose a single shop to assign a rider here. Sequo handles orders from multiple shops."
+            ready -> "Package ready. Choose a rider."
+            else -> "Waiting for the vendor to mark the package ready."
+        }
+        return Dispatch(ready, assigned, message, riders)
     }
     @Transactional
     fun dispatch(customer:String,id:String,rider:String):Dispatch {
-        require(isSeededTestRider(rider)){"Choose a seeded test rider."}
+        require(isSeededTestRider(rider)){"Choose an available rider from the list."}
         val checkout=ownedCheckout(customer,id,true)
-        val order=orders.findByCheckoutId(checkout.checkoutId) ?: throw IllegalArgumentException("Confirm test payment first.")
+        val order=orders.findByCheckoutId(checkout.checkoutId) ?: throw IllegalArgumentException("Confirm the simulated payment first.")
         val parts=merchant.listForOrder(order.id)
-        require(parts.size==1 && !order.requiresConsolidation){"Use a single test shop for this guided dispatch."}
+        require(parts.size==1 && !order.requiresConsolidation){"Choose a single shop to assign a rider here."}
         val part=parts.single()
         val existing=missions.findByMerchantSubOrderId(part.id)
         if(existing?.courierId!=null){require(existing.courierId==rider){"A rider is already assigned."};return state(customer,id)}
@@ -91,8 +98,8 @@ class TestOrderService(private val policy:TestOrderPolicy,private val checkouts:
         val checkout=(if(lock)checkouts.lockForReconciliation(id) else checkouts.findById(id).orElse(null))
             ?.takeIf{it.customerId==customer && isNoFundsTestOrder(it.paymentReference)} ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
         val request=mapper.readPendingRequest(checkout.requestPayload)
-        require(request.lines.isNotEmpty() && request.lines.all{policy.testProduct(it.productId,it.sellerId)}){"Only test products can use test confirmation."}
-        require(request.relayDestination==null || request.relayDestination.id.startsWith("live-test-v1-hub-")){"Use a test relay hub."}
+        require(request.lines.isNotEmpty() && request.lines.all{policy.testProduct(it.productId,it.sellerId)}){"Choose eligible products to simulate payment."}
+        require(request.relayDestination==null || request.relayDestination.id.startsWith("live-test-v1-hub-")){"Choose an eligible relay point."}
         return checkout
     }
 }
@@ -100,7 +107,7 @@ class TestOrderService(private val policy:TestOrderPolicy,private val checkouts:
 class TestOrderController(private val service:TestOrderService) {
     @ExceptionHandler(ResponseStatusException::class)
     fun unavailable(error:ResponseStatusException) = org.springframework.http.ResponseEntity.status(error.statusCode)
-        .cacheControl(org.springframework.http.CacheControl.noStore()).body(mapOf("message" to "Test checkout is unavailable."))
+        .cacheControl(org.springframework.http.CacheControl.noStore()).body(mapOf("message" to "This checkout action is unavailable."))
     data class Assign(val riderId:String)
     @PostMapping("/api/orders/checkouts/{id}/test-payment")
     fun confirm(@AuthenticationPrincipal customer:String,@PathVariable id:String)=service.confirm(customer,id)

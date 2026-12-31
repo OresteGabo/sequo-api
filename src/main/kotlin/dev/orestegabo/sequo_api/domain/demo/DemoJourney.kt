@@ -36,10 +36,10 @@ class DemoJourney(private val environment: DemoEnvironment, private val checkout
     private val gate=ReentrantLock()
     data class Rider(val id:String,val name:String)
     data class State(val stage:String,val title:String,val nextAction:String?,val nextLabel:String?,
-        val riderName:String?=null,val riders:List<Rider> = emptyList(),val note:String="DEMO — no money, messages or physical dispatch. Each button simulates the named actor.")
+        val riderName:String?=null,val riders:List<Rider> = emptyList(),val note:String="These actions do not charge your wallet or dispatch a rider.")
     private val stages=listOf("PAY","ACCEPT","PREPARE","PACK","ASSIGN","RIDER_ACCEPT","PICKUP","DELIVER","DONE")
-    private val labels=listOf("Simulate payment","Seller accepts","Start preparation","Mark ready for pickup","Assign test rider","Rider accepts mission","Rider picks up package","Confirm demo delivery")
-    private val titles=listOf("Waiting for demo payment","Payment confirmed","Seller accepted","Preparing your order","Ready for pickup","Test rider assigned","Rider on the way to the shop","Package picked up","Delivered")
+    private val labels=listOf("Simulate payment","Seller accepts","Start preparation","Mark ready for pickup","Assign rider","Rider accepts mission","Rider picks up package","Confirm delivery")
+    private val titles=listOf("Waiting for payment confirmation","Payment confirmed","Seller accepted","Preparing your order","Ready for pickup","Rider assigned","Rider on the way to the shop","Package picked up","Delivered")
     fun state(customer:String,id:String):State {
         val checkout=owned(customer,id)
         val order=orders.findByCheckoutId(id)
@@ -47,7 +47,7 @@ class DemoJourney(private val environment: DemoEnvironment, private val checkout
         val deliveries=order?.let { missions.findByOrderIdOrderByCreatedAtAsc(it.id) }.orEmpty()
         val stage=when {
             checkout.status==PendingPaymentCheckoutStatus.AWAITING_WEBHOOK -> "PAY"
-            checkout.status!=PendingPaymentCheckoutStatus.COMPLETED || parts.isEmpty() -> throw IllegalArgumentException("This checkout cannot continue. Create a new demo order.")
+            checkout.status!=PendingPaymentCheckoutStatus.COMPLETED || parts.isEmpty() -> throw IllegalArgumentException("This checkout cannot continue. Create a new order.")
             parts.any { it.status in setOf(MerchantSubOrderStatus.CANCELLED,MerchantSubOrderStatus.REJECTED) } -> throw IllegalArgumentException("This order was cancelled or rejected.")
             parts.any { it.status==MerchantSubOrderStatus.MERCHANT_PENDING } -> "ACCEPT"
             parts.any { it.status==MerchantSubOrderStatus.ACCEPTED } -> "PREPARE"
@@ -65,7 +65,7 @@ class DemoJourney(private val environment: DemoEnvironment, private val checkout
     }
     fun advance(customer:String,id:String,action:String,riderId:String?):State = gate.withLock {
         val before=state(customer,id)
-        require(action in stages.dropLast(1)) { "Unknown demo step." }
+        require(action in stages.dropLast(1)) { "This order action is unavailable." }
         if (action != before.stage) {
             require(stages.indexOf(action) < stages.indexOf(before.stage)) { "Refresh the order and complete the next step first." }
             return@withLock before // a repeated request never advances a second step
@@ -78,7 +78,7 @@ class DemoJourney(private val environment: DemoEnvironment, private val checkout
                 if(!receipts.existsById("${provider.value}:$eventId")) receipts.saveAndFlush(PaymentWebhookEventRecord(id="${provider.value}:$eventId",provider=provider.value,eventId=eventId,checkoutId=id,paymentReference=checkout.paymentReference,providerReference=reference,amountCfa=checkout.amountCfa,
                     status=PaymentWebhookProviderStatus.VALIDATED,occurredAt=now,payloadHash=MessageDigest.getInstance("SHA-256").digest("DEMO|$id|${checkout.amountCfa}".toByteArray()).joinToString(""){"%02x".format(it)},receivedAt=now))
             }
-            check(pending.reconcile(event) is PaymentReconciliationResult.Fulfilled) { "Demo payment reconciliation needs review." }
+            check(pending.reconcile(event) is PaymentReconciliationResult.Fulfilled) { "Payment confirmation needs review." }
             return@withLock state(customer,id)
         }
         val order=requireNotNull(orders.findByCheckoutId(id)); val parts=merchants.listForOrder(order.id)
@@ -87,8 +87,8 @@ class DemoJourney(private val environment: DemoEnvironment, private val checkout
             "PREPARE" -> parts.filter { it.status==MerchantSubOrderStatus.ACCEPTED }.forEach { success(merchants.startPreparation(it.id,it.merchantId)) }
             "PACK" -> parts.filter { it.status==MerchantSubOrderStatus.PREPARING }.forEach { success(merchants.markPacked(it.id,it.merchantId,1)) }
             "ASSIGN" -> {
-                require(riderId in DemoEnvironment.RIDERS) { "Choose a test rider." }
-                require(parts.size<=4) { "Use up to four shops per demo delivery, one test rider per package." }
+                require(riderId in DemoEnvironment.RIDERS) { "Choose an available rider from the list." }
+                require(parts.size<=4) { "Choose up to four shops per delivery. Each package needs a rider." }
                 for((i,part) in parts.withIndex()) {
                     val fee=order.deliveryFeeCfa/parts.size + if(i < order.deliveryFeeCfa % parts.size) 1 else 0
                     val mission=missions.findByMerchantSubOrderId(part.id)?.let { delivery.get(it.id!!) }
@@ -120,12 +120,12 @@ class DemoJourney(private val environment: DemoEnvironment, private val checkout
         }
         state(customer,id)
     }
-    private fun rider(id:String)=Rider(id,listOf("Ami · moto","Kossi · salarie","Sena · moto","Yao · moto").getOrElse(DemoEnvironment.RIDERS.indexOf(id)){"Test rider"})
+    private fun rider(id:String)=Rider(id,listOf("Ami · moto","Kossi · salarié","Sena · moto","Yao · moto").getOrElse(DemoEnvironment.RIDERS.indexOf(id)){"Rider"})
     private fun owned(customer:String,id:String):PendingPaymentCheckoutRecord {
         if(customer!=DemoEnvironment.CUSTOMER) throw ResponseStatusException(HttpStatus.NOT_FOUND)
         val checkout=checkouts.findByCheckoutIdAndCustomerId(id,customer) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
         val request=ObjectMapper().readPendingRequest(checkout.requestPayload)
-        require(request.lines.isNotEmpty() && request.lines.all { it.productId.startsWith("demo-v1-") } && request.relayDestination==null) { "Only your demo catalog orders for home delivery can use these controls." }
+        require(request.lines.isNotEmpty() && request.lines.all { it.productId.startsWith("demo-v1-") } && request.relayDestination==null) { "These actions are available for eligible home delivery orders." }
         return checkout
     }
     private fun success(r:MerchantFulfillmentServiceResult) { require(r is MerchantFulfillmentServiceResult.Success) { (r as MerchantFulfillmentServiceResult.Rejected).message } }
